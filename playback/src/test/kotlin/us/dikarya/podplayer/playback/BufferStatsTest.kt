@@ -80,6 +80,29 @@ class BufferStatsTest {
         assertEquals(10_000L, meter.sample())
     }
 
+    /** CodeRabbit review, PR #18: each buffering episode and each item gets its own timer and history. */
+    @Test
+    fun theBufferingHistoryFollowsEventsAndStartsAfreshForANewItem() {
+        var now = 1_000L
+        val history = BufferingHistory { now }
+        history.onBuffering(true)
+        now = 3_000
+        history.onBuffering(true)
+        assertEquals("still the same episode", 1_000L, history.bufferingSince)
+        history.onPlaying()
+        history.onBuffering(false)
+        assertNull(history.bufferingSince)
+        now = 4_000
+        history.onBuffering(true)
+        assertEquals(4_000L, history.bufferingSince)
+        assertEquals("a stall after playing", true, history.played)
+
+        now = 5_000
+        history.onItemChanged(buffering = true)
+        assertEquals("the new item's own wait", 5_000L, history.bufferingSince)
+        assertEquals("the new item hasn't played", false, history.played)
+    }
+
     private object FakeSource : androidx.media3.datasource.DataSource {
         override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
         override fun open(dataSpec: DataSpec): Long = C.LENGTH_UNSET.toLong()

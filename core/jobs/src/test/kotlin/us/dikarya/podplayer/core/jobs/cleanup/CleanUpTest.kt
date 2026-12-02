@@ -74,7 +74,11 @@ class CleanUpTest {
         log = env.log,
         clock = env.clock,
         beforeEach = beforeEach,
+        cancelDownload = { cancelled += it },
     )
+
+    /** Episodes whose download work clean-up cancelled. */
+    private val cancelled = mutableListOf<Long>()
 
     /** A finished download of [episodeId], finished now. Returns its file. */
     private suspend fun downloaded(episodeId: Long): File {
@@ -127,6 +131,8 @@ class CleanUpTest {
         assertEquals(DownloadEvent.Deleted, row.event)
         assertTrue(row.message!!, row.message!!.startsWith("Part-downloaded"))
         assertFalse(EpisodeActionKind.Deleted in env.repos().actions.unsynced(50).map { it.kind })
+        // CodeRabbit review, PR #18: its waiting retry goes too, so nothing later runs for a download that's gone.
+        assertEquals(listOf(ids[1]), cancelled)
     }
 
     @Test
@@ -140,6 +146,7 @@ class CleanUpTest {
         val row = env.repos().logs.downloadLog(ids[0], 5).first().first()
         assertEquals(DownloadEvent.Deleted, row.event)
         assertTrue(row.message!!, row.message!!.contains("not played"))
+        assertTrue("a finished download has no work to cancel", cancelled.isEmpty())
     }
 
     @Test

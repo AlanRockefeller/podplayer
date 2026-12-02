@@ -191,6 +191,35 @@ class PartialFileDataSourceTest {
         assertEquals(100, server.opened.single().position)
     }
 
+    /** CodeRabbit review, PR #18: streamed from the start instead, the new file's own length counts, not the old one's. */
+    @Test
+    fun aReplacedFileStreamedFromTheStartPlaysToTheNewFilesEnd() {
+        val part = part(400)
+        part.file.delete()
+        part.file.writeBytes(ByteArray(900) { 9 })
+        val newer = ByteArray(1_200) { 5 }
+        val source = PartialFileDataSource(part, Server(newer))
+        assertEquals(1_200, source.open(spec))
+        assertArrayEquals(newer, drain(source))
+    }
+
+    /**
+     * CodeRabbit review, PR #18: with no known total, a file that already holds the whole episode reaches the
+     * server's "nothing after this" answer (416, `bytes * /400`), which is the end, not a different file.
+     */
+    @Test
+    fun theServerSayingTheFileEndsHereIsTheEnd() {
+        val part = part(1_000, total = null)
+        val server = object : DataSource by Server(whole) {
+            override fun open(dataSpec: DataSpec): Long = 0
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+            override fun getResponseHeaders(): Map<String, List<String>> = mapOf("content-range" to listOf("bytes */1000"))
+        }
+        val source = PartialFileDataSource(part, server)
+        source.open(spec)
+        assertArrayEquals(whole, drain(source))
+    }
+
     /** Codex review, PR #18: a stream whose open failed is still closed. */
     @Test
     fun aStreamThatFailsToOpenIsStillClosed() {

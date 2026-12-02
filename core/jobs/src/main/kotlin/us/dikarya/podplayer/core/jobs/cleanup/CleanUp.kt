@@ -70,6 +70,11 @@ class CleanUp(
     private val log: AppLog,
     private val clock: () -> Long = System::currentTimeMillis,
     private val beforeEach: suspend (episodeId: Long) -> Unit = {},
+    /**
+     * Drops an episode's download work. A part-download may still have a retry waiting (for a network, or its
+     * backoff); deleting the bytes without it would leave a retry with nothing to resume (CodeRabbit, PR #18).
+     */
+    private val cancelDownload: suspend (episodeId: Long) -> Unit = {},
 ) {
     private val mutex = Mutex()
 
@@ -83,7 +88,7 @@ class CleanUp(
         for (candidate in due) {
             beforeEach(candidate.episodeId)
             try {
-                val gone = runner.cleanUp(candidate.episodeId) { now ->
+                val gone = runner.cleanUp(candidate.episodeId, cancelDownload) { now ->
                     CleanUpRules.reason(now, settings(), loadedEpisodeId(), clock())?.message
                 }
                 if (gone) deleted++

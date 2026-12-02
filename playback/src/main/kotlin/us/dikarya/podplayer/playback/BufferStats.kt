@@ -166,12 +166,24 @@ class BufferStatsReporter(private val player: ExoPlayer, private val meter: Load
     private val mutable = MutableStateFlow<BufferStats?>(null)
     val stats: StateFlow<BufferStats?> = mutable
 
-    private var bufferingSince: Long? = null
-
-    /** The item has played since it was loaded: a stall then needs more audio ahead to go on than the first start. */
-    private var playedItem: String? = null
+    private val history = BufferingHistory(now)
 
     fun start(scope: CoroutineScope) {
+        // From player events, not the once-a-second samples, so short episodes between them still count
+        // (CodeRabbit review, PR #18).
+        history.onItemChanged(player.playbackState == Player.STATE_BUFFERING)
+        player.addListener(
+            object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) = history.onBuffering(playbackState == Player.STATE_BUFFERING)
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) history.onPlaying()
+                }
+
+                override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) =
+                    history.onItemChanged(player.playbackState == Player.STATE_BUFFERING)
+            },
+        )
         scope.launch {
             while (true) {
                 mutable.value = measure()
@@ -183,16 +195,12 @@ class BufferStatsReporter(private val player: ExoPlayer, private val meter: Load
     private fun measure(): BufferStats? {
         val rate = meter.sample()
         val item = player.currentMediaItem
-        if (player.isPlaying) playedItem = item?.mediaId
-        if (player.playbackState != Player.STATE_BUFFERING || item == null) {
-            bufferingSince = null
-            return null
-        }
-        val since = bufferingSince ?: now().also { bufferingSince = it }
+        val since = history.bufferingSince
+        if (player.playbackState != Player.STATE_BUFFERING || item == null || since == null) return null
         val source = ItemSource.of(item)
         val part = source?.partial
         val local = source?.file != null
-        val rebuffer = playedItem == item.mediaId
+        val rebuffer = history.played
         val format = player.audioFormat
         val bitrate = format?.bitrate?.takeIf { it != Format.NO_VALUE }?.toLong()
             ?: part?.totalBytes?.let { total -> player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { total * 8_000 / it } }
@@ -223,5 +231,31 @@ class BufferStatsReporter(private val player: ExoPlayer, private val meter: Load
 
     private companion object {
         const val INTERVAL_MS = 1_000L
+    }
+}
+
+/**
+ * When the current buffering began and whether the loaded item has played, kept from player events. A new item
+ * starts afresh: its buffering time and its first start aren't the last item's.
+ */
+internal class BufferingHistory(private val now: () -> Long) {
+    var bufferingSince: Long? = null
+        private set
+
+    /** The loaded item has played: a stall now needs more audio ahead to go on than its first start did. */
+    var played = false
+        private set
+
+    fun onBuffering(buffering: Boolean) {
+        bufferingSince = if (buffering) bufferingSince ?: now() else null
+    }
+
+    fun onPlaying() {
+        played = true
+    }
+
+    fun onItemChanged(buffering: Boolean) {
+        played = false
+        bufferingSince = if (buffering) now() else null
     }
 }

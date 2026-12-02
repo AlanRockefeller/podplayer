@@ -27,6 +27,8 @@ import us.dikarya.podplayer.core.jobs.download.AutoDownloadAfterRefresh
 import us.dikarya.podplayer.core.jobs.download.AutoDownloader
 import us.dikarya.podplayer.core.jobs.download.DownloadRunner
 import us.dikarya.podplayer.core.jobs.download.Downloads
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.core.jobs.download.KeyedLocks
 import us.dikarya.podplayer.core.jobs.refresh.FeedRefresher
 import us.dikarya.podplayer.core.jobs.refresh.RefreshWorker
@@ -99,6 +101,7 @@ class Jobs(
             settings = { data.settings.cleanUp.first() },
             loadedEpisodeId = { data.device.currentEpisodeId() },
             log = log,
+            cancelDownload = { withContext(Dispatchers.IO) { workManager.cancelUniqueWork(Downloads.workName(it)).result.get() } },
         )
     }
 

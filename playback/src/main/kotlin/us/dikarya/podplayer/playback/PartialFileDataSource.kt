@@ -51,6 +51,9 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
     /** Bytes still wanted by this open, or [C.LENGTH_UNSET]. */
     private var remaining = C.LENGTH_UNSET.toLong()
 
+    /** The episode's length for this open: the download's, unless the stream replaced the file from the start. */
+    private var total: Long? = part.totalBytes
+
     // Only network transfers are reported, so the player's bandwidth estimate measures the network, not the disk.
     override fun addTransferListener(transferListener: TransferListener) = stream.addTransferListener(transferListener)
 
@@ -58,16 +61,23 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
         spec = dataSpec
         position = dataSpec.position
         remaining = dataSpec.length
+        total = part.totalBytes
         // Only the file this item was made with: a download that started over wrote another version's bytes into
         // a new file (FileDownloadSink.truncate). An open reader stays on its own file whatever happens to the name.
         if (part.isSameFile() && position < part.file.length()) {
             file = RandomAccessFile(part.file, "r").also { it.seek(position) }
         } else if (!complete()) {
-            openStream()
+            val streamed = openStream()
+            if (position == 0L) {
+                // Plain streaming of whatever the server has now: its length, not the download's (CodeRabbit, PR #18).
+                total = null
+                return if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else streamed
+            }
         }
+        val known = total
         return when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
-            part.totalBytes != null && part.totalBytes > position -> part.totalBytes - position
+            known != null && known > position -> known - position
             else -> C.LENGTH_UNSET.toLong()
         }
     }
@@ -94,7 +104,7 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
     }
 
     /** Every byte of the episode, as far as its known length goes, has been read. */
-    private fun complete(): Boolean = part.totalBytes != null && position >= part.totalBytes
+    private fun complete(): Boolean = total.let { it != null && position >= it }
 
     private fun advance(read: Int): Int {
         position += read
@@ -102,7 +112,8 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
         return read
     }
 
-    private fun openStream() {
+    /** Opens the stream at [position]; returns the length it announced. */
+    private fun openStream(): Long {
         val from = position
         val original = spec ?: throw IOException("not open")
         val request = original.buildUpon()
@@ -112,12 +123,14 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
             .build()
         // Set first: a failed open still needs its close (Codex review, PR #18).
         streaming = true
-        stream.open(request)
+        val length = stream.open(request)
         // From the very start, any answer is the whole file: there is nothing to join.
-        if (from == 0L) return
+        if (from == 0L) return length
         val header = stream.responseHeaders.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }?.value?.firstOrNull()
         val range = ContentRange.parse(header)
         val why = when {
+            // 416 "bytes */N" with N here: the file ends where the phone's copy does (CodeRabbit, PR #18).
+            range != null && range.first == null && range.total == from -> null
             range == null -> "the server sent the whole file, not the rest from byte $from"
             range.first != from -> "the server sent bytes from ${range.first}, not $from"
             range.total != null && part.totalBytes != null && range.total != part.totalBytes ->
@@ -128,6 +141,7 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
             closeStream()
             throw PartialDownloadMismatchException(why)
         }
+        return length
     }
 
     override fun getUri(): Uri? = spec?.uri

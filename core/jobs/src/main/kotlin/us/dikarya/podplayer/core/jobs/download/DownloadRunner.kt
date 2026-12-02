@@ -177,11 +177,17 @@ class DownloadRunner(
      * per-episode lock is held, so it can't race a download of the same episode. [reason] sees the download as it
      * is then; null keeps it. Every deletion goes in the download log with its reason. Returns true if deleted.
      */
-    suspend fun cleanUp(episodeId: Long, reason: suspend (CleanUpCandidate) -> String?): Boolean = locks.withLock(episodeId) {
+    suspend fun cleanUp(
+        episodeId: Long,
+        cancelWork: suspend (Long) -> Unit = {},
+        reason: suspend (CleanUpCandidate) -> String?,
+    ): Boolean = locks.withLock(episodeId) {
         val repos = repositories() ?: return@withLock false
         val candidate = repos.downloadRules.cleanUpCandidate(episodeId) ?: return@withLock false
         val why = reason(candidate) ?: return@withLock false
         val record = repos.media.get(episodeId) ?: return@withLock false
+        // A part-download's retry may still be waiting; it goes first, while this lock keeps it from starting.
+        if (candidate.partial) cancelWork(episodeId)
         withContext(Dispatchers.IO) { paths.resolve(record.relativePath)?.delete() }
         repos.media.delete(episodeId)
         val logged = if (candidate.partial) "Part-downloaded (${Messages.mib(record.bytesDownloaded)}): $why" else why

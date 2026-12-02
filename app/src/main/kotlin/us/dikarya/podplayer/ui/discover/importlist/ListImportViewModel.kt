@@ -37,6 +37,7 @@ import us.dikarya.podplayer.core.net.redact
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.PreviewNotSaved
 import us.dikarya.podplayer.ui.browse.SubscribeOutcome
+import us.dikarya.podplayer.ui.browse.writeFailureName
 import us.dikarya.podplayer.ui.discover.DiscoverProblem
 import us.dikarya.podplayer.ui.discover.PreviewOutcome
 import us.dikarya.podplayer.ui.discover.SearchHit
@@ -369,7 +370,7 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
             } catch (e: Exception) {
                 // A failed write (storage full, say). What was subscribed stays; importing again is safe. Only the
                 // exception's type is logged: its message could quote a feed address (a secret).
-                deps.log.w(TAG, "Import stopped: a write failed (${e.javaClass.simpleName})")
+                deps.log.w(TAG, "Import stopped: a write failed (${writeFailureName(e)})")
                 stopped = true
             }
             val summary = ListImportSummary(

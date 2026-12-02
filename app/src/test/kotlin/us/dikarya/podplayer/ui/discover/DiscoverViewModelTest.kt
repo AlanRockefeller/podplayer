@@ -211,6 +211,11 @@ class DiscoverViewModelTest {
         val feedId = env.repos.feeds.feeds().first().single().id
         assertTrue(env.repos.episodes.forFeed(feedId).first().isEmpty())
         eventually { env.refreshes == listOf<Long?>(feedId) }
+        // The log names the write's own failure, never the feed's address.
+        env.log.flush()
+        val line = env.log.snapshot(1_000_000).joinToString("\n").lines().single { "Subscribing failed" in it }
+        assertTrue(line, Regex("""PreviewNotSaved\(SQLite\w+Exception\)""").containsMatchIn(line))
+        assertTrue(line, "a.example.com" !in line)
 
         withContext(Dispatchers.IO) {
             SQLiteDatabase.openDatabase(env.data.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {

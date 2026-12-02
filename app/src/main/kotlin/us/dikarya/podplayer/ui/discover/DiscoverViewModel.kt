@@ -23,6 +23,7 @@ import us.dikarya.podplayer.core.feed.opml.OpmlFeed
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.ImportSummary
 import us.dikarya.podplayer.ui.browse.SubscribeOutcome
+import us.dikarya.podplayer.ui.browse.writeFailureName
 
 sealed interface SearchState {
     data object Idle : SearchState
@@ -148,7 +149,7 @@ class DiscoverViewModel(private val deps: BrowseDeps) : ViewModel() {
         throw e
     } catch (e: Exception) {
         // Only the exception's type: its message could quote a feed address (a secret).
-        deps.log.w(TAG, "Subscribing failed: a write failed (${e.javaClass.simpleName})")
+        deps.log.w(TAG, "Subscribing failed: a write failed (${writeFailureName(e)})")
         DiscoverProblem.CouldNotSave
     }
 

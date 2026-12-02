@@ -372,6 +372,11 @@ class ListImportViewModelTest {
         val summary = awaitState(vm.state) { it.summary != null }.summary!!
         assertTrue(summary.stoppedByError)
         assertEquals("the show is in the library", 1, summary.added)
+        // The log names the write's own failure, never the feed's address.
+        env.log.flush()
+        val line = env.log.snapshot(1_000_000).joinToString("\n").lines().single { "Import stopped" in it }
+        assertTrue(line, Regex("""PreviewNotSaved\(SQLite\w+Exception\)""").containsMatchIn(line))
+        assertTrue(line, "feeds.example.com" !in line)
         assertEquals(listOf("https://feeds.example.com/science.xml"), env.repos.feeds.feeds().first().map { it.url })
     }
 

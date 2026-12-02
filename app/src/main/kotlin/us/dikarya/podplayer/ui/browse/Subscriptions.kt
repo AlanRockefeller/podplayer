@@ -42,6 +42,15 @@ data class ImportSummary(val added: Int, val alreadySubscribed: Int, val refused
 class PreviewNotSaved(val feedId: Long, cause: Exception) : Exception(null, cause)
 
 /**
+ * A failed write's class for the log, with the underlying cause for [PreviewNotSaved]
+ * (`PreviewNotSaved(SQLiteFullException)`). Class names only: messages could quote a feed's address (a secret).
+ */
+fun writeFailureName(e: Throwable): String = when (e) {
+    is PreviewNotSaved -> "PreviewNotSaved(${e.cause?.javaClass?.simpleName})"
+    else -> e.javaClass.simpleName
+}
+
+/**
  * Subscribing from Discover. [refresh] fetches a feed (or all, for null) when a network is there; it is the
  * jobs layer's refresh, so the fetch goes through the gate with the feed's own policy.
  */

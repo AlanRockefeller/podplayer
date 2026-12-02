@@ -258,5 +258,6 @@ object EpisodeMerge {
             .ifEmpty { null }
     }
 
-    private fun day(millis: Long?): Long? = millis?.let { Math.floorDiv(it, DAY_MS) }
+    /** The UTC day an item's date falls on, as the duplicate rule compares them. Public for `storedIdOf`. */
+    fun day(millis: Long?): Long? = millis?.let { Math.floorDiv(it, DAY_MS) }
 }

@@ -18,6 +18,7 @@ import androidx.work.workDataOf
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,11 +55,14 @@ class Downloads(
      * changed in between is applied to this download too, instead of running before the work exists. Recording
      * the download ([DownloadRunner.queue]) happens before that lock: it waits for the episode's own lock, which a
      * running transfer holds, and nothing else may wait behind that.
+     *
+     * Once the download is recorded, its work is submitted even if the caller is cancelled meanwhile: a record
+     * left Queued without work would never run, and an auto-download isn't asked for again (CodeRabbit, PR #9).
      */
     suspend fun enqueue(episodeId: Long, auto: Boolean = false): Boolean {
         val episode = repositories()?.episodes?.get(episodeId) ?: return false
         if (!runner.queue(episodeId)) return false
-        return applying.withLock { submit(episode, auto) }
+        return withContext(NonCancellable) { applying.withLock { submit(episode, auto) } }
     }
 
     private suspend fun submit(episode: Episode, auto: Boolean): Boolean {

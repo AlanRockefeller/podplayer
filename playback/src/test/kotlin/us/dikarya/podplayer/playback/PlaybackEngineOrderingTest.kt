@@ -233,6 +233,26 @@ class PlaybackEngineOrderingTest {
         }
     }
 
+    /**
+     * CodeRabbit review, PR #14: each position write is its own transaction, and nothing ordered them. A slow
+     * earlier write (the pause) landing after a later one (the seek back) put the old position back.
+     */
+    @Test
+    fun anEarlierPositionWriteNeverLandsAfterALaterOne() {
+        val h = harness().apply { store.add(1); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(20_000)
+        val slow = CompletableDeferred<Unit>()
+        h.store.beforeSave = { _, position -> if (position >= 20_000) slow.await() }
+        h.engine.sessionPlayer.pause()
+        idle()
+        h.engine.sessionPlayer.seekTo(5_000)
+        idle()
+        slow.complete(Unit)
+        idle()
+        assertEquals("the seek back is the last word", 5_000L, h.store.positions[1])
+    }
+
     @Test
     fun aControllerReplacingThePlaylistSavesWhereTheEpisodeItLeftWas() {
         val h = harness().apply { store.add(1); store.add(2); store.queue.value = listOf(1, 2) }.start()

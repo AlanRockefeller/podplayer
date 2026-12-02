@@ -35,7 +35,9 @@ import us.dikarya.podplayer.core.data.importing.ImportFileResult
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.core.net.redact
 import us.dikarya.podplayer.ui.browse.BrowseDeps
+import us.dikarya.podplayer.ui.browse.PreviewNotSaved
 import us.dikarya.podplayer.ui.browse.SubscribeOutcome
+import us.dikarya.podplayer.ui.browse.writeFailureName
 import us.dikarya.podplayer.ui.discover.DiscoverProblem
 import us.dikarya.podplayer.ui.discover.PreviewOutcome
 import us.dikarya.podplayer.ui.discover.SearchHit
@@ -344,13 +346,17 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
                     } else {
                         null
                     }
-                    val feedId = when (val outcome = deps.subscriptions.subscribe(url, ownerTyped = false, preview = preview)) {
+                    // A show already subscribed without episodes gets the preview too (Subscriptions.subscribe).
+                    val outcome = try {
+                        deps.subscriptions.subscribe(url, ownerTyped = false, preview = preview)
+                    } catch (e: PreviewNotSaved) {
+                        // The show was added before its episodes failed to save (CodeRabbit review, PRs #10 and #12).
+                        added++
+                        throw e
+                    }
+                    val feedId = when (outcome) {
                         is SubscribeOutcome.Subscribed -> outcome.feedId.also { added++ }
-                        is SubscribeOutcome.AlreadySubscribed -> outcome.feedId.also {
-                            already++
-                            // Same parser and limits as a refresh, as when subscribing with a preview.
-                            if (preview != null) deps.repositories()?.feeds?.applyRefresh(it, preview)
-                        }
+                        is SubscribeOutcome.AlreadySubscribed -> outcome.feedId.also { already++ }
                         is SubscribeOutcome.Refused, SubscribeOutcome.LibraryClosed -> null.also { refused++ }
                     }
                     if (feedId != null && row.episodes.isNotEmpty()) {
@@ -364,7 +370,7 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
             } catch (e: Exception) {
                 // A failed write (storage full, say). What was subscribed stays; importing again is safe. Only the
                 // exception's type is logged: its message could quote a feed address (a secret).
-                deps.log.w(TAG, "Import stopped: a write failed (${e.javaClass.simpleName})")
+                deps.log.w(TAG, "Import stopped: a write failed (${writeFailureName(e)})")
                 stopped = true
             }
             val summary = ListImportSummary(

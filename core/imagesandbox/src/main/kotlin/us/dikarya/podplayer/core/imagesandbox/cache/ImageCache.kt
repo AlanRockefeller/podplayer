@@ -119,7 +119,12 @@ class ImageCache internal constructor(
         if (records.size <= maxFailures) return
         val now = clock()
         val live = records.filter { record ->
-            val until = runCatching { record.readText().substringBefore('\n').toLongOrNull() }.getOrNull()
+            // One over the size limit is refused by a lookup anyway: deleted unread (CodeRabbit review, PR #14).
+            val until = if (record.length() > MAX_RECORD_BYTES) {
+                null
+            } else {
+                runCatching { record.readText().substringBefore('\n').toLongOrNull() }.getOrNull()
+            }
             if (until == null || until <= now) {
                 record.delete()
                 false

@@ -44,6 +44,13 @@ object ShareLinks {
         return url.newBuilder().username("").password("").build().toString()
     }
 
-    /** Decoded segments, so a path spelled with percent escapes (`%66eed.xml`) still matches (CodeRabbit, PR #1). */
-    private fun sameResource(a: HttpUrl, b: HttpUrl) = a.host == b.host && a.pathSegments == b.pathSegments
+    /**
+     * Decoded segments, so a path spelled with percent escapes (`%66eed.xml`) still matches (CodeRabbit, PR #1).
+     * Read the way a lenient server would: an escaped slash or a backslash separates segments, and empty segments
+     * (`//`, a trailing `/`) don't count (CodeRabbit, PR #8). Erring towards "same" only leaves a link out.
+     */
+    private fun sameResource(a: HttpUrl, b: HttpUrl) = a.host == b.host && segments(a) == segments(b)
+
+    private fun segments(url: HttpUrl): List<String> =
+        url.pathSegments.joinToString("/").replace('\\', '/').split('/').filter { it.isNotEmpty() }
 }

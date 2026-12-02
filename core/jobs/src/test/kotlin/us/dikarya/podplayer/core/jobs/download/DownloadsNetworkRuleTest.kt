@@ -20,7 +20,10 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -85,11 +88,23 @@ class DownloadsNetworkRuleTest {
 
     private fun info(episode: Long): WorkInfo = workManager.getWorkInfosForUniqueWork(Downloads.workName(episode)).get().single()
 
+    /** Set by a test: the next read of the Wi-Fi-only setting waits for it, holding the settings lock. */
+    @Volatile
+    private var holdNextSettingRead: CompletableDeferred<Unit>? = null
+    private val settingReadHeld = CompletableDeferred<Unit>()
+
     private fun withEnv(block: (TestEnv, Downloads, Long) -> Unit) = TestEnv(File(tmp.root, "env")).use { env ->
         val downloads = Downloads(
             workManager = { workManager },
             repositories = { env.data.awaitRepositories() },
-            wifiOnly = { env.data.settings.downloadsWifiOnly.first() },
+            wifiOnly = {
+                holdNextSettingRead?.let { hold ->
+                    holdNextSettingRead = null
+                    settingReadHeld.complete(Unit)
+                    hold.await()
+                }
+                env.data.settings.downloadsWifiOnly.first()
+            },
             autoWifiOnly = { env.data.settings.autoDownloadWifiOnly.first() },
             runner = env.runner,
             paths = env.data.paths,
@@ -116,8 +131,33 @@ class DownloadsNetworkRuleTest {
         assertEquals(NetworkType.UNMETERED, info(episode).constraints.requiredNetworkType)
     }
 
+    /**
+     * CodeRabbit review, PR #9: an auto-download's record is written Queued before its work is submitted. If the
+     * caller was cancelled while waiting for the settings lock, no work was made and the record stayed Queued with
+     * nothing to run it (auto-downloads aren't retried for an episode already marked).
+     */
     @Test
-    fun aRunningDownloadsNextAttemptFollowsAWifiOnlyChange() = withEnv { env, downloads, episode ->
+    fun aDownloadRecordedQueuedIsSubmittedEvenIfItsCallerIsCancelled() = withEnv { env, downloads, episode ->
+        runBlocking {
+            val hold = CompletableDeferred<Unit>()
+            holdNextSettingRead = hold
+            val applying = launch(Dispatchers.Default) { downloads.applyNetworkSetting() }
+            withTimeout(10_000) { settingReadHeld.await() }
+            val enqueue = launch(Dispatchers.Default) { downloads.enqueue(episode, auto = true) }
+            withTimeout(10_000) {
+                while (env.repos().media.get(episode)?.state != DownloadState.Queued) delay(10)
+            }
+            delay(200) // into the wait for the settings lock
+            enqueue.cancel()
+            hold.complete(Unit)
+            withTimeout(10_000) { enqueue.join(); applying.join() }
+        }
+        val work = workManager.getWorkInfosForUniqueWork(Downloads.workName(episode)).get()
+        assertEquals("the Queued record has its work", 1, work.size)
+    }
+
+    @Test
+    fun aRunningDownloadsNextAttemptFollowsAWifiOnlyChange()= withEnv { env, downloads, episode ->
         runBlocking {
             env.data.settings.setDownloadsWifiOnly(false)
             downloads.enqueue(episode)

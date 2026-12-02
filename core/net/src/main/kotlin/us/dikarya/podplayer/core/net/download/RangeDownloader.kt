@@ -201,7 +201,7 @@ class RangeDownloader(
             .apply { if (offset > 0 && ifRange != null) header("Range", "bytes=$offset-").header("If-Range", ifRange) }
             .build()
         val call = gate.client(request.policy).newCall(httpRequest)
-        val transfer = Transfer(request, sink, offset, ifRange, onDisk, restart, resumedFrom, onCheckpoint, onProgress)
+        val transfer = Transfer(request, sink, offset, onDisk, restart, resumedFrom, onCheckpoint, onProgress)
         return coroutineScope {
             val watchdog = launch { watchForStall(call, transfer) }
             try {
@@ -238,8 +238,6 @@ class RangeDownloader(
         val request: DownloadRequest,
         val sink: DownloadSink,
         var offset: Long,
-        /** The `If-Range` value sent with this attempt, if any. */
-        val ifRange: String?,
         onDisk: Validators,
         var restart: RestartReason?,
         var resumedFrom: Long,
@@ -373,7 +371,9 @@ class RangeDownloader(
                 else -> null
             }
             if (failure != null) return Attempt.Done(NetError.Network(failure).failed(sink, saved, restart))
-            val next = ifRange ?: saved.ifRangeValue
+            // The validator of the bytes on disk: the one sent if this piece continued them, the piece's own if it
+            // started a new file (with nothing on disk, none was sent; CodeRabbit review, PR #13).
+            val next = saved.ifRangeValue
                 ?: return Attempt.Done(
                     NetError.Network("the server sent $onDisk ${of}bytes and no validator to fetch the rest with")
                         .failed(sink, saved, restart),

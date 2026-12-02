@@ -181,6 +181,24 @@ class ImageCacheTest {
         assertNotNull("the newest failure is kept", cache.failure(keys.last()))
     }
 
+    /**
+     * CodeRabbit review, PR #14: pruning read every record whole, though a lookup refuses one over the size limit.
+     * An oversized record is deleted unread, even when it starts with a time still to come and is the newest.
+     */
+    @Test
+    fun pruningDeletesAnOversizedRecordWithoutKeepingIt() {
+        val cache = ImageCache({ dir }, { now }, maxFailures = 1)
+        val failuresDir = File(dir, ImageCache.FAILURES_DIR).apply { mkdirs() }
+        val oversized = ImageCache.keyFor("https://img.example.test/oversized")
+        File(failuresDir, oversized).apply {
+            writeText("${now + 60_000}\n" + "x".repeat(1_000_000))
+            setLastModified(now + 10_000)
+        }
+        cache.rememberFailure(key, "x", 60_000)
+        assertFalse(File(failuresDir, oversized).exists())
+        assertNotNull(cache.failure(key))
+    }
+
     @Test
     fun artworkFilesDoNotShowTheirPathInLogs() {
         val stored = cache().store(key, OutputFormat.Png, byteArrayOf(1))

@@ -41,6 +41,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.appGraph
 import us.dikarya.podplayer.core.data.DataState
@@ -84,18 +86,28 @@ internal fun formatTime(context: Context, at: Long): String = DateUtils.formatDa
     DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH,
 )
 
+/** One folder switch at a time in the process: a switch outlives the screen that started it (it runs in the app scope). */
+private val backupFolderLock = Mutex()
+
 /**
- * Moves the backup folder from [old] to [new]: takes [new]'s lasting permission and saves it first, and only then
- * gives up [old]'s, so a failure on the way leaves the old folder chosen and still writable. If saving fails, the
- * permission just taken for [new] is given back. Throws what [take] or [save] threw.
+ * Moves the backup folder to [new] from the one saved now ([current], read once the switch holds [lock]): takes
+ * [new]'s lasting permission and saves it first, and only then gives up the old one's, so a failure on the way
+ * leaves the old folder chosen and still writable. If saving fails, the permission just taken for [new] is given
+ * back. Throws what [take] or [save] threw.
+ *
+ * Switches never overlap, and each reads the saved folder itself rather than the screen's copy, which starts
+ * empty until the settings are read (CodeRabbit review, PR #9): Android keeps one lasting grant per folder, so a
+ * switch acting on a stale "old" could give up the folder another one had just chosen.
  */
 internal suspend fun switchBackupFolder(
-    old: String?,
     new: String,
+    current: suspend () -> String?,
     take: (String) -> Unit,
     release: (String) -> Unit,
     save: suspend () -> Unit,
-) {
+    lock: Mutex = backupFolderLock,
+) = lock.withLock {
+    val old = current()
     take(new)
     try {
         save()
@@ -144,8 +156,8 @@ fun BackupSection() {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 val resolver = context.contentResolver
                 switchBackupFolder(
-                    old = status.folderUri,
                     new = uri.toString(),
+                    current = { data.device.backupStatusNow().folderUri },
                     take = { resolver.takePersistableUriPermission(it.toUri(), flags) },
                     release = { resolver.releasePersistableUriPermission(it.toUri(), flags) },
                     save = { data.device.setBackupFolder(uri.toString(), SafBackupFolder.displayName(resolver, uri)) },

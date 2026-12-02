@@ -140,12 +140,21 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
     /**
      * [forShow] false changes the default for every show; true sets this show's own speed. The show is named (the
      * one on screen), so the speed can't land on the next show if playback moves on before the session runs it.
+     * While the episode's show isn't known yet (its library row is still being read), a show's speed is not sent:
+     * the session would read a missing show as "the one loaded when this runs" (CodeRabbit review, PR #9).
      */
-    fun setSpeed(speed: Float, forShow: Boolean) =
-        deps.playback.setSpeed(PlaybackSettings.clampSpeed(speed), forShow, feedId = if (forShow) shownFeedId() else null)
+    fun setSpeed(speed: Float, forShow: Boolean) {
+        val clamped = PlaybackSettings.clampSpeed(speed)
+        if (!forShow) return deps.playback.setSpeed(clamped, forShow = false, feedId = null)
+        val feedId = shownFeedId() ?: return
+        deps.playback.setSpeed(clamped, forShow = true, feedId = feedId)
+    }
 
-    /** The show goes back to the default speed. */
-    fun useDefaultSpeedForShow() = deps.playback.setSpeed(null, forShow = true, feedId = shownFeedId())
+    /** The show goes back to the default speed; nothing while the show isn't known yet (see [setSpeed]). */
+    fun useDefaultSpeedForShow() {
+        val feedId = shownFeedId() ?: return
+        deps.playback.setSpeed(null, forShow = true, feedId = feedId)
+    }
 
     private fun shownFeedId(): Long? = state.value.item?.episode?.feedId
 

@@ -115,6 +115,19 @@ class HostileBackupTest {
         assertFalse("nothing may be staged", layers.files.pendingRestoreMarker.exists())
     }
 
+    /**
+     * CodeRabbit review, PR #12: a cancellation while exporting was logged and returned as a failed write, so the
+     * cancelled coroutine carried on as if the export had simply failed.
+     */
+    @Test
+    fun aCancelledExportIsCancelledNotAFailedWrite() = runBlocking {
+        val out = object : java.io.OutputStream() {
+            override fun write(b: Int) = throw kotlinx.coroutines.CancellationException("the export was cancelled")
+        }
+        val result = runCatching { layer.backups.exportTo(out) }
+        assertTrue("got ${result.getOrNull()}", result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
     @Test
     fun theGoodArchiveIsAccepted() {
         assertTrue(stage(zip(good.toList())) is StageResult.Staged)

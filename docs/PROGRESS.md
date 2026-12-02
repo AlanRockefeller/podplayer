@@ -64,13 +64,41 @@ smooth, green progress rings. Branch `m1-s18-download-resilience`, from `main`.
 - Not done / limits: a first download attempt saves its validator only when it ends, so an episode downloading for
   the first time (never interrupted) streams instead of splicing. A splice that fails once streams for the rest of
   the session. The failed-downloads list isn't in Library › Downloads (it lists waiting and finished ones only).
-  Open PRs #13 and #14 touch `DownloadRunner`, `Downloads` and `PlaybackEngine`; expect merge conflicts there.
 - Manual checks for the owner: (1) Start a download, turn on airplane mode: no message; Settings › Logs shows
   "Interrupted, will retry"; the ring stays green at its share; airplane off: it continues from there. (2) Several
   downloads refused at once: one message with a count. (3) Stop a download half-way, then Play it: it starts at once
   from the phone, keeps playing past the half (debug: the panel says "on the phone, the rest streamed" if it
   buffers), no glitch at the join. (4) Debug build, stream something on a slow network: the panel under the seek bar
   while buffering. (5) Rings are green and move smoothly.
+- Review (PR #18): Codex 3 and CodeRabbit 5 findings, all fixed with tests: a restarted download now writes a new
+  file (`FileDownloadSink.truncate`), and a part-download is checked by file key, length and its last 4 KiB (CI
+  reused the inode number); a complete file ends without a request, a failed stream open is closed, a 416 at the
+  end is the end, a replaced file streamed from zero uses the stream's length, clean-up cancels a partial's waiting
+  retry, and the debug stats take their timing from player events.
+
+### Whole-codebase review by CodeRabbit and Codex (2026-11-19 to 2026-12-01)
+The repo moved to a new public `AlanRockefeller/podplayer` (history rewritten to the noreply address; old PRs #1–31
+are in the private `podplayer-archive`, so "(#NN)" in older commit messages refers to the archive). Six review-only
+PRs (#1–#6, closed) made every file look new so CodeRabbit (OSS plan, under 100 files each) and Codex reviewed the
+whole codebase; the CodeRabbit CLI then reviewed every fix branch, and CodeRabbit's PR reviews of the fix PRs were
+triaged too.
+- Done (all merged, each fix with a test that failed before it):
+  - #7, #17, #19: three flaky tests (Media3's test clock advances on its own; a test's collectors outlived its library).
+  - #8 Home, lists, links; #9 player, queue, download and backup settings; #10 (+#16) recovery after Start fresh,
+    OPML/list imports, `tools/podbean_export.py` (now with `tools/test_podbean_export.py`); #11 app tests;
+    #12 `core:data` (backup deadlock, crash-log redaction before cutting, a misrouted import file could send feed
+    URLs to Apple search, moving a damaged library aside with a marker and roll-back); #13 `core:feed`/`core:net`
+    (unknown-total range downloads, validators always describe the bytes on disk, 198.18/15 blocked, redaction
+    holes and a quadratic scrub, redirect userinfo only over https, parser and OPML deadlines); #14 `core:jobs`,
+    image sandbox, playback (storage cap across downloads, Pause during load, position-save ordering, controller
+    queue additions, image renderers off); #15 build, docs, CI (forbidden-API rule `media3-ungated-http`, CI cache
+    `cache-provider: basic`, SPEC/IMPORTING/THIRD_PARTY corrections); #20 the 24 review comments on #8–#14.
+  - Each PR body has one row per finding with its verdict (fixed / already fixed / not a bug / question) and test.
+- Deviations from the spec, and why: SPEC §3 gained 198.18.0.0/15 (benchmarking) as blocked; SPEC's refresh
+  defaults, kept-aside shows and list imports, and IMPORTING.md, now describe what the code does (#15).
+- Manual checks for the owner: none beyond normal use; behaviour changes worth noticing are in #13 (userinfo in a
+  redirect becomes Basic auth, https only) and #20 (re-subscribing a show with no episodes refreshes it).
+- Not done: `tools/test_podbean_export.py` isn't run in CI yet (`python3 -m unittest discover -s tools`).
 
 ### M1-S17 Listen without subscribing (2026-11-18)
 Owner: "It looks like we need to subscribe to a podcast to be able to listen to it - can we make it so we can listen
@@ -2299,6 +2327,20 @@ Result:
 
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
+- From the CodeRabbit/Codex review (2026-12-01); none blocks anything, the code stays as it is until answered:
+  - Home: with only kept-aside episodes, should the "find a show" message stay below Continue and Starred?
+  - Bluetooth: until settings load after a cold start, a Play from any device is ignored (fail closed). Accept, or
+    hold the Play until settings load?
+  - Backups to a SAF folder: write under a temporary name and rename once complete?
+  - A staged restore that keeps failing leaves only "couldn't open" with OK. Add "Discard the restore and open my
+    library"?
+  - An unreadable settings file blocks backups, migrations and restore staging. Acceptable?
+  - Imported marks: same-title episodes under 2 days apart never get them (IMPORTING.md rule). Keep it?
+  - Atom content with no `type`: RFC 4287 says plain text; feeds often mean HTML. Strict or lenient (current)?
+  - Owner approval of a private host: the exact feed URL (CLAUDE.md) or the whole host (SPEC §3, current)? See also
+    the S2 item below.
+  - `.claude/settings.json`: add a deny entry for `git push *:main` (the current rules miss that form)?
+  - AGP's own analytics library is on the build classpath (sends nothing without opt-in). Record an exception?
 - M1-S15 (2026-11-18), doesn't block anything: CLAUDE.md's list of allowed network calls names subscribed hosts,
   Apple's search and the owner's server. Previews (a typed address since M1, and now a tapped search result, as the
   owner asked) contact a feed's host before it is subscribed, only when the owner asks for that preview. Should
@@ -2319,6 +2361,11 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- From the review pass (2026-12-01): run `tools/test_podbean_export.py` in CI; a natural episode end logs `Played`
+  twice (at 98% and at the end), which would double-count if actions are ever synced; a permitted cold-start Play
+  with an empty library starts the service with nothing to play; the clean-up of a kept-aside show can race a load
+  of it; timestamps and links split by inline markup in show notes aren't detected; the forbidden-API check can't
+  catch an `ExoPlayer.Builder` built without the gated media source factory.
 - `dumpsys media_session` showed 98 controllers on our session after ~15 h (other apps' sessions: 11). M1-S13
   found no growth from our screens and now logs every controller by package; read the app log after a few days
   and fix whoever piles up.

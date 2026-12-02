@@ -18,6 +18,7 @@ import androidx.work.workDataOf
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,11 +55,14 @@ class Downloads(
      * changed in between is applied to this download too, instead of running before the work exists. Recording
      * the download ([DownloadRunner.queue]) happens before that lock: it waits for the episode's own lock, which a
      * running transfer holds, and nothing else may wait behind that.
+     *
+     * Once the download is recorded, its work is submitted even if the caller is cancelled meanwhile: a record
+     * left Queued without work would never run, and an auto-download isn't asked for again (CodeRabbit, PR #9).
      */
     suspend fun enqueue(episodeId: Long, auto: Boolean = false): Boolean {
         val episode = repositories()?.episodes?.get(episodeId) ?: return false
         if (!runner.queue(episodeId)) return false
-        return applying.withLock { submit(episode, auto) }
+        return withContext(NonCancellable) { applying.withLock { submit(episode, auto) } }
     }
 
     private suspend fun submit(episode: Episode, auto: Boolean): Boolean {
@@ -79,6 +83,11 @@ class Downloads(
         withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(workName(episodeId)).get() }
             .firstOrNull { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
 
+    /** Work that will still run: waiting, or running now (a new rule then applies to its next attempt). */
+    private suspend fun unfinishedWork(episodeId: Long): WorkInfo? =
+        withContext(Dispatchers.IO) { workManager().getWorkInfosForUniqueWork(workName(episodeId)).get() }
+            .firstOrNull { !it.state.isFinished }
+
     /**
      * Moves every download that is still waiting to the current network settings (the owner changed one, or a
      * restore did): owner downloads to the Wi-Fi-only setting, auto-downloads to their own. Each keeps its
@@ -98,12 +107,16 @@ class Downloads(
         val repos = repositories() ?: return 0
         val wifiOnly = wifiOnly()
         val autoWifiOnly = autoWifiOnly()
-        val waiting = repos.media.observeAll().first().filter { it.state == DownloadState.Queued || it.state == DownloadState.Downloading }
+        // Paused too: a transfer that dropped is Paused while its work waits to retry. The work's own state keeps
+        // finished (stopped, given up) downloads out.
+        val waiting = repos.media.observeAll().first().filter {
+            it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Paused
+        }
         var updated = 0
         var updatedAuto = 0
         for (file in waiting) {
             val episode = repos.episodes.get(file.episodeId) ?: continue
-            val info = waitingWork(file.episodeId) ?: continue
+            val info = unfinishedWork(file.episodeId) ?: continue
             val auto = TAG_AUTO in info.tags
             val request = request(episode, if (auto) autoWifiOnly else wifiOnly, info.id, auto)
             val result = withContext(Dispatchers.IO) { workManager().updateWork(request).get() }

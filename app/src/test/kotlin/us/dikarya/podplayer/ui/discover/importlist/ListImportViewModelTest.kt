@@ -7,10 +7,13 @@
 package us.dikarya.podplayer.ui.discover.importlist
 
 import android.app.Application
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -342,6 +345,38 @@ class ListImportViewModelTest {
         assertTrue(done.summary!!.stoppedByError)
         assertEquals(1, done.summary!!.added)
         assertTrue(!done.subscribing)
+        assertEquals(listOf("https://feeds.example.com/science.xml"), env.repos.feeds.feeds().first().map { it.url })
+    }
+
+    /**
+     * CodeRabbit review, PRs #10 and #12: the subscription committed and then saving its episodes failed; the
+     * summary said nothing was added although the show is in the library.
+     */
+    @Test
+    fun aShowSubscribedBeforeItsEpisodesFailedToSaveIsCountedAsAdded() = runBlocking {
+        appleAnswers()
+        val file = """
+            {"format":"podplayer-import","version":1,"shows":[
+              {"title":"Science Hour","feedUrl":"https://feeds.example.com/science.xml","episodes":[{"title":"Episode 3","starred":true}]}
+            ]}
+        """.trimIndent()
+        val vm = ListImportViewModel(env.deps)
+        vm.filePicked { file.byteInputStream() }
+        vm.matched()
+        withContext(Dispatchers.IO) {
+            SQLiteDatabase.openDatabase(env.data.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("CREATE TRIGGER full_disk BEFORE INSERT ON episodes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            }
+        }
+        vm.confirm()
+        val summary = awaitState(vm.state) { it.summary != null }.summary!!
+        assertTrue(summary.stoppedByError)
+        assertEquals("the show is in the library", 1, summary.added)
+        // The log names the write's own failure, never the feed's address.
+        env.log.flush()
+        val line = env.log.snapshot(1_000_000).joinToString("\n").lines().single { "Import stopped" in it }
+        assertTrue(line, Regex("""PreviewNotSaved\(SQLite\w+Exception\)""").containsMatchIn(line))
+        assertTrue(line, "feeds.example.com" !in line)
         assertEquals(listOf("https://feeds.example.com/science.xml"), env.repos.feeds.feeds().first().map { it.url })
     }
 

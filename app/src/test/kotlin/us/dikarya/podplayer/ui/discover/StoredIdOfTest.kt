@@ -47,6 +47,21 @@ class StoredIdOfTest {
         assertEquals("full-width letters count as the same title", 1L, rows.storedIdOf(parsed(null, url, "Ｅｐｉｓｏｄｅ A", tenTen - 10 * 60_000)))
     }
 
+    /**
+     * CodeRabbit review, PR #8: the merge drops Nov 10 23:59 as a duplicate of Nov 10 00:00 (same audio, title and
+     * UTC day), but Nov 11 00:00 is nearer in time. The dropped item opens the row the merge kept for it.
+     */
+    @Test
+    fun aDroppedDuplicateOpensTheRowKeptForItsDayNotTheNearestOne() {
+        val url = "https://cdn.example.com/same.mp3"
+        val nov10 = 1_794_268_800_000L // 2026-11-10T00:00:00Z
+        val day = 86_400_000L
+        val rows = listOf(stored(1, null, url, "Mailbag", nov10), stored(3, null, url, "Mailbag", nov10 + day))
+        assertEquals(1L, rows.storedIdOf(parsed(null, url, "Mailbag", nov10 + day - 60_000)))
+        assertEquals(1L, rows.storedIdOf(parsed(null, url, "Mailbag", nov10)))
+        assertEquals("the real Nov 11 item keeps its own row", 3L, rows.storedIdOf(parsed(null, url, "Mailbag", nov10 + day)))
+    }
+
     /** Codex review, PR #31: a reused GUID picked the first row for every episode sharing it. */
     @Test
     fun aReusedGuidIsToldApartByItsAudio() {

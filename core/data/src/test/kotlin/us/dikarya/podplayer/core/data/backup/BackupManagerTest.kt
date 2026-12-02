@@ -85,6 +85,23 @@ class BackupManagerTest {
             throw IOException("the settings file can't be written")
     }
 
+    /** A settings store whose read is cancelled, as when the caller's coroutine is cancelled mid-backup. */
+    private object CancelledStore : DataStore<Preferences> {
+        override val data: Flow<Preferences> = flow { throw kotlinx.coroutines.CancellationException("the backup was cancelled") }
+
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            throw kotlinx.coroutines.CancellationException("the backup was cancelled")
+    }
+
+    /** Coordinator follow-up to CodeRabbit's PR #12 comment: the pre-migration backup reported a cancellation as a failure. */
+    @Test
+    fun aCancelledBackupBeforeMigrationIsCancelledNotAFailure() = runBlocking {
+        val manager = manager(AppSettings(CancelledStore))
+        db.close()
+        val result = runCatching { manager.backupClosedDatabase(files.databaseFile, PodDatabase.VERSION, "before-test") }
+        assertTrue("got ${result.getOrNull()}", result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
     @Test
     fun unreadableSettingsFailTheBackupInsteadOfBackingUpNoSettings() = runBlocking {
         // CodeRabbit review (PR 3): a read error became an empty snapshot, so the backup "succeeded" and restoring

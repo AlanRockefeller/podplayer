@@ -154,6 +154,52 @@ class ImageCacheTest {
     }
 
     @Test
+    fun aStoreAfterAndroidClearedTheFolderRecreatesIt() {
+        val cache = cache()
+        cache.store(key, OutputFormat.Png, byteArrayOf(1))
+        dir.deleteRecursively()
+        val again = cache.store(key, OutputFormat.Png, byteArrayOf(2))
+        assertArrayEquals(byteArrayOf(2), again.file.readBytes())
+    }
+
+    @Test
+    fun rememberedFailuresAreBoundedAndExpiredOnesPruned() {
+        val cache = ImageCache({ dir }, { now }, maxFailures = 3)
+        val failuresDir = File(dir, ImageCache.FAILURES_DIR)
+        val expiring = ImageCache.keyFor("https://img.example.test/expiring")
+        cache.rememberFailure(expiring, "short", 1_000)
+        now += 2_000
+        // Changing image URLs from a hostile feed: each one fails once and is never asked for again.
+        val keys = (1..5).map { ImageCache.keyFor("https://img.example.test/$it") }
+        for (k in keys) {
+            cache.rememberFailure(k, "x", 60_000)
+            now += 1
+        }
+        val left = failuresDir.list()!!.toSet()
+        assertFalse("an expired record is pruned without being asked for", expiring in left)
+        assertTrue("${left.size} records", left.size <= 3)
+        assertNotNull("the newest failure is kept", cache.failure(keys.last()))
+    }
+
+    /**
+     * CodeRabbit review, PR #14: pruning read every record whole, though a lookup refuses one over the size limit.
+     * An oversized record is deleted unread, even when it starts with a time still to come and is the newest.
+     */
+    @Test
+    fun pruningDeletesAnOversizedRecordWithoutKeepingIt() {
+        val cache = ImageCache({ dir }, { now }, maxFailures = 1)
+        val failuresDir = File(dir, ImageCache.FAILURES_DIR).apply { mkdirs() }
+        val oversized = ImageCache.keyFor("https://img.example.test/oversized")
+        File(failuresDir, oversized).apply {
+            writeText("${now + 60_000}\n" + "x".repeat(1_000_000))
+            setLastModified(now + 10_000)
+        }
+        cache.rememberFailure(key, "x", 60_000)
+        assertFalse(File(failuresDir, oversized).exists())
+        assertNotNull(cache.failure(key))
+    }
+
+    @Test
     fun artworkFilesDoNotShowTheirPathInLogs() {
         val stored = cache().store(key, OutputFormat.Png, byteArrayOf(1))
         assertFalse(stored.toString().contains(temp.root.path))

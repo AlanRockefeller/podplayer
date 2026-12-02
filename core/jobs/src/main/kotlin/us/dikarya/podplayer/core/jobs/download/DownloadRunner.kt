@@ -183,11 +183,15 @@ class DownloadRunner(
         // Already waiting or running: leave its record alone (the unique work keeps the one in progress).
         if (existing?.state == DownloadState.Queued || existing?.state == DownloadState.Downloading) return@withLock true
         val path = existing?.relativePath ?: paths.relativePathFor(episode.feedId, episode.id, extensionHint(episode))
-        repos.media.upsert(
-            MediaFile(episodeId, path, DownloadState.Queued, existing?.bytesDownloaded ?: 0, existing?.totalBytes, null, null),
-            clock(),
-        )
-        repos.logs.addDownload(episodeId, DownloadEvent.Queued, null)
+        // Recorded and reported in full once begun, so the caller always learns of a Queued record and submits its
+        // work (Downloads.enqueue).
+        withContext(NonCancellable) {
+            repos.media.upsert(
+                MediaFile(episodeId, path, DownloadState.Queued, existing?.bytesDownloaded ?: 0, existing?.totalBytes, null, null),
+                clock(),
+            )
+            repos.logs.addDownload(episodeId, DownloadEvent.Queued, null)
+        }
         true
     }
 

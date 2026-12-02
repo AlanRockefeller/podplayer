@@ -190,6 +190,40 @@ class DiscoverViewModelTest {
         assertNull(after.openShow)
     }
 
+    /**
+     * CodeRabbit review, PR #10: the subscription committed, then saving the preview's episodes failed. The show
+     * stayed subscribed with no episodes and no refresh asked for, and subscribing again skipped both.
+     */
+    @Test
+    fun aSubscriptionWhoseEpisodesFailedToSaveIsRefreshedAndARetrySavesThem() = runBlocking {
+        env.answer = { success(rss("Show A", episodes = 4).toByteArray(), "application/rss+xml") }
+        withContext(Dispatchers.IO) {
+            SQLiteDatabase.openDatabase(env.data.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("CREATE TRIGGER full_disk BEFORE INSERT ON episodes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            }
+        }
+        val vm = DiscoverViewModel(env.deps)
+        vm.onQueryChange("https://a.example.com/feed.xml")
+        vm.submit()
+        awaitState(vm.state) { it.preview is PreviewState.Ready }
+        vm.subscribePreview()
+        assertEquals(DiscoverProblem.CouldNotSave, awaitState(vm.state) { it.message != null }.message)
+        val feedId = env.repos.feeds.feeds().first().single().id
+        assertTrue(env.repos.episodes.forFeed(feedId).first().isEmpty())
+        eventually { env.refreshes == listOf<Long?>(feedId) }
+
+        withContext(Dispatchers.IO) {
+            SQLiteDatabase.openDatabase(env.data.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("DROP TRIGGER full_disk")
+            }
+        }
+        vm.dismissMessage()
+        vm.subscribePreview()
+        assertEquals(feedId, awaitState(vm.state) { it.openShow != null }.openShow)
+        assertEquals("the retry saves the preview's episodes", 4, env.repos.episodes.forFeed(feedId).first().size)
+        eventually { env.refreshes == listOf<Long?>(feedId, feedId) }
+    }
+
     @Test
     fun anEarlierSubscribeFinishingLeavesTheNewerPreviewAlone() = runBlocking {
         // CodeRabbit review (PR 1): subscribing to preview A, cancelling it and previewing B; when A's subscribe

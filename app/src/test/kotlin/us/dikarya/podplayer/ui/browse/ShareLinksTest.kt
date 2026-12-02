@@ -84,6 +84,16 @@ class ShareLinksTest {
         assertNull(ShareLinks.episode(ep("https://CDN.example.com/1%2emp3?token=ENCLOSURESECRET"), feed(null)))
     }
 
+    /** CodeRabbit review, PR #8: an escaped slash made one segment of two, so the lists differed. */
+    @Test
+    fun theFeedSpelledWithAnEscapedSlashIsStillLeftOut() {
+        assertNull(ShareLinks.show(feed("https://feeds.example.com/private%2Frss?token=FEEDSECRET")))
+        assertNull(ShareLinks.show(feed("https://feeds.example.com/private%2frss")))
+        assertNull(ShareLinks.show(feed("https://feeds.example.com/private%5Crss?token=FEEDSECRET")))
+        assertNull(ShareLinks.show(feed("https://feeds.example.com/private//rss/")))
+        assertEquals("https://feeds.example.com/private/", ShareLinks.show(feed("https://feeds.example.com/private/"))?.url)
+    }
+
     @Test
     fun titlesAreCleanedOfControlCharacters() {
         val link = ShareLinks.show(feed("https://show.example.com/"))!!

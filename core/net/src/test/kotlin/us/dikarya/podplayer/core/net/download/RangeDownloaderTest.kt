@@ -465,10 +465,10 @@ class RangeDownloaderTest {
     }
 
     /** A 206 with an unknown total (`bytes a-b/ *`), as some servers send for capped ranges. */
-    private fun unknownTotalPiece(from: Int, until: Int, bytes: ByteArray, chunked: Boolean = false) =
+    private fun unknownTotalPiece(from: Int, until: Int, bytes: ByteArray, chunked: Boolean = false, tag: String = etag) =
         MockResponse.Builder().code(206)
             .addHeader("Content-Range", "bytes $from-${until - 1}/*")
-            .addHeader("ETag", etag)
+            .addHeader("ETag", tag)
             .apply {
                 val body = Buffer().write(bytes, from, until - from)
                 if (chunked) chunkedBody(body, 4096) else body(body)
@@ -531,6 +531,24 @@ class RangeDownloaderTest {
         assertTrue("${failed.error}", failed.error is NetError.Network)
         assertEquals(120_000, failed.bytesOnDisk)
         assertEquals(etag, failed.validators.etag)
+    }
+
+    /**
+     * CodeRabbit review, PR #13: with nothing on disk the stored validator (A) isn't sent, and a first piece
+     * tagged B starts a new file. The rest must be asked for with B, or A's tail could be appended to B's start.
+     */
+    @Test
+    fun theRestOfANewFileIsAskedForWithItsOwnValidator() {
+        val big = testBytes(256 * 1024)
+        val stored = "\"A\""
+        val fresh = "\"B\""
+        server.enqueue(unknownTotalPiece(0, 100_000, big, tag = fresh))
+        server.enqueue(partial(100_000, big, tag = fresh))
+        val result = download(request(Validators.of(stored, null))) as DownloadResult.Complete
+        assertArrayEquals(big, file.readBytes())
+        assertEquals(fresh, result.validators.etag)
+        assertNull("nothing on disk: no If-Range first", server.takeRequest().headers["If-Range"])
+        assertEquals(fresh, server.takeRequest().headers["If-Range"])
     }
 
     @Test

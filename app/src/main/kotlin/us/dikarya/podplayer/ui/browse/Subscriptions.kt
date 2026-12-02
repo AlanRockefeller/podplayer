@@ -6,6 +6,8 @@
 
 package us.dikarya.podplayer.ui.browse
 
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.first
 import us.dikarya.podplayer.core.data.repo.KeepAsideResult
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
@@ -34,6 +36,12 @@ sealed interface KeepAsideOutcome {
 data class ImportSummary(val added: Int, val alreadySubscribed: Int, val refused: Int)
 
 /**
+ * A new subscription to [feedId] was saved, then saving its preview's episodes failed ([cause]); a refresh was
+ * still asked for. No message of its own: the cause's could quote the feed's address (a secret).
+ */
+class PreviewNotSaved(val feedId: Long, cause: Exception) : Exception(null, cause)
+
+/**
  * Subscribing from Discover. [refresh] fetches a feed (or all, for null) when a network is there; it is the
  * jobs layer's refresh, so the fetch goes through the gate with the feed's own policy.
  */
@@ -46,19 +54,37 @@ class Subscriptions(
     /**
      * [ownerTyped] is true only for an address the owner typed or pasted (its host is approved, SPEC §3); false for
      * search results and OPML imports. A [preview] already fetched is applied at once, so the show page has its
-     * episodes without waiting for the refresh.
+     * episodes without waiting for the refresh; also to a show already subscribed that has no episodes yet.
+     *
+     * The subscription and its episodes are separate writes (CodeRabbit review, PR #10). Once the subscription is
+     * saved a refresh is always asked for, even if saving the preview's episodes fails; that failure is thrown as
+     * [PreviewNotSaved], so callers counting new shows still count this one. Subscribing again applies the preview.
      */
     suspend fun subscribe(url: String, ownerTyped: Boolean, preview: ParsedFeed? = null): SubscribeOutcome {
         val repos = repositories() ?: return SubscribeOutcome.LibraryClosed
         return when (val result = repos.feeds.subscribe(url, ownerTyped, autoDownloadDefault())) {
             is SubscribeResult.Refused -> SubscribeOutcome.Refused(result.problem)
-            is SubscribeResult.AlreadySubscribed -> SubscribeOutcome.AlreadySubscribed(result.feedId)
-            is SubscribeResult.Subscribed -> {
-                if (preview != null) {
-                    // Same parser and limits as a refresh; the refresh below records validators and redirects.
-                    repos.feeds.applyRefresh(result.feedId, preview)
+            is SubscribeResult.AlreadySubscribed -> {
+                if (preview != null && repos.episodes.forFeed(result.feedId).first().isEmpty()) {
+                    try {
+                        repos.feeds.applyRefresh(result.feedId, preview)
+                    } finally {
+                        refresh(result.feedId)
+                    }
                 }
-                refresh(result.feedId)
+                SubscribeOutcome.AlreadySubscribed(result.feedId)
+            }
+            is SubscribeResult.Subscribed -> {
+                try {
+                    // Same parser and limits as a refresh; the refresh below records validators and redirects.
+                    if (preview != null) repos.feeds.applyRefresh(result.feedId, preview)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw PreviewNotSaved(result.feedId, e)
+                } finally {
+                    refresh(result.feedId)
+                }
                 SubscribeOutcome.Subscribed(result.feedId)
             }
         }

@@ -113,6 +113,8 @@ class BackupManager internal constructor(
                 out.flush()
                 log.i(TAG, "Exported a backup")
                 null
+            } catch (e: CancellationException) {
+                throw e // cancelled, not a failed write (CodeRabbit review, PR #12)
             } catch (e: Exception) {
                 log.w(TAG, "Export failed", e)
                 BackupProblem.WriteFailed

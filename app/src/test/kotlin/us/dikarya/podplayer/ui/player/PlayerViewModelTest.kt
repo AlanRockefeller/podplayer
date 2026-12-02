@@ -127,6 +127,22 @@ class PlayerViewModelTest {
         assertEquals(1.75f, state.showSpeed)
     }
 
+    /**
+     * CodeRabbit review, PR #9: while the next episode's library row isn't read yet, no show is known, and a show
+     * speed without one would land on whichever show is loaded when the session runs it.
+     */
+    @Test
+    fun aShowSpeedIsNotSentWhileTheShowIsUnknown() {
+        val (_, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(episodeId = 9_999)
+        awaitState(vm.state) { it.episodeId == 9_999L && it.item == null }
+        env.playback.commands.clear()
+        vm.setSpeed(2.0f, forShow = true)
+        vm.useDefaultSpeedForShow()
+        vm.setSpeed(1.5f, forShow = false)
+        assertEquals("only the default for every show", listOf("speed 1.5 forShow=false"), env.playback.commands)
+    }
+
     @Test
     fun theSleepTimerIsSetAndShownFromTheSession() {
         val (_, vm) = playing()

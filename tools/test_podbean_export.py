@@ -67,6 +67,26 @@ class MarksTest(unittest.TestCase):
             {"title": "Quarks", "published": "2026-03-11T00:00:00Z", "positionMs": 1_200_000, "starred": True},
         ], shows[0]["episodes"])
 
+    def test_a_row_with_all_of_it_left_does_not_hide_a_later_position(self):
+        # CodeRabbit review (PR #12): "100% left" stored a position of 0, which the importer reads as none, and the
+        # 0 kept a later row's real position out.
+        history = self.write("history.json", [
+            {"title": "Quarks", "date": "Mar 11, 2026", "length": "40:00", "played": False, "left": 100},
+        ])
+        favorites = self.write("favorites.json", [
+            {"title": "Quarks", "date": "Mar 11, 2026", "length": "40:00", "played": False, "left": 75},
+        ])
+        shows = self.marks(history, favorites, ["Quarks"])
+        self.assertEqual([{"title": "Quarks", "published": "2026-03-11T00:00:00Z", "positionMs": 600_000, "starred": True}],
+                         shows[0]["episodes"])
+
+    def test_a_row_with_all_of_it_left_writes_no_position(self):
+        history = self.write("history.json", [
+            {"title": "Quarks", "date": "Mar 11, 2026", "length": "40:00", "played": False, "left": 100},
+        ])
+        shows = self.marks(history, None, [])
+        self.assertEqual([{"title": "Quarks", "published": "2026-03-11T00:00:00Z"}], shows[0]["episodes"])
+
     def test_a_played_mark_wins_over_a_position(self):
         history = self.write("history.json", [
             {"title": "Quarks", "date": "Mar 11, 2026", "length": "40:00", "played": False, "left": 50},

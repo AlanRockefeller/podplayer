@@ -50,19 +50,25 @@ sealed interface SleepTimerState {
 }
 
 /**
- * CLAUDE.md: never lose a position. The last position write of a service that ends runs on in the process scope;
- * a service started right after must read positions after it lands, or it loads the one saved before.
+ * CLAUDE.md: never lose a position. Position writes land in the order they were made: each is its own transaction,
+ * and a slow earlier one landing after a later one would put an old position back (CodeRabbit review, PR #14).
+ * The last write of a service that ends runs on in the process scope; a service started right after must read
+ * positions after it lands, or it loads the one saved before. One per process, shared by its engines.
  */
 class SaveHandoff {
-    @Volatile
-    private var pending: Job? = null
+    private var last: Job? = null
 
-    internal fun pass(write: Job) {
-        pending = write
+    /** Runs [write] on [on] once every write submitted before it has finished (or was cancelled). */
+    internal fun submit(on: CoroutineScope, write: suspend () -> Unit): Job = synchronized(this) {
+        val before = last
+        on.launch {
+            before?.join()
+            write()
+        }.also { last = it }
     }
 
     internal suspend fun await() {
-        pending?.join()
+        synchronized(this) { last }?.join()
     }
 }
 
@@ -210,7 +216,7 @@ class PlaybackEngine(
     /** Ends the engine; the position is saved first (CLAUDE.md: on service destroy). */
     fun release() {
         if (released) return
-        persist(persistScope)?.let(handoff::pass)
+        persist(persistScope)
         released = true
         handler.removeCallbacksAndMessages(null)
         player.removeListener(listener)
@@ -436,7 +442,7 @@ class PlaybackEngine(
         resample()
         if (startAtMs != null) {
             logPosition(id, saved, start, PositionCause.Seek)
-            persistScope.launch { store.savePosition(id, start, null) }
+            handoff.submit(persistScope) { store.savePosition(id, start, null) }
         } else if (start > 0) {
             logPosition(id, 0, start, PositionCause.Restore)
         }
@@ -698,7 +704,7 @@ class PlaybackEngine(
         val position = player.currentPosition
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
         lastSaveAt = clock.elapsedRealtime()
-        val write = on.launch { store.savePosition(id, position, duration) }
+        val write = handoff.submit(on) { store.savePosition(id, position, duration) }
         checkNearlyFinished(id, position, duration)
         return write
     }
@@ -877,7 +883,7 @@ class PlaybackEngine(
                 val leftAt = oldPosition.positionMs
                 lastSaveAt = clock.elapsedRealtime()
                 // The process scope: the service may end right after (a car switching off), and this is the last word.
-                persistScope.launch { store.savePosition(id, leftAt, null) }
+                handoff.submit(persistScope) { store.savePosition(id, leftAt, null) }
             }
             if (!rebuilding && id != null && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
                 when (reason) {

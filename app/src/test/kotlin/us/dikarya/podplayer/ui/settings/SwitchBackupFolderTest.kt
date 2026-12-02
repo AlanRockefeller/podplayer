@@ -7,7 +7,13 @@
 package us.dikarya.podplayer.ui.settings
 
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,14 +24,15 @@ class SwitchBackupFolderTest {
 
     private fun switch(old: String?, new: String, saveFails: Boolean = false) = runBlocking {
         switchBackupFolder(
-            old = old,
             new = new,
+            current = { old },
             take = { steps += "take $it" },
             release = { steps += "release $it" },
             save = {
                 if (saveFails) throw IOException("settings not written")
                 steps += "save $new"
             },
+            lock = Mutex(),
         )
     }
 
@@ -55,5 +62,37 @@ class SwitchBackupFolderTest {
     fun theFirstFolderHasNothingToGiveUp() {
         switch(old = null, new = "content://b")
         assertEquals(listOf("take content://b", "save content://b"), steps)
+    }
+
+    /**
+     * CodeRabbit review, PR #9: the switch runs in the app scope, so leaving Settings and coming back can start a
+     * second one while the first waits to save. A→B paused in its save, then B→A: A must end chosen and held.
+     * Android keeps one lasting grant per folder, not a count, so a release after a second take still drops it.
+     * The second switch must also read the folder saved when it runs (B), not one read before (the screen's
+     * state starts empty until the settings are read), so B is given up and nothing else stays held.
+     */
+    @Test
+    fun overlappingSwitchesLeaveTheChosenFolderHeldAndNothingElse() = runBlocking {
+        val lock = Mutex()
+        var persisted: String? = "content://a"
+        val held = mutableSetOf("content://a")
+        val firstSaving = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        suspend fun switchTo(folder: String, gate: suspend () -> Unit) = switchBackupFolder(
+            new = folder,
+            current = { persisted },
+            take = { synchronized(held) { held += it } },
+            release = { synchronized(held) { held -= it } },
+            save = { gate(); persisted = folder },
+            lock = lock,
+        )
+        val first = async(Dispatchers.Default) { switchTo("content://b") { firstSaving.complete(Unit); finishFirst.await() } }
+        withTimeout(5_000) { firstSaving.await() }
+        val second = async(Dispatchers.Default) { switchTo("content://a") {} }
+        repeat(20) { yield() }
+        finishFirst.complete(Unit)
+        withTimeout(5_000) { first.await(); second.await() }
+        assertEquals("content://a", persisted)
+        assertEquals(setOf("content://a"), synchronized(held) { held.toSet() })
     }
 }

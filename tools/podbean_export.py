@@ -214,8 +214,11 @@ def write_marks(db_path, out, history, favorites, stars):
         if row.get("played"):
             mark["played"] = True
             mark.pop("positionMs", None)
-        elif not mark.get("played") and "positionMs" not in mark and row.get("left") is not None and row.get("length"):
-            mark["positionMs"] = int(seconds(row["length"]) * (1 - row["left"] / 100) * 1000)
+        elif not mark.get("played") and not mark.get("positionMs") and row.get("left") is not None and row.get("length"):
+            # "100% left" gives 0, which the importer reads as no position: leave it out, so a later row's counts.
+            position = int(seconds(row["length"]) * (1 - row["left"] / 100) * 1000)
+            if position > 0:
+                mark["positionMs"] = position
 
     data = {"format": "podplayer-import", "version": 1, "source": "Podbean (read over adb)",
             "shows": list(shows.values())}

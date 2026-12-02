@@ -44,8 +44,11 @@ internal fun List<Episode>.storedIdOf(parsed: ParsedEpisode): Long? {
             // The merge's own title rule: an item it dropped as a duplicate ("episode a") finds the row it kept.
             val title = EpisodeMerge.normalizeTitle(parsed.title)
             val sameTitle = sameAudio.filter { EpisodeMerge.normalizeTitle(it.title) == title }.ifEmpty { sameAudio }
-            val at = parsed.publishedAt
-            return (if (at == null) sameTitle.first() else sameTitle.minBy { abs(it.publishedAt - at) }).id
+            val at = parsed.publishedAt ?: return sameTitle.first().id
+            // The merge drops an item whose audio, title and UTC day repeat an earlier one: the row it kept is on
+            // that day, though another day's row may be nearer in time (CodeRabbit review, PR #8).
+            val sameDay = sameTitle.filter { EpisodeMerge.day(it.publishedAt) == EpisodeMerge.day(at) }.ifEmpty { sameTitle }
+            return sameDay.minBy { abs(it.publishedAt - at) }.id
         }
     }
     return parsed.guid?.let { guid -> filter { it.guid == guid }.singleOrNull()?.id }

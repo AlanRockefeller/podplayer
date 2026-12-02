@@ -11,16 +11,22 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import us.dikarya.podplayer.core.data.db.PodDatabase
 import us.dikarya.podplayer.core.model.Episode
 
-/** A finished download, with what the clean-up rules (SPEC §9) decide on. */
+/**
+ * A download on the phone, with what the clean-up rules (SPEC §9) decide on: a finished one, or the bytes kept from
+ * one that stopped part-way (paused, or given up after its retries), so downloading again can resume it. Owner,
+ * 2026-12-01: those are cleaned up "when the normal downloads that succeeded would be".
+ */
 data class CleanUpCandidate(
     val episodeId: Long,
-    /** When the download finished. */
+    /** When the download finished; for a [partial] one, when it last changed (its last attempt). */
     val completedAt: Long?,
     val played: Boolean,
     /** When it was marked played (the playback record's last change), or null when it isn't played. */
     val playedAt: Long?,
     val starred: Boolean,
     val queued: Boolean,
+    /** Only part of the file is on the phone. */
+    val partial: Boolean = false,
 )
 
 /**
@@ -43,10 +49,10 @@ class DownloadRulesRepository internal constructor(private val db: PodDatabase, 
         db.downloadRules().markAutoQueued(episodeId, clock())
     }
 
-    /** Every finished download. */
+    /** Every download on the phone: finished ones, and the kept bytes of ones that stopped part-way. */
     suspend fun cleanUpCandidates(): List<CleanUpCandidate> = db.downloadRules().cleanUpCandidates(null)
 
-    /** [episodeId]'s finished download as it is now, or null when it isn't a finished download (any more). */
+    /** [episodeId]'s download as it is now, or null when there is none on the phone (any more). */
     suspend fun cleanUpCandidate(episodeId: Long): CleanUpCandidate? = db.downloadRules().cleanUpCandidates(episodeId).firstOrNull()
 
     /** Changes whenever an episode is marked played or unplayed: clean-up runs soon after (SPEC §9). */

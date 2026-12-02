@@ -285,6 +285,62 @@ class GatedMediaSourceFactoryTest {
         }
     }
 
+    /**
+     * Owner, 2026-12-01: play a part-downloaded episode from the phone and stream the rest when it runs out. One
+     * request, for the bytes after the file only, through the gate, with the download's validator.
+     */
+    @Test
+    fun aPartDownloadPlaysFromTheFileThenStreamsOnlyTheRest() {
+        val whole = wav(seconds = 2)
+        val kept = 12_000
+        server.dispatcher = ifRangeOf(whole, etag = "\"v1\"")
+        val url = server.url("/a.wav")
+        val file = File(tmp.root, "1.wav").apply { writeBytes(whole.copyOf(kept)) }
+        val partial = episode(url.toString(), approvedHost = url.host).copy(partial = PartialDownload(file, "\"v1\"", whole.size.toLong()))
+        play(partial.toMediaItem(useFile = false, usePartial = true))
+        player.play()
+        run(player).untilState(Player.STATE_ENDED)
+
+        assertEquals(1, server.requestCount)
+        val request = server.takeRequest()
+        assertEquals("bytes=$kept-", request.headers["Range"])
+        assertEquals("\"v1\"", request.headers["If-Range"])
+        assertEquals("the request came from the gated client", "Podplayer/test (Android)", request.headers["User-Agent"])
+    }
+
+    /** The file changed on the server since the download (new ads): its bytes must not be glued to the old ones. */
+    @Test
+    fun aPartDownloadOfAFileThatChangedIsNotSplicedAndNotRetried() {
+        val whole = wav(seconds = 2)
+        server.dispatcher = ifRangeOf(whole, etag = "\"v2\"")
+        val url = server.url("/a.wav")
+        val file = File(tmp.root, "1.wav").apply { writeBytes(whole.copyOf(12_000)) }
+        val partial = episode(url.toString(), approvedHost = url.host).copy(partial = PartialDownload(file, "\"v1\"", whole.size.toLong()))
+        play(partial.toMediaItem(useFile = false, usePartial = true))
+        player.play()
+        val error = run(player).untilPlayerError()
+        assertTrue(generateSequence<Throwable>(error) { it.cause }.any { it is PartialDownloadMismatchException })
+        assertEquals("a mismatch is final: no retries", 1, server.requestCount)
+    }
+
+    /** Ranges of [body] with 206 when `If-Range` matches [etag]; the whole body with 200 when it doesn't. */
+    private fun ifRangeOf(body: ByteArray, etag: String) = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val from = request.headers["Range"]?.removePrefix("bytes=")?.removeSuffix("-")?.toInt()
+            val ifRange = request.headers["If-Range"]
+            if (from == null || (ifRange != null && ifRange != etag)) {
+                return MockResponse.Builder().addHeader("Content-Type", "audio/wav").addHeader("ETag", etag).body(Buffer().write(body)).build()
+            }
+            return MockResponse.Builder()
+                .code(206)
+                .addHeader("Content-Type", "audio/wav")
+                .addHeader("ETag", etag)
+                .addHeader("Content-Range", "bytes $from-${body.size - 1}/${body.size}")
+                .body(Buffer().write(body, from, body.size - from))
+                .build()
+        }
+    }
+
     /** Serves [body] whole, or the part a `Range: bytes=n-` header asks for. */
     private fun rangesOf(body: ByteArray) = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {

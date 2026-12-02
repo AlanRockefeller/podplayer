@@ -92,6 +92,7 @@ internal class FakePlaybackStore : PlaybackStore {
         file: File? = null,
         approvedHost: String? = null,
         artworkUri: Uri? = null,
+        partial: PartialDownload? = null,
     ) {
         episodes[id] = PlayableEpisode(
             id = id,
@@ -103,6 +104,7 @@ internal class FakePlaybackStore : PlaybackStore {
             approvedHost = approvedHost,
             artworkUri = artworkUri,
             durationMs = durationMs,
+            partial = partial,
         )
         if (file != null) downloaded.value = downloaded.value + id
     }
@@ -114,7 +116,8 @@ internal class FakePlaybackStore : PlaybackStore {
 
     override suspend fun episode(id: Long): PlayableEpisode? {
         beforeEpisode(id)
-        return episodes[id]?.let { ep -> if (id in downloaded.value) ep else ep.copy(localFile = null) }
+        // A finished download has no part-download any more; one still on its way has no file.
+        return episodes[id]?.let { ep -> if (id in downloaded.value) ep.copy(partial = null) else ep.copy(localFile = null) }
     }
 
     override suspend fun startPosition(id: Long): Long = if (id in played) 0 else positions[id] ?: 0
@@ -197,11 +200,18 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
     /** Episode ids whose stream fails. */
     val brokenStreams = mutableSetOf<Long>()
 
+    /** Episode ids of every source created that plays a part-download, then the stream. */
+    val spliced = mutableListOf<Long>()
+
+    /** Episode ids whose part-download can't be joined to the stream (the file changed on the server). */
+    val brokenSplices = mutableSetOf<Long>()
+
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val source = ItemSource.of(mediaItem) ?: error("an item without our tag reached the player")
         val id = source.episodeId
         val fromFile = source.file != null
         created += id to fromFile
+        if (source.partial != null) spliced += id
         val durationMs = store.episodes[id]?.durationMs ?: 600_000
         val timeline = FakeTimeline(
             FakeTimeline.TimelineWindowDefinition.Builder()
@@ -210,10 +220,12 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
                 .setMediaItem(mediaItem)
                 .build(),
         )
-        val fails = (fromFile && id in brokenFiles) || (!fromFile && id in brokenStreams)
+        val brokenSplice = source.partial != null && id in brokenSplices
+        val fails = (fromFile && id in brokenFiles) || (!fromFile && id in brokenStreams) || brokenSplice
         return if (fails) {
             object : FakeMediaSource(timeline, ExoPlayerTestRunner.AUDIO_FORMAT) {
-                override fun maybeThrowSourceInfoRefreshError() = throw IOException("broken source for $id")
+                override fun maybeThrowSourceInfoRefreshError() =
+                    throw if (brokenSplice) PartialDownloadMismatchException("test") else IOException("broken source for $id")
             }.also { it.setAllowPreparation(false) }
         } else {
             FakeMediaSource(timeline, ExoPlayerTestRunner.AUDIO_FORMAT).also {

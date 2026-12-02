@@ -201,7 +201,11 @@ data class EpisodeActionEntity(
     val synced: Boolean = false,
 )
 
-enum class DownloadEvent { Queued, Started, Resumed, Restarted, Completed, Failed, Cancelled, Deleted }
+/**
+ * What happened to a download. [Interrupted]: a transfer dropped and its work will try again from the bytes on disk;
+ * nothing for the owner to do, so the app doesn't announce it. [Failed]: it stopped for good (or until asked again).
+ */
+enum class DownloadEvent { Queued, Started, Resumed, Restarted, Completed, Failed, Cancelled, Deleted, Interrupted }
 
 /** The per-download log the owner can read (SPEC §9). Messages are redacted before they get here. */
 @Entity(

@@ -49,6 +49,10 @@
     <string name="download_waiting">Waiting to download.</string>
     <string name="download_failed_because">Couldn\'t download “%1$s”: %2$s</string>
     <string name="download_failed">Couldn\'t download “%1$s”. Settings › Logs says why.</string>
+    <plurals name="downloads_failed_count">
+        <item quantity="one">Couldn\'t download %1$d episode. Settings › Logs says why.</item>
+        <item quantity="other">Couldn\'t download %1$d episodes. Settings › Logs says why.</item>
+    </plurals>
     <string name="action_retry_download">Try download again</string>
     <string name="action_resume_download">Resume download</string>
     <string name="action_delete_download">Delete download</string>
@@ -358,6 +362,7 @@
     <string name="logs_event_failed">Failed</string>
     <string name="logs_event_cancelled">Stopped</string>
     <string name="logs_event_deleted">Deleted</string>
+    <string name="logs_event_interrupted">Interrupted, will retry</string>
     <string name="logs_outcome_updated">Updated</string>
     <string name="logs_outcome_not_modified">No change</string>
     <string name="logs_outcome_failed">Failed</string>

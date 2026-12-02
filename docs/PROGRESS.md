@@ -21,6 +21,61 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### M1-S18 Download resilience, part-download playback, buffering stats (2026-12-01)
+Owner: buffering stats in developer mode; play a partial download and switch to streaming when it runs out; resume
+failed downloads and clean them up like finished ones; failure notifications that stack up (retry instead); accurate,
+smooth, green progress rings. Branch `m1-s18-download-resilience`, from `main`.
+- Done:
+  - Failure messages: the "notifications" were the in-app snackbars (`DownloadFailureBar`). Every dropped transfer
+    logged `Failed` ("It will be tried again") and each queued its own long snackbar. Dropped transfers now log the
+    new `DownloadEvent.Interrupted` ("Interrupted, will retry" in Logs) and are never shown. A failure that arrives
+    while one is on screen replaces it with a count ("Couldn't download 3 episodes…"), so there is one to close.
+  - Retry: `DownloadWorker.MAX_ATTEMPTS` 5 → 13, about 23 hours of exponential backoff (1 min doubling to
+    WorkManager's 5-hour ceiling) instead of about 15 minutes. Each retry resumes from the bytes on disk (Range +
+    If-Range, as before). Given up: Failed, bytes kept, one message; Download resumes it.
+  - Resume: already worked (Paused/Failed keep bytes; `queue` keeps the count; the engine resumes with If-Range).
+    What looked like restarting was the UI: a paused download showed a plain Download icon. It now shows the kept
+    share as a thin green ring around the Download icon.
+  - Clean-up: kept bytes of Paused/Failed downloads (bytes > 0) are clean-up candidates on the same rules, counted
+    from their last change (`updatedAt`). Logged "Part-downloaded (n MiB): …"; no `Deleted` episode action (as
+    `delete()`: only a finished download records one). No schema change.
+  - Progress ring: new `progress` colour token (green, #6BD88B dark / #1A7A36 light, AA on every surface); the ring
+    glides between samples (snaps back on a restart) and a queued download with bytes shows its share. Progress is
+    saved once a second (was 2 s).
+  - Part-download playback: `PartialFileDataSource` reads the file, then in the same read opens the gated stream at
+    the next byte with the download's validator in `If-Range`; only a 206 from that byte (same total) is joined,
+    else `PartialDownloadMismatchException` (final, not retried) and the engine plays the plain stream from the same
+    position. `RoomPlaybackStore` offers one for any unfinished download with bytes and a validator. The item counts
+    as streaming (network wake mode; moves to the finished file at the next pause).
+  - Buffering stats (debug builds): `BufferStatsReporter` in the service publishes source, buffered ahead, resume
+    threshold, buffer goal, network bytes, recent rate (own `LoadMeter`; Media3's estimate only updates when a
+    transfer ends), bitrate and an estimated wait, once a second while buffering, in the session extras.
+    `BuildTypeSetup.bufferStatsPanel` shows them under the seek bar; the Developer screen's player too. Release: null.
+- Tests added: `DownloadFailuresTest` +2 (Interrupted never reported; several failures make one message);
+  `WorkersTest` (still retried after 5 attempts; retries span 20–30 hours); `DownloadRulesRepositoryTest` +1 and
+  `CleanUpTest` +1 (kept bytes are candidates and go on the same rules, no Deleted action);
+  `DownloadFractionTest` (4); `ColorTokensTest` covers `progress`; `PartialFileDataSourceTest` (9: file then rest,
+  end of file never end of input, seeks either side, changed file / different total refused, growing file read,
+  unknown total, close); `GatedMediaSourceFactoryTest` +2 (real player: one request for the rest only, through the
+  gate, with If-Range; a changed file fails once with no retries); `PlaybackEngineTest` +3 (spliced item; fallback
+  to the plain stream at the same position; switch to the finished file at the pause); `BufferStatsTest` (5);
+  `BufferStatsPanelTest` (debug); the release twin test checks the panel is absent.
+- Deviations from the spec, and why: none; SPEC §9, §10 and §12 updated as owner decisions.
+- Not done / limits: a first download attempt saves its validator only when it ends, so an episode downloading for
+  the first time (never interrupted) streams instead of splicing. A splice that fails once streams for the rest of
+  the session. The failed-downloads list isn't in Library › Downloads (it lists waiting and finished ones only).
+- Manual checks for the owner: (1) Start a download, turn on airplane mode: no message; Settings › Logs shows
+  "Interrupted, will retry"; the ring stays green at its share; airplane off: it continues from there. (2) Several
+  downloads refused at once: one message with a count. (3) Stop a download half-way, then Play it: it starts at once
+  from the phone, keeps playing past the half (debug: the panel says "on the phone, the rest streamed" if it
+  buffers), no glitch at the join. (4) Debug build, stream something on a slow network: the panel under the seek bar
+  while buffering. (5) Rings are green and move smoothly.
+- Review (PR #18): Codex 3 and CodeRabbit 5 findings, all fixed with tests: a restarted download now writes a new
+  file (`FileDownloadSink.truncate`), and a part-download is checked by file key, length and its last 4 KiB (CI
+  reused the inode number); a complete file ends without a request, a failed stream open is closed, a 416 at the
+  end is the end, a replaced file streamed from zero uses the stream's length, clean-up cancels a partial's waiting
+  retry, and the debug stats take their timing from player events.
+
 ### Whole-codebase review by CodeRabbit and Codex (2026-11-19 to 2026-12-01)
 The repo moved to a new public `AlanRockefeller/podplayer` (history rewritten to the noreply address; old PRs #1–31
 are in the private `podplayer-archive`, so "(#NN)" in older commit messages refers to the archive). Six review-only

@@ -135,6 +135,10 @@ OPML: same XML safety rules; import adds feeds with a preview and confirmation; 
 - Storage cap setting (default 10 GB); Wi-Fi-only setting for manual downloads (default on); disk full fails cleanly and leaves
   no file marked complete.
 - Per-download log the owner can read.
+- Dropped transfers (owner, 2026-12-01): retried from the bytes on disk for about a day (exponential backoff to
+  WorkManager's 5-hour ceiling, 13 attempts), logged as "Interrupted" and never announced. Only a download that
+  stops for good (refused, not audio, storage, or given up after the retries) is announced, and failures that
+  arrive while one message is showing join it as one count instead of stacking.
 - Auto-download (owner, 2026-11-15):
   - Per show: "Download new episodes" on or off; a global default for new subscriptions (default off).
   - Only episodes published after it was turned on for that show are downloaded (no flood on the first refresh).
@@ -147,6 +151,8 @@ OPML: same XML safety rules; import adds feeds with a preview and confirmation; 
   - Unplayed downloads are deleted 14 days after they finished downloading.
   - Never deleted automatically: starred episodes, episodes in the queue, the episode loaded in the player.
   - Runs once a day and after playback marks an episode played; every deletion goes in the download log.
+  - The kept bytes of a download that stopped part-way (paused, or given up) follow the same rules, counted from
+    its last attempt (owner, 2026-12-01).
 
 ## 10. Playback (`:playback`)
 - `MediaLibraryService` with ExoPlayer and a `MediaLibrarySession`.
@@ -166,6 +172,12 @@ OPML: same XML safety rules; import adds feeds with a preview and confirmation; 
   so lock-screen, notification, headset and system media controls can resume after the service was killed
   or the phone rebooted.
 - Streaming goes through a read-ahead cache; every position change is logged with its cause.
+- Part-downloaded episodes (owner, 2026-12-01): play the bytes on the phone, then stream the rest in the same read
+  with `Range` from the byte where the file ends and the download's validator in `If-Range`. Only a `206` from that
+  byte (same total) is joined; anything else plays the plain stream from the same position. Needs a validator;
+  without one the episode just streams. When the download finishes, the player moves to the file at the next pause.
+- Debug builds show buffering stats (source, buffered ahead, resume threshold, buffer goal, bytes, rate, bitrate,
+  estimated wait) on the player and the Developer screen while the player buffers; release builds have none.
 
 ## 11. Android Auto
 - Browse tree from `MediaLibrarySession.Callback`: root items Continue (last played, playable at its
@@ -252,6 +264,9 @@ Color tokens (semantic; adjust for WCAG AA contrast if needed):
 | divider | #303D4B | #D5DFE9 |
 | error | #FF9B9B | #B42318 |
 | warning | #F4C77F | #885500 |
+| progress | #6BD88B | #1A7A36 |
+
+`progress` is the download ring's colour (owner, 2026-12-01: "green instead of blue").
 
 Touch targets at least 48 dp; content descriptions on every control; respect font scaling.
 The saved theme applies before the first frame (no flash of the wrong theme).

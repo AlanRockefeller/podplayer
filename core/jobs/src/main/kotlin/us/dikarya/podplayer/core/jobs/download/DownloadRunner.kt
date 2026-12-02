@@ -212,7 +212,7 @@ class DownloadRunner(
         val repos = repositories() ?: return@withLock
         val record = repos.media.get(episodeId)?.takeIf { it.state != DownloadState.Complete } ?: return@withLock
         repos.media.upsert(record.copy(state = DownloadState.Failed), clock())
-        repos.logs.addDownload(episodeId, DownloadEvent.Failed, "Gave up after $attempts attempts. Download again to resume.")
+        repos.logs.addDownload(episodeId, DownloadEvent.Failed, "Gave up after $attempts attempts over about a day. Download again to resume.")
     }
 
     /** Removes the file and the record (SPEC §9 "delete"). Waits for a running download of it to stop first. */
@@ -249,16 +249,24 @@ class DownloadRunner(
      * per-episode lock is held, so it can't race a download of the same episode. [reason] sees the download as it
      * is then; null keeps it. Every deletion goes in the download log with its reason. Returns true if deleted.
      */
-    suspend fun cleanUp(episodeId: Long, reason: suspend (CleanUpCandidate) -> String?): Boolean = locks.withLock(episodeId) {
+    suspend fun cleanUp(
+        episodeId: Long,
+        cancelWork: suspend (Long) -> Unit = {},
+        reason: suspend (CleanUpCandidate) -> String?,
+    ): Boolean = locks.withLock(episodeId) {
         val repos = repositories() ?: return@withLock false
         val candidate = repos.downloadRules.cleanUpCandidate(episodeId) ?: return@withLock false
         val why = reason(candidate) ?: return@withLock false
         val record = repos.media.get(episodeId) ?: return@withLock false
+        // A part-download's retry may still be waiting; it goes first, while this lock keeps it from starting.
+        if (candidate.partial) cancelWork(episodeId)
         withContext(Dispatchers.IO) { paths.resolve(record.relativePath)?.delete() }
         repos.media.delete(episodeId)
-        repos.logs.addDownload(episodeId, DownloadEvent.Deleted, why)
-        repos.actions.append(episodeId, EpisodeActionKind.Deleted, null, null)
-        log.i(TAG, "Episode $episodeId deleted by clean-up: $why")
+        val logged = if (candidate.partial) "Part-downloaded (${Messages.mib(record.bytesDownloaded)}): $why" else why
+        repos.logs.addDownload(episodeId, DownloadEvent.Deleted, logged)
+        // As delete(): only a finished download was ever announced as downloaded.
+        if (record.state == DownloadState.Complete) repos.actions.append(episodeId, EpisodeActionKind.Deleted, null, null)
+        log.i(TAG, "Episode $episodeId deleted by clean-up: $logged")
         true
     }
 
@@ -351,7 +359,7 @@ class DownloadRunner(
             val checkpoint = AtomicReference<Validators?>(null)
             val result = try {
                 coroutineScope {
-                    // The database shows progress too, a few times a second at most.
+                    // The database shows progress too, once a second.
                     val saver = launch {
                         while (true) {
                             delay(PROGRESS_SAVE_MS)
@@ -421,7 +429,9 @@ class DownloadRunner(
             if (permanent) return fail(repos, id, record, file, message)
             repos.media.saveValidators(id, result.validators)
             save(DownloadState.Paused, result.bytesOnDisk, totalBytes.get())
-            repos.logs.addDownload(id, DownloadEvent.Failed, "$message It will be tried again.")
+            // Interrupted, not Failed: the app doesn't announce it (owner, 2026-12-01: failure messages stacked up
+            // for downloads that were only going to be retried).
+            repos.logs.addDownload(id, DownloadEvent.Interrupted, "$message It will be tried again from ${Messages.mib(result.bytesOnDisk)}.")
             log.w(TAG, "Episode $id download interrupted: $message")
             return DownloadOutcome.Retry(message)
         }
@@ -459,7 +469,8 @@ class DownloadRunner(
 
     internal companion object {
         const val TAG = "Download"
-        const val PROGRESS_SAVE_MS = 2_000L
+        /** Progress rings read the database; the app glides each ring over one of these intervals. */
+        const val PROGRESS_SAVE_MS = 1_000L
 
         private val typeExtensions = mapOf(
             "audio/mpeg" to "mp3", "audio/mp3" to "mp3", "audio/mpeg3" to "mp3", "audio/x-mpeg" to "mp3",

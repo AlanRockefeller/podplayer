@@ -10,7 +10,7 @@ package us.dikarya.podplayer.core.net.download
  * A parsed `Content-Range` response header: `bytes first-last/total`, `bytes first-last/ *` or `bytes * /total`
  * (RFC 9110 §14.4). [first] and [last] are null for the unsatisfied form sent with 416.
  */
-internal data class ContentRange(val first: Long?, val last: Long?, val total: Long?) {
+data class ContentRange(val first: Long?, val last: Long?, val total: Long?) {
     companion object {
         private val satisfied = Regex("""^bytes (\d{1,18})-(\d{1,18})/(\d{1,18}|\*)$""")
         private val unsatisfied = Regex("""^bytes \*/(\d{1,18})$""")

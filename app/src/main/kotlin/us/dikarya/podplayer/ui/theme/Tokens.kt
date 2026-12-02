@@ -26,6 +26,8 @@ data class PodplayerColors(
     val divider: Color,
     val error: Color,
     val warning: Color,
+    /** Download progress rings (owner, 2026-12-01: green). */
+    val progress: Color,
     /** Content drawn on [accent] or [accentSecondary]. */
     val onAccent: Color,
     /** Content drawn on [error]. */
@@ -48,6 +50,7 @@ val DarkTokens = PodplayerColors(
     divider = Color(0xFF303D4B),
     error = Color(0xFFFF9B9B),
     warning = Color(0xFFF4C77F),
+    progress = Color(0xFF6BD88B),
     onAccent = DarkBackground,
     onError = DarkBackground,
     isDark = true,
@@ -66,6 +69,7 @@ val LightTokens = PodplayerColors(
     divider = Color(0xFFD5DFE9),
     error = Color(0xFFB42318),
     warning = Color(0xFF885500),
+    progress = Color(0xFF1A7A36),
     onAccent = LightSurface,
     onError = LightSurface,
     isDark = false,

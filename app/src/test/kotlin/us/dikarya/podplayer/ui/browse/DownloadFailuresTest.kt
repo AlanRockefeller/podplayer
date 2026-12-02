@@ -76,6 +76,35 @@ class DownloadFailuresTest {
         )
     }
 
+    /** Owner, 2026-12-01: a dropped transfer that will be retried is not a failure to announce. */
+    @Test
+    fun interruptedDownloadsAreNeverReported() {
+        val feed = env.show("Alpha", episodes = 2)
+        val (one, two) = env.episodeIds(feed)
+        val logs = env.repos.logs
+        val since = System.currentTimeMillis()
+        val got = Collections.synchronizedList(mutableListOf<DownloadFailure>())
+        scope.launch { downloadFailures(env.deps, since).collect { got += it } }
+
+        runBlocking {
+            repeat(4) { logs.addDownload(one, DownloadEvent.Interrupted, "The connection dropped. It will be tried again.") }
+            logs.addDownload(two, DownloadEvent.Failed, "Not audio.")
+        }
+        eventually { got.isNotEmpty() }
+        Thread.sleep(300)
+        assertEquals(listOf(DownloadFailure("Alpha 2", "Not audio.")), got.toList())
+    }
+
+    /** Owner, 2026-12-01: messages stacked up and each had to be closed. Several become one count. */
+    @Test
+    fun severalFailuresMakeOneMessage() {
+        val resources = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().resources
+        val one = DownloadFailure("First", "Not audio.")
+        val two = DownloadFailure(null, null)
+        assertEquals("Couldn't download “First”: Not audio.", failureMessage(listOf(one), resources))
+        assertEquals("Couldn't download 2 episodes. Settings › Logs says why.", failureMessage(listOf(one, two), resources))
+    }
+
     @Test
     fun aBurstLargerThanOneReadIsReportedInFullOldestFirst() {
         // CodeRabbit review (PR 1): only the newest 50 log rows were read, so the oldest of a larger burst was lost.

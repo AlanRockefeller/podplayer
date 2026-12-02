@@ -71,6 +71,7 @@ internal fun DeveloperPlayer(client: PlaybackClient) {
             ),
             style = MaterialTheme.typography.bodySmall,
         )
+        state.bufferStats?.takeIf { state.buffering }?.let { BufferStatsPanel(it) }
         if (duration != null) {
             // While dragging, the slider shows the drag; the seek is sent once, on release, and only to the
             // episode the drag started on.

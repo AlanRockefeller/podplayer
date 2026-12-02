@@ -42,7 +42,11 @@ import us.dikarya.podplayer.core.net.UrlPolicy
  *
  * [callFactoryFor] maps a feed's owner-approved host (or null) to the gate's call factory for that policy.
  */
-class GatedMediaSourceFactory(private val callFactoryFor: (approvedHost: String?) -> Call.Factory) : MediaSource.Factory {
+class GatedMediaSourceFactory(
+    /** Told of every network transfer, for the debug buffering stats. */
+    private val meter: TransferListener? = null,
+    private val callFactoryFor: (approvedHost: String?) -> Call.Factory,
+) : MediaSource.Factory {
     private var drm: DrmSessionManagerProvider? = null
     private var errorPolicy: LoadErrorHandlingPolicy? = null
 
@@ -60,8 +64,11 @@ class GatedMediaSourceFactory(private val callFactoryFor: (approvedHost: String?
         }
         val url = (UrlPolicy.checkFeedUrl(source.streamUrl) as? UrlCheck.Allowed)?.url
             ?: return refused(mediaItem, "a stream URL the policy refuses")
-        val http = WholeBodyDataSource.Factory(OkHttpDataSource.Factory(callFactoryFor(source.approvedHost)))
-        return configure(ProgressiveMediaSource.Factory(http, DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)))
+        val http = WholeBodyDataSource.Factory(OkHttpDataSource.Factory(callFactoryFor(source.approvedHost)).setTransferListener(meter))
+        // A part-download reads the phone's bytes first and streams the rest through the same gate. Same extractors
+        // as a stream: index seeking would read the whole file, and most of it is remote.
+        val data: DataSource.Factory = source.partial?.let { PartialFileDataSource.Factory(it, http) } ?: http
+        return configure(ProgressiveMediaSource.Factory(data, DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)))
             .createMediaSource(mediaItem.buildUpon().setUri(url.toString()).build())
     }
 
@@ -86,9 +93,17 @@ class GatedMediaSourceFactory(private val callFactoryFor: (approvedHost: String?
  * notice. Everything else is left to [delegate].
  */
 internal class RefusalIsFinal(private val delegate: LoadErrorHandlingPolicy) : LoadErrorHandlingPolicy by delegate {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (refusalReason(loadErrorInfo.exception) != null) C.TIME_UNSET else delegate.getRetryDelayMsFor(loadErrorInfo)
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val error = loadErrorInfo.exception
+        // A part-download the server's file no longer matches won't match on a retry either; the engine streams.
+        val final = refusalReason(error) != null || isPartialMismatch(error)
+        return if (final) C.TIME_UNSET else delegate.getRetryDelayMsFor(loadErrorInfo)
+    }
 }
+
+/** True when [error] comes from a part-download that can't be joined to its stream. */
+fun isPartialMismatch(error: Throwable): Boolean =
+    generateSequence(error) { it.cause.takeIf { next -> next !== it } }.take(MAX_CAUSES).any { it is PartialDownloadMismatchException }
 
 /**
  * Why our policy refused this load, in plain words without the URL (only a host), or null when [error] isn't a

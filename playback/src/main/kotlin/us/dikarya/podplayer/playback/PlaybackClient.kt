@@ -39,6 +39,8 @@ data class PlaybackUiState(
     val durationMs: Long? = null,
     val speed: Float = 1.0f,
     val sleep: SleepUi = SleepUi.Off,
+    /** While buffering: what is loaded and what is still to come (shown in debug builds only). */
+    val bufferStats: BufferStats? = null,
 )
 
 sealed interface SleepUi {
@@ -244,6 +246,7 @@ class PlaybackClient(context: Context) : PlaybackControls {
                 PlaybackService.SLEEP_END_OF_EPISODE -> SleepUi.EndOfEpisode
                 else -> SleepUi.Off
             },
+            bufferStats = BufferStats.from(extras),
         )
     }
 

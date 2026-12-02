@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import us.dikarya.podplayer.core.imagesandbox.ArtworkBitmaps
@@ -58,7 +59,8 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val deps = (application as PlaybackHost).playbackDependencies()
-        val player = PlayerFactory.create(this, GatedMediaSourceFactory(deps.callFactoryFor))
+        val meter = LoadMeter()
+        val player = PlayerFactory.create(this, GatedMediaSourceFactory(meter, deps.callFactoryFor))
         val engine = PlaybackEngine(player, deps.store, scope, Clock.DEFAULT, deps.processScope, handoff = deps.saveHandoff)
         engine.playGate = deps.playGate
         engine.onStreamReconnecting = {
@@ -75,7 +77,12 @@ class PlaybackService : MediaLibraryService() {
         engine.currentController = { session.controllerForCurrentRequest }
         engine.start()
         scope.launch { deps.store.settings().collect { session.setMediaButtonPreferences(SessionCallback.buttons(this@PlaybackService, it)) } }
-        scope.launch { engine.sleepTimer.collect { session.setSessionExtras(sleepExtras(it)) } }
+        val bufferStats = BufferStatsReporter(player, meter).also { it.start(scope) }
+        // One bundle holds every extra: setSessionExtras replaces the whole set.
+        scope.launch {
+            engine.sleepTimer.combine(bufferStats.stats) { sleep, stats -> sleepExtras(sleep).apply { stats?.let { putAll(it.toBundle()) } } }
+                .collect { session.setSessionExtras(it) }
+        }
         this.engine = engine
         this.session = session
     }

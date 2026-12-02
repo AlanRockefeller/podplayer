@@ -184,11 +184,26 @@ class WorkersTest {
         assertEquals(ListenableWorker.Result.failure(), downloadWorker(DownloadOutcome.Failed("no")).doWork())
         assertEquals(ListenableWorker.Result.retry(), downloadWorker(DownloadOutcome.Retry("later")).doWork())
         assertEquals(
-            "transient errors give up after five attempts",
+            "a dropped download is still retried after the old cap of five attempts",
+            ListenableWorker.Result.retry(),
+            downloadWorker(DownloadOutcome.Retry("later"), attempt = 5).doWork(),
+        )
+        assertEquals(
+            "transient errors give up only after the last attempt",
             ListenableWorker.Result.failure(),
             downloadWorker(DownloadOutcome.Retry("later"), attempt = DownloadWorker.MAX_ATTEMPTS).doWork(),
         )
         assertEquals(ListenableWorker.Result.failure(), downloadWorker(DownloadOutcome.Completed, id = null).doWork())
+    }
+
+    @Test
+    fun droppedDownloadsAreRetriedForAboutADay() {
+        // WorkManager's exponential backoff: the initial delay doubles each retry, up to its 5-hour ceiling.
+        val ceiling = androidx.work.WorkRequest.MAX_BACKOFF_MILLIS
+        val retries = DownloadWorker.MAX_ATTEMPTS - 1
+        val span = (0 until retries).sumOf { n -> minOf(Downloads.BACKOFF_SECONDS * 1000L shl n, ceiling) }
+        val hours = span / 3_600_000.0
+        assertTrue("retries span $hours hours", hours in 20.0..30.0)
     }
 
     @Test

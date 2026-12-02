@@ -33,7 +33,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -238,21 +243,63 @@ fun DownloadButton(item: EpisodeItem, actions: EpisodeActions, onDownload: (Long
             )
         }
         DownloadState.Queued, DownloadState.Downloading -> IconButton(onClick = { actions.cancelDownload(item.id) }) {
-            val total = item.download?.totalBytes
-            val done = item.download?.bytesDownloaded ?: 0
             val description = stringResource(R.string.action_cancel_download, title)
             val ring = Modifier.size(24.dp).semantics { contentDescription = description }
-            if (total != null && total > 0 && item.downloadState == DownloadState.Downloading) {
-                CircularProgressIndicator(progress = { (done.toFloat() / total).coerceIn(0f, 1f) }, modifier = ring)
+            val fraction = downloadFraction(item.download?.bytesDownloaded, item.download?.totalBytes)
+            if (fraction != null) {
+                val shown = smoothProgress(item.id, fraction)
+                CircularProgressIndicator(progress = { shown }, modifier = ring, color = PodplayerTheme.colors.progress, trackColor = progressTrack())
             } else {
-                CircularProgressIndicator(modifier = ring)
+                CircularProgressIndicator(modifier = ring, color = PodplayerTheme.colors.progress, trackColor = progressTrack())
             }
         }
         else -> IconButton(onClick = { onDownload(item.id) }) {
-            Icon(painterResource(R.drawable.ic_download), contentDescription = stringResource(R.string.action_download_episode, title))
+            // Paused, or failed with bytes kept: downloading again resumes, so the ring shows how far it got.
+            val kept = downloadFraction(item.download?.bytesDownloaded, item.download?.totalBytes)?.takeIf { it > 0f }
+            Box(contentAlignment = Alignment.Center) {
+                if (kept != null) {
+                    CircularProgressIndicator(
+                        progress = { kept },
+                        modifier = Modifier.size(32.dp),
+                        color = PodplayerTheme.colors.progress,
+                        trackColor = progressTrack(),
+                        strokeWidth = 2.dp,
+                    )
+                }
+                Icon(
+                    painterResource(R.drawable.ic_download),
+                    contentDescription = stringResource(R.string.action_download_episode, title),
+                    modifier = if (kept != null) Modifier.size(18.dp) else Modifier,
+                )
+            }
         }
     }
 }
+
+/** How much of a download is on the phone, 0 to 1, or null while its size is unknown. */
+internal fun downloadFraction(bytes: Long?, total: Long?): Float? {
+    if (total == null || total <= 0 || bytes == null) return null
+    return (bytes.toDouble() / total).toFloat().coerceIn(0f, 1f)
+}
+
+@Composable
+private fun progressTrack() = PodplayerTheme.colors.progress.copy(alpha = PROGRESS_TRACK_ALPHA)
+
+/**
+ * The ring moves steadily between the database's progress samples (one a second) instead of jumping at each one.
+ * It glides forward over about one sample's time and snaps back at once if the download starts over.
+ */
+@Composable
+private fun smoothProgress(key: Long, target: Float): Float {
+    val animated = remember(key) { Animatable(target) }
+    LaunchedEffect(target) {
+        if (target < animated.value) animated.snapTo(target) else animated.animateTo(target, tween(PROGRESS_GLIDE_MS, easing = LinearEasing))
+    }
+    return animated.value
+}
+
+private const val PROGRESS_TRACK_ALPHA = 0.24f
+private const val PROGRESS_GLIDE_MS = 1_000
 
 /**
  * Starts a download, first asking for the notification permission on Android 13+ (the progress notification);

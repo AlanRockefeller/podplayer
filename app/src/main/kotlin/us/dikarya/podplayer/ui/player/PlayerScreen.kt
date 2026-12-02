@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import us.dikarya.podplayer.BuildTypeSetup
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.artwork.Artwork
@@ -127,6 +128,10 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
         }
         Spacer(Modifier.height(16.dp))
         SeekBar(state, viewModel::seekTo)
+        // Debug builds only: what is buffered and what is still to come (release builds have no panel).
+        val stats = state.bufferStats
+        val panel = BuildTypeSetup.bufferStatsPanel
+        if (state.buffering && stats != null && panel != null) panel(stats)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = viewModel::skipBack, modifier = Modifier.size(64.dp)) {
                 NumberedSkipIcon(

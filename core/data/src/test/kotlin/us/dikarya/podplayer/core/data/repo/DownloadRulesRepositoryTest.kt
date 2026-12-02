@@ -154,6 +154,31 @@ class DownloadRulesRepositoryTest {
         assertNull(repos.downloadRules.cleanUpCandidate(c))
     }
 
+    /**
+     * Owner, 2026-12-01: a download that stopped part-way keeps its bytes so it can resume, and they're cleaned up
+     * "when the normal downloads that succeeded would be". Its time is its last attempt. Nothing on the phone (a
+     * refused download's record, a running or waiting one) is never a candidate.
+     */
+    @Test
+    fun keptBytesOfStoppedDownloadsAreCleanUpCandidatesToo() = runBlocking {
+        val (paused, failed, empty, running, waiting) = publish(1, 2, 3, 4, 5)
+        repos.media.upsert(MediaFile(paused, "media/$feedId/$paused.mp3", DownloadState.Paused, 400, 1_000, null, null), 7_000)
+        repos.media.upsert(MediaFile(failed, "media/$feedId/$failed.mp3", DownloadState.Failed, 300, 1_000, null, null), 8_000)
+        repos.media.upsert(MediaFile(empty, "media/$feedId/$empty.mp3", DownloadState.Failed, 0, 1_000, null, null), 8_000)
+        repos.media.upsert(MediaFile(running, "media/$feedId/$running.mp3", DownloadState.Downloading, 300, 1_000, null, null), 8_000)
+        repos.media.upsert(MediaFile(waiting, "media/$feedId/$waiting.mp3", DownloadState.Queued, 300, 1_000, null, null), 8_000)
+        repos.playback.setPlayed(failed, true)
+        val byId = repos.downloadRules.cleanUpCandidates().associateBy { it.episodeId }
+        assertEquals(setOf(paused, failed), byId.keys)
+        assertEquals(
+            CleanUpCandidate(paused, completedAt = 7_000, played = false, playedAt = null, starred = false, queued = false, partial = true),
+            byId[paused],
+        )
+        assertEquals(true, byId[failed]?.played)
+        assertEquals(true, byId[failed]?.partial)
+        assertNull(repos.downloadRules.cleanUpCandidate(empty))
+    }
+
     @Test
     fun thePlayedCountChangesWhenAnEpisodeIsMarkedPlayed() = runBlocking {
         val (a) = publish(clock.now)

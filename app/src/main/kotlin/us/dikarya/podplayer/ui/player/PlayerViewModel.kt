@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.PlaybackSettings
+import us.dikarya.podplayer.playback.BufferStats
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.browse.BrowseDeps
@@ -47,6 +48,8 @@ data class PlayerUiState(
     val skipForwardSeconds: Int = PlaybackSettings().skipForwardSeconds,
     val sleep: SleepUi = SleepUi.Off,
     val item: EpisodeItem? = null,
+    /** While buffering; only debug builds show it (`BuildTypeSetup.bufferStatsPanel`). */
+    val bufferStats: BufferStats? = null,
 ) {
     val remainingMs: Long? get() = durationMs?.let { (it - positionMs).coerceAtLeast(0) }
 
@@ -117,6 +120,7 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             skipForwardSeconds = settings.skipForwardSeconds,
             sleep = playback.sleep,
             item = item,
+            bufferStats = playback.bufferStats,
         )
     }
 

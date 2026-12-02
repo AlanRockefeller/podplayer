@@ -8,6 +8,8 @@ package us.dikarya.podplayer.playback
 
 import android.net.Uri
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.flow.Flow
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -28,9 +30,63 @@ data class PlayableEpisode(
     /** A content URI of a sandbox-produced cache file (SPEC §6), never a remote URL. */
     val artworkUri: Uri?,
     val durationMs: Long?,
+    /** Part of the episode downloaded (no finished file yet): played first, then the stream (owner, 2026-12-01). */
+    val partial: PartialDownload? = null,
 ) {
-    override fun toString() = "PlayableEpisode($id, feed=$feedId, file=${localFile != null})"
+    override fun toString() = "PlayableEpisode($id, feed=$feedId, file=${localFile != null}, partial=${partial != null})"
 }
+
+/**
+ * The bytes a download has on the phone so far, from the start of the episode. [ifRange] is the download's
+ * validator: the rest is streamed only if the server confirms it is still the same file. [totalBytes] is the
+ * whole file's length, when the download learned it. [bytesOnPhone] is the file's length when the item was built
+ * (for the debug buffering stats; reading the file itself goes as far as it has got by then).
+ */
+data class PartialDownload(
+    val file: File,
+    val ifRange: String,
+    val totalBytes: Long?,
+    val bytesOnPhone: Long = 0,
+    /**
+     * Which file [file] named when this was made (reads its attributes: build it off the main thread). A download
+     * that starts over writes a new file under the same name; that one belongs to another version and is not read.
+     */
+    val fileKey: Any? = fileKeyOf(file),
+    /**
+     * The last bytes before [bytesOnPhone], as they were when this was made. File keys alone can't tell a new file
+     * from the old one when the system reuses the old inode number (seen in CI), so the bytes are compared too.
+     */
+    val tail: ByteArray? = tailOf(file, bytesOnPhone),
+) {
+    /** The file at [file] is still the one this was made with: never shorter, same key, same bytes at [tail]. */
+    fun isSameFile(): Boolean {
+        if (fileKey != null && fileKeyOf(file) != fileKey) return false
+        if (file.length() < bytesOnPhone) return false
+        val expected = tail ?: return true
+        return tailOf(file, bytesOnPhone)?.contentEquals(expected) == true
+    }
+
+    override fun toString() = "PartialDownload(total=$totalBytes)"
+}
+
+private const val TAIL_BYTES = 4_096
+
+/** The [TAIL_BYTES] (or fewer) bytes of [file] that end at [end], or null when there are none or it can't be read. */
+internal fun tailOf(file: File, end: Long): ByteArray? {
+    if (end <= 0) return null
+    val count = minOf(end, TAIL_BYTES.toLong()).toInt()
+    return runCatching {
+        java.io.RandomAccessFile(file, "r").use { f ->
+            if (f.length() < end) return@use null
+            f.seek(end - count)
+            ByteArray(count).also { f.readFully(it) }
+        }
+    }.getOrNull()
+}
+
+/** The file system's identity for the file at [file] now, or null when it can't tell (or there is none). */
+internal fun fileKeyOf(file: File): Any? =
+    runCatching { Files.readAttributes(file.toPath(), BasicFileAttributes::class.java).fileKey() }.getOrNull()
 
 /**
  * What the playback engine reads and writes. The database is the source of truth for the queue (CLAUDE.md); this

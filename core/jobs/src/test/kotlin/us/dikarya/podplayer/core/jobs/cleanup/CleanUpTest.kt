@@ -74,7 +74,11 @@ class CleanUpTest {
         log = env.log,
         clock = env.clock,
         beforeEach = beforeEach,
+        cancelDownload = { cancelled += it },
     )
+
+    /** Episodes whose download work clean-up cancelled. */
+    private val cancelled = mutableListOf<Long>()
 
     /** A finished download of [episodeId], finished now. Returns its file. */
     private suspend fun downloaded(episodeId: Long): File {
@@ -105,6 +109,32 @@ class CleanUpTest {
         assertTrue(EpisodeActionKind.Deleted in env.repos().actions.unsynced(50).map { it.kind })
     }
 
+    /**
+     * Owner, 2026-12-01: the bytes of a download that stopped part-way are kept so it can resume, and go when a
+     * finished download would: counted from its last attempt. It was never downloaded, so no Deleted action.
+     */
+    @Test
+    fun keptBytesOfAStoppedDownloadGoWhenAFinishedOneWould() = runBlocking {
+        val path = env.data.paths.relativePathFor(feedId, ids[1], "mp3")
+        val file = env.data.paths.resolve(path)!!.apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(32))
+        }
+        env.repos().media.upsert(MediaFile(ids[1], path, DownloadState.Paused, 32, 64, null, null), env.clock.now)
+        env.clock.advance(14 * DAY - 1)
+        assertEquals(0, cleanUp().run())
+        assertTrue(file.isFile)
+        env.clock.advance(1)
+        assertEquals(1, cleanUp().run())
+        assertTrue(gone(ids[1], file))
+        val row = env.repos().logs.downloadLog(ids[1], 5).first().first()
+        assertEquals(DownloadEvent.Deleted, row.event)
+        assertTrue(row.message!!, row.message!!.startsWith("Part-downloaded"))
+        assertFalse(EpisodeActionKind.Deleted in env.repos().actions.unsynced(50).map { it.kind })
+        // CodeRabbit review, PR #18: its waiting retry goes too, so nothing later runs for a download that's gone.
+        assertEquals(listOf(ids[1]), cancelled)
+    }
+
     @Test
     fun unplayedDownloadsGoFourteenDaysAfterTheyFinished() = runBlocking {
         val file = downloaded(ids[0])
@@ -116,6 +146,7 @@ class CleanUpTest {
         val row = env.repos().logs.downloadLog(ids[0], 5).first().first()
         assertEquals(DownloadEvent.Deleted, row.event)
         assertTrue(row.message!!, row.message!!.contains("not played"))
+        assertTrue("a finished download has no work to cancel", cancelled.isEmpty())
     }
 
     @Test

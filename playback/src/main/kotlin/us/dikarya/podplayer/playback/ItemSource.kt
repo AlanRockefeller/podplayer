@@ -29,19 +29,28 @@ data class ItemSource(
     val file: File?,
     val streamUrl: String,
     val approvedHost: String?,
+    /**
+     * With [file] null: the part of the episode on the phone, played before the stream takes over from where it
+     * ends. Such an item still counts as [streaming]: it needs the network, and switches to the finished file.
+     */
+    val partial: PartialDownload? = null,
 ) {
     val streaming: Boolean get() = file == null
 
-    override fun toString() = "ItemSource($episodeId, ${if (file != null) "file" else redact(streamUrl)})"
+    override fun toString() = "ItemSource($episodeId, ${if (file != null) "file" else (if (partial != null) "part-download + " else "") + redact(streamUrl)})"
 
     companion object {
         fun of(item: MediaItem?): ItemSource? = item?.localConfiguration?.tag as? ItemSource
     }
 }
 
-/** The player item for this episode, from its file when [useFile] and a file exists, else from the stream. */
-internal fun PlayableEpisode.toMediaItem(useFile: Boolean): MediaItem {
-    val source = ItemSource(id, localFile.takeIf { useFile }, streamUrl, approvedHost)
+/**
+ * The player item for this episode, from its file when [useFile] and a file exists, else from the stream, which
+ * starts with the part already downloaded when [usePartial] and there is one.
+ */
+internal fun PlayableEpisode.toMediaItem(useFile: Boolean, usePartial: Boolean = false): MediaItem {
+    val file = localFile.takeIf { useFile }
+    val source = ItemSource(id, file, streamUrl, approvedHost, partial.takeIf { usePartial && file == null })
     // The same URI GatedMediaSourceFactory gives the source (the policy's canonical form), so an item with new
     // metadata (artwork fetched later) updates its source in place instead of restarting the audio.
     val streamUri = (UrlPolicy.checkFeedUrl(streamUrl) as? UrlCheck.Allowed)?.url?.toString() ?: streamUrl

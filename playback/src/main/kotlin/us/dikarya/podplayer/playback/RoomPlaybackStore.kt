@@ -20,6 +20,7 @@ import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
+import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
 import us.dikarya.podplayer.core.net.scrubUrls
@@ -57,6 +58,7 @@ class RoomPlaybackStore(
         } else {
             null
         }
+        val partial = if (file == null && media != null && media.state != DownloadState.Complete) partialDownload(repos, media) else null
         return PlayableEpisode(
             id = id,
             feedId = episode.feedId,
@@ -67,7 +69,23 @@ class RoomPlaybackStore(
             approvedHost = feed?.ownerApprovedHost,
             artworkUri = artwork(episode.imageUrl ?: feed?.imageUrl),
             durationMs = media?.probedDurationMs ?: episode.durationMs,
+            partial = partial,
         )
+    }
+
+    /**
+     * The part of the episode a download has on the phone (waiting, running, paused or given up), if the stream can
+     * carry on after it: some bytes, and a validator the server can confirm the file with (`If-Range`). Without
+     * one there is no way to know the server's file is the same, so the episode just streams.
+     */
+    private suspend fun partialDownload(repos: Repositories, media: MediaFile): PartialDownload? {
+        if (media.bytesDownloaded <= 0) return null
+        val ifRange = repos.media.validators(media.episodeId).ifRangeValue ?: return null
+        return withContext(Dispatchers.IO) {
+            val file = data.paths.resolve(media.relativePath)?.takeIf { it.isFile } ?: return@withContext null
+            val bytes = file.length().takeIf { it > 0 } ?: return@withContext null
+            PartialDownload(file, ifRange, media.totalBytes, bytes)
+        }
     }
 
     override suspend fun startPosition(id: Long): Long {

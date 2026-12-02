@@ -143,7 +143,11 @@ class PlaybackEngineTest {
         assertEquals(listOf(3L, 2L), h.itemIds())
         assertTrue("saved at ${h.store.positions[1]}", (h.store.positions[1] ?: 0) >= 5_000)
         assertFalse(1L in h.store.played)
-        // Picking it up again resumes it. Episode 3 was only loaded, never listened to (still at 0), so it stays.
+        // Picking it up again resumes it. Episode 3 is put back at 0, as if only loaded and never listened to, so it
+        // stays. (The test clock advances on its own, so without this 3 could have played a few ms; CI flake.)
+        h.player.pause()
+        h.player.seekTo(0)
+        idle()
         h.engine.playEpisode(1)
         idle()
         assertTrue("at ${h.player.currentPosition}", h.player.currentPosition >= 5_000)
@@ -447,6 +451,27 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun aShowsSpeedSentForANamedShowIsStoredForThatShowEvenWhenAnotherIsPlaying() {
+        // A show's page sent its speed while that show played; by the time it arrived, the next show's episode was
+        // loaded. The speed belongs to the show the page was for, and the one playing keeps its own.
+        val h = harness().apply {
+            store.add(1, feedId = 7)
+            store.showSpeeds[7] = 1.2f
+        }.start()
+        h.engine.playEpisode(1)
+        idle()
+        h.engine.setSpeed(2.0f, forShow = true, feedId = 8)
+        idle()
+        assertEquals(2.0f, h.store.showSpeeds[8])
+        assertEquals(1.2f, h.store.showSpeeds[7])
+        assertEquals(1.2f, h.player.playbackParameters.speed)
+        h.engine.setSpeed(null, forShow = true, feedId = 8)
+        idle()
+        assertEquals(null, h.store.showSpeeds[8])
+        assertEquals(1.2f, h.store.showSpeeds[7])
+    }
+
+    @Test
     fun skipIntervalsDefaultTo15And30AreConfigurableAndClamped() {
         val h = harness().apply { store.add(1, durationMs = 100_000) }.start()
         h.engine.playEpisode(1)
@@ -634,7 +659,9 @@ class PlaybackEngineTest {
         assertEquals("the same source keeps playing", sources, h.sources.created.size)
         assertTrue(h.player.playWhenReady)
         assertTrue(h.store.positionLog.any { it.cause == PositionCause.Seek && it.toMs == 200_000L })
-        assertEquals(200_000L, h.lastSave(1))
+        // The seek itself is saved. It keeps playing afterwards and the test clock advances on its own, so on a slow
+        // machine the 10 s periodic save can come later; check for the seek's save, not the last one.
+        assertTrue("saves ${h.store.saves}", h.store.saves.contains(1L to 200_000L))
     }
 
     @Test

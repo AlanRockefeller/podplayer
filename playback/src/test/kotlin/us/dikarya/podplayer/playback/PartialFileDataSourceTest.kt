@@ -41,7 +41,7 @@ class PartialFileDataSourceTest {
 
     private fun part(bytes: Int, total: Long? = whole.size.toLong(), ifRange: String = "\"v1\""): PartialDownload {
         val file = File(tmp.root, "a.mp3").apply { writeBytes(whole.copyOf(bytes)) }
-        return PartialDownload(file, ifRange, total)
+        return PartialDownload(file, ifRange, total, bytesOnPhone = bytes.toLong())
     }
 
     @Test
@@ -161,6 +161,31 @@ class PartialFileDataSourceTest {
         part.file.writeBytes(ByteArray(900) { 9 })
         val server = Server(whole)
         val source = PartialFileDataSource(part, server)
+        source.open(spec.subrange(100))
+        assertArrayEquals(whole.copyOfRange(100, 1_000), drain(source))
+        assertEquals(100, server.opened.single().position)
+    }
+
+    /** CI, PR #18: the system may give the new file the old one's inode number; its bytes still give it away. */
+    @Test
+    fun aReplacedFileWithTheOldIdentityIsCaughtByItsBytes() {
+        val original = part(400)
+        original.file.delete()
+        original.file.writeBytes(ByteArray(900) { 9 })
+        val reused = original.copy(fileKey = fileKeyOf(original.file))
+        val server = Server(whole)
+        val source = PartialFileDataSource(reused, server)
+        source.open(spec.subrange(100))
+        assertArrayEquals(whole.copyOfRange(100, 1_000), drain(source))
+        assertEquals(100, server.opened.single().position)
+    }
+
+    @Test
+    fun aShorterFileIsADownloadThatStartedOver() {
+        val part = part(400)
+        part.file.writeBytes(whole.copyOf(300))
+        val server = Server(whole)
+        val source = PartialFileDataSource(part.copy(fileKey = fileKeyOf(part.file)), server)
         source.open(spec.subrange(100))
         assertArrayEquals(whole.copyOfRange(100, 1_000), drain(source))
         assertEquals(100, server.opened.single().position)

@@ -60,8 +60,7 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
         remaining = dataSpec.length
         // Only the file this item was made with: a download that started over wrote another version's bytes into
         // a new file (FileDownloadSink.truncate). An open reader stays on its own file whatever happens to the name.
-        val sameFile = part.fileKey == null || fileKeyOf(part.file) == part.fileKey
-        if (sameFile && position < part.file.length()) {
+        if (part.isSameFile() && position < part.file.length()) {
             file = RandomAccessFile(part.file, "r").also { it.seek(position) }
         } else if (!complete()) {
             openStream()

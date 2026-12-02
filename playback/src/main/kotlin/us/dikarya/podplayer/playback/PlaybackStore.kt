@@ -52,8 +52,36 @@ data class PartialDownload(
      * that starts over writes a new file under the same name; that one belongs to another version and is not read.
      */
     val fileKey: Any? = fileKeyOf(file),
+    /**
+     * The last bytes before [bytesOnPhone], as they were when this was made. File keys alone can't tell a new file
+     * from the old one when the system reuses the old inode number (seen in CI), so the bytes are compared too.
+     */
+    val tail: ByteArray? = tailOf(file, bytesOnPhone),
 ) {
+    /** The file at [file] is still the one this was made with: never shorter, same key, same bytes at [tail]. */
+    fun isSameFile(): Boolean {
+        if (fileKey != null && fileKeyOf(file) != fileKey) return false
+        if (file.length() < bytesOnPhone) return false
+        val expected = tail ?: return true
+        return tailOf(file, bytesOnPhone)?.contentEquals(expected) == true
+    }
+
     override fun toString() = "PartialDownload(total=$totalBytes)"
+}
+
+private const val TAIL_BYTES = 4_096
+
+/** The [TAIL_BYTES] (or fewer) bytes of [file] that end at [end], or null when there are none or it can't be read. */
+internal fun tailOf(file: File, end: Long): ByteArray? {
+    if (end <= 0) return null
+    val count = minOf(end, TAIL_BYTES.toLong()).toInt()
+    return runCatching {
+        java.io.RandomAccessFile(file, "r").use { f ->
+            if (f.length() < end) return@use null
+            f.seek(end - count)
+            ByteArray(count).also { f.readFully(it) }
+        }
+    }.getOrNull()
 }
 
 /** The file system's identity for the file at [file] now, or null when it can't tell (or there is none). */

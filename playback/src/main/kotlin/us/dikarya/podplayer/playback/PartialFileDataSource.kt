@@ -58,9 +58,12 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
         spec = dataSpec
         position = dataSpec.position
         remaining = dataSpec.length
-        if (position < part.file.length()) {
+        // Only the file this item was made with: a download that started over wrote another version's bytes into
+        // a new file (FileDownloadSink.truncate). An open reader stays on its own file whatever happens to the name.
+        val sameFile = part.fileKey == null || fileKeyOf(part.file) == part.fileKey
+        if (sameFile && position < part.file.length()) {
             file = RandomAccessFile(part.file, "r").also { it.seek(position) }
-        } else {
+        } else if (!complete()) {
             openStream()
         }
         return when {
@@ -72,21 +75,27 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        if (remaining == 0L) return C.RESULT_END_OF_INPUT
+        if (remaining == 0L || complete()) return C.RESULT_END_OF_INPUT
         val wanted = if (remaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), remaining).toInt()
         val local = file
         if (local != null) {
             val read = local.read(buffer, offset, wanted)
             if (read > 0) return advance(read)
             // The end of what the phone has (a running download may have added more since the last read: the read
-            // above would have returned it). The rest comes from the server.
+            // above would have returned it). A download that finished meanwhile has the whole episode; otherwise
+            // the rest comes from the server (Codex review, PR #18).
             local.close()
             file = null
+            if (complete()) return C.RESULT_END_OF_INPUT
             openStream()
         }
+        if (!streaming) return C.RESULT_END_OF_INPUT
         val read = stream.read(buffer, offset, wanted)
         return if (read == C.RESULT_END_OF_INPUT) read else advance(read)
     }
+
+    /** Every byte of the episode, as far as its known length goes, has been read. */
+    private fun complete(): Boolean = part.totalBytes != null && position >= part.totalBytes
 
     private fun advance(read: Int): Int {
         position += read
@@ -102,8 +111,9 @@ internal class PartialFileDataSource(private val part: PartialDownload, private 
             .setLength(remaining)
             .setHttpRequestHeaders(original.httpRequestHeaders + ("If-Range" to part.ifRange))
             .build()
-        stream.open(request)
+        // Set first: a failed open still needs its close (Codex review, PR #18).
         streaming = true
+        stream.open(request)
         // From the very start, any answer is the whole file: there is nothing to join.
         if (from == 0L) return
         val header = stream.responseHeaders.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }?.value?.firstOrNull()

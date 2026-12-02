@@ -122,6 +122,66 @@ class PartialFileDataSourceTest {
         assertEquals("the stream starts where the grown file ends", 700, server.opened.single().position)
     }
 
+    /** Codex review, PR #18: a download that finished while playing must not send a request past the end. */
+    @Test
+    fun aFileThatHoldsTheWholeEpisodeEndsWithoutTheNetwork() {
+        val server = Server(whole)
+        val source = PartialFileDataSource(part(1_000), server)
+        source.open(spec)
+        assertArrayEquals(whole, drain(source))
+        assertTrue(server.opened.isEmpty())
+    }
+
+    /**
+     * Codex review, PR #18: a download that starts over (the server's file changed) writes a new file. A reader
+     * that is open keeps the old one to its end, then needs the server's If-Range confirmation; it never reads the
+     * new file's bytes after the old ones.
+     */
+    @Test
+    fun aRestartedDownloadsNewBytesAreNeverJoinedToTheOldOnes() {
+        val part = part(400)
+        val server = Server(whole)
+        val source = PartialFileDataSource(part, server)
+        source.open(spec)
+        val buffer = ByteArray(200)
+        var read = 0
+        while (read < 200) read += source.read(buffer, read, 200 - read)
+        // FileDownloadSink.truncate: a new file under the same name, then the new version's bytes.
+        part.file.delete()
+        part.file.writeBytes(ByteArray(900) { 9 })
+        val rest = drain(source)
+        assertArrayEquals(whole.copyOfRange(200, 1_000), rest)
+        assertEquals("the old file to its end, then the server", 400, server.opened.single().position)
+    }
+
+    @Test
+    fun aReplacedFileIsNotReadAfterASeek() {
+        val part = part(400)
+        part.file.delete()
+        part.file.writeBytes(ByteArray(900) { 9 })
+        val server = Server(whole)
+        val source = PartialFileDataSource(part, server)
+        source.open(spec.subrange(100))
+        assertArrayEquals(whole.copyOfRange(100, 1_000), drain(source))
+        assertEquals(100, server.opened.single().position)
+    }
+
+    /** Codex review, PR #18: a stream whose open failed is still closed. */
+    @Test
+    fun aStreamThatFailsToOpenIsStillClosed() {
+        val server = object : DataSource by Server(whole) {
+            var closed = false
+            override fun open(dataSpec: DataSpec): Long = throw IOException("no network")
+            override fun close() {
+                closed = true
+            }
+        }
+        val source = PartialFileDataSource(part(400), server)
+        assertThrows(IOException::class.java) { source.open(spec.subrange(500)) }
+        source.close()
+        assertTrue(server.closed)
+    }
+
     @Test
     fun anUnknownTotalLeavesTheLengthUnset() {
         val source = PartialFileDataSource(part(400, total = null), Server(whole))

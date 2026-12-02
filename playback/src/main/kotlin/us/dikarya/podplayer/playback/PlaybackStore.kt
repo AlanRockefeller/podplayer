@@ -8,6 +8,8 @@ package us.dikarya.podplayer.playback
 
 import android.net.Uri
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.flow.Flow
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -40,9 +42,23 @@ data class PlayableEpisode(
  * whole file's length, when the download learned it. [bytesOnPhone] is the file's length when the item was built
  * (for the debug buffering stats; reading the file itself goes as far as it has got by then).
  */
-data class PartialDownload(val file: File, val ifRange: String, val totalBytes: Long?, val bytesOnPhone: Long = 0) {
+data class PartialDownload(
+    val file: File,
+    val ifRange: String,
+    val totalBytes: Long?,
+    val bytesOnPhone: Long = 0,
+    /**
+     * Which file [file] named when this was made (reads its attributes: build it off the main thread). A download
+     * that starts over writes a new file under the same name; that one belongs to another version and is not read.
+     */
+    val fileKey: Any? = fileKeyOf(file),
+) {
     override fun toString() = "PartialDownload(total=$totalBytes)"
 }
+
+/** The file system's identity for the file at [file] now, or null when it can't tell (or there is none). */
+internal fun fileKeyOf(file: File): Any? =
+    runCatching { Files.readAttributes(file.toPath(), BasicFileAttributes::class.java).fileKey() }.getOrNull()
 
 /**
  * What the playback engine reads and writes. The database is the source of truth for the queue (CLAUDE.md); this

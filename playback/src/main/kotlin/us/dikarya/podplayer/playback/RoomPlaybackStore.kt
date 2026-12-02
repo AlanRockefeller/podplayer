@@ -81,11 +81,11 @@ class RoomPlaybackStore(
     private suspend fun partialDownload(repos: Repositories, media: MediaFile): PartialDownload? {
         if (media.bytesDownloaded <= 0) return null
         val ifRange = repos.media.validators(media.episodeId).ifRangeValue ?: return null
-        val (file, bytes) = withContext(Dispatchers.IO) {
-            data.paths.resolve(media.relativePath)?.takeIf { it.isFile }?.let { it to it.length() }
-        } ?: return null
-        if (bytes <= 0) return null
-        return PartialDownload(file, ifRange, media.totalBytes, bytes)
+        return withContext(Dispatchers.IO) {
+            val file = data.paths.resolve(media.relativePath)?.takeIf { it.isFile } ?: return@withContext null
+            val bytes = file.length().takeIf { it > 0 } ?: return@withContext null
+            PartialDownload(file, ifRange, media.totalBytes, bytes)
+        }
     }
 
     override suspend fun startPosition(id: Long): Long {

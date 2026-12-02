@@ -33,8 +33,13 @@ class FileDownloadSink(private val file: File) : DownloadSink {
 
     override fun length(): Long = file.length()
 
+    /**
+     * Starts a new file under the same name rather than emptying this one: playback may be reading the old bytes
+     * (a part-download), and must never get the new version's bytes after them (Codex review, PR #18).
+     */
     override fun truncate() {
         close()
+        if (file.exists() && !file.delete()) throw IOException("couldn't start the download over")
         FileOutputStream(file, false).close()
     }
 

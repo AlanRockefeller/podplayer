@@ -80,8 +80,8 @@ class FakePlayback : PlaybackControls {
         commands += "forward"
     }
 
-    override fun setSpeed(speed: Float?, forShow: Boolean) {
-        commands += "speed $speed forShow=$forShow"
+    override fun setSpeed(speed: Float?, forShow: Boolean, feedId: Long?) {
+        commands += "speed $speed forShow=$forShow" + (feedId?.let { " feed=$it" } ?: "")
     }
 
     override fun sleepAfterMinutes(minutes: Int) {
@@ -115,8 +115,16 @@ class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadAc
         calls += "delete $episodeId"
     }
 
+    /** Thrown by the next unsubscribe, before the feed is removed (a delete that failed part way). */
+    @Volatile
+    var unsubscribeFailure: Exception? = null
+
     override suspend fun unsubscribe(feedId: Long) {
         calls += "unsubscribe $feedId"
+        unsubscribeFailure?.let {
+            unsubscribeFailure = null
+            throw it
+        }
         repos()?.feeds?.unsubscribe(feedId)
     }
 }
@@ -210,8 +218,13 @@ class BrowseTestEnv(root: File) {
         val done = CountDownLatch(1)
         thread(name = "close-test-env") {
             try {
-                runBlocking { data.close() }
-                scope.cancel()
+                try {
+                    runBlocking { data.close() }
+                } finally {
+                    scope.cancel()
+                    // Last, once nothing writes to it: data.close() only flushes it, and each open log keeps a thread.
+                    log.close()
+                }
             } finally {
                 done.countDown()
             }

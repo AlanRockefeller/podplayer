@@ -13,7 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -78,18 +78,28 @@ class SwitchBackupFolderTest {
         val held = mutableSetOf("content://a")
         val firstSaving = CompletableDeferred<Unit>()
         val finishFirst = CompletableDeferred<Unit>()
+        val firstDone = CompletableDeferred<Unit>()
+        val secondTook = CompletableDeferred<Unit>()
         suspend fun switchTo(folder: String, gate: suspend () -> Unit) = switchBackupFolder(
             new = folder,
             current = { persisted },
-            take = { synchronized(held) { held += it } },
+            take = {
+                synchronized(held) { held += it }
+                if (folder == "content://a") secondTook.complete(Unit)
+            },
             release = { synchronized(held) { held -= it } },
             save = { gate(); persisted = folder },
             lock = lock,
         )
-        val first = async(Dispatchers.Default) { switchTo("content://b") { firstSaving.complete(Unit); finishFirst.await() } }
+        val first = async(Dispatchers.Default) {
+            switchTo("content://b") { firstSaving.complete(Unit); finishFirst.await() }
+            firstDone.complete(Unit)
+        }
         withTimeout(5_000) { firstSaving.await() }
-        val second = async(Dispatchers.Default) { switchTo("content://a") {} }
-        repeat(20) { yield() }
+        // The second switch saves only after the first has finished, the order that lost A's permission.
+        val second = async(Dispatchers.Default) { switchTo("content://a") { firstDone.await() } }
+        // Serialized, it can't get as far as taking A while the first holds the lock: this wait runs out.
+        withTimeoutOrNull(300) { secondTook.await() }
         finishFirst.complete(Unit)
         withTimeout(5_000) { first.await(); second.await() }
         assertEquals("content://a", persisted)

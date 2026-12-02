@@ -566,6 +566,57 @@ class PlaybackEngineTest {
         assertTrue(h.store.logLines.any { "stream" in it })
     }
 
+    // --- Part-downloads (owner, 2026-12-01: play what's downloaded, then stream the rest) ---
+
+    private fun partial(name: String) = PartialDownload(file(name), "\"v1\"", 10_000)
+
+    @Test
+    fun aPartDownloadPlaysFromThePhoneThenTheStream() {
+        val h = harness().apply { store.add(1, partial = partial("1.mp3")); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(3_000)
+        assertEquals(listOf(1L), h.sources.spliced)
+        assertFalse("not a finished download", 1L to true in h.sources.created)
+    }
+
+    @Test
+    fun aPartDownloadThatCantBeJoinedFallsBackToThePlainStreamAtTheSamePosition() {
+        val h = harness().apply {
+            store.add(1, partial = partial("1.mp3")); store.positions[1] = 30_000
+            store.queue.value = listOf(1)
+            sources.brokenSplices += 1L
+        }.start()
+        h.engine.playEpisode(1)
+        idle()
+        idle()
+        run(h.player).untilState(Player.STATE_READY)
+        idle()
+        assertEquals("spliced once, then never again", listOf(1L), h.sources.spliced)
+        assertTrue(h.sources.created.count { it == 1L to false } >= 2)
+        assertTrue(h.player.currentPosition >= 30_000)
+        assertTrue(h.player.playWhenReady)
+        assertTrue(h.store.positionLog.any { it.cause == PositionCause.FallBackToStream })
+        assertTrue(h.store.logLines.any { "part-download" in it })
+    }
+
+    @Test
+    fun aPartDownloadThatFinishesSwitchesToTheFileAtThePause() {
+        val h = harness().apply {
+            store.add(1, file = file("1.mp3"), partial = partial("1.part"))
+            store.downloaded.value = emptySet()
+            store.queue.value = listOf(1)
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        h.store.downloaded.value = setOf(1L)
+        idle()
+        assertFalse("no switch while playing", 1L to true in h.sources.created)
+        h.engine.sessionPlayer.pause()
+        idle()
+        assertTrue(1L to true in h.sources.created)
+        assertTrue(h.store.positionLog.any { it.cause == PositionCause.SwitchToFile })
+    }
+
     // --- Resumption and bookkeeping ---
 
     @Test

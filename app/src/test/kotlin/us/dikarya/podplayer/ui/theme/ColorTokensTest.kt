@@ -48,6 +48,7 @@ class ColorTokensTest {
                 "accentSecondary" to t.accentSecondary,
                 "error" to t.error,
                 "warning" to t.warning,
+                "progress" to t.progress,
             )
             for ((fgName, fg) in foregrounds) {
                 for ((bgName, bg) in surfaces) assertAa(theme, fgName, fg, bg, bgName)
@@ -68,7 +69,7 @@ class ColorTokensTest {
     fun darkTokensMatchTheSpec() {
         val spec = listOf(
             0xFF0D1117, 0xFF151B23, 0xFF202A36, 0xFFF4F7FB, 0xFFB8C5D3, 0xFF8797A8,
-            0xFF73B8FF, 0xFF79D2C1, 0xFF303D4B, 0xFFFF9B9B, 0xFFF4C77F,
+            0xFF73B8FF, 0xFF79D2C1, 0xFF303D4B, 0xFFFF9B9B, 0xFFF4C77F, 0xFF6BD88B,
         )
         assertEquals(spec.map { it.toInt() }, DarkTokens.specOrder().map { it.toArgb() })
     }
@@ -78,7 +79,7 @@ class ColorTokensTest {
         // SPEC §12 light textQuiet #617385 is 4.26:1 on surfaceElevated; #5C6E80 is the AA fix.
         val spec = listOf(
             0xFFF7F9FC, 0xFFFFFFFF, 0xFFEBF0F6, 0xFF14202D, 0xFF48596B, 0xFF5C6E80,
-            0xFF176DB5, 0xFF176F64, 0xFFD5DFE9, 0xFFB42318, 0xFF885500,
+            0xFF176DB5, 0xFF176F64, 0xFFD5DFE9, 0xFFB42318, 0xFF885500, 0xFF1A7A36,
         )
         assertEquals(spec.map { it.toInt() }, LightTokens.specOrder().map { it.toArgb() })
     }
@@ -98,6 +99,6 @@ class ColorTokensTest {
 
     private fun PodplayerColors.specOrder() = listOf(
         background, surface, surfaceElevated, textPrimary, textSecondary, textQuiet,
-        accent, accentSecondary, divider, error, warning,
+        accent, accentSecondary, divider, error, warning, progress,
     )
 }

@@ -73,4 +73,18 @@
     <string name="dev_position_row">%1$s → %2$s (%3$s)</string>
     <string name="dev_stream">stream</string>
     <string name="dev_file">file</string>
+
+    <!-- Buffering stats on the player and the Developer screen (owner, 2026-12-01). -->
+    <string name="dev_buffer_title">Buffering for %1$s · %2$s</string>
+    <string name="dev_buffer_loading">loading</string>
+    <string name="dev_buffer_idle">not loading</string>
+    <string name="dev_buffer_source_file">From the downloaded file</string>
+    <string name="dev_buffer_source_stream">Streaming</string>
+    <string name="dev_buffer_source_part">%1$s of %2$s on the phone, the rest streamed</string>
+    <string name="dev_buffer_ahead">Buffered ahead: %1$s; plays again at %2$s</string>
+    <string name="dev_buffer_goal">Then loads %1$s–%2$s ahead (at most %3$s)</string>
+    <string name="dev_buffer_network">Received %1$s · %2$s · audio %3$s</string>
+    <string name="dev_buffer_eta">About %1$s until it plays</string>
+    <string name="dev_buffer_eta_unknown">Wait unknown (no rate or bitrate yet)</string>
+    <string name="dev_unknown">?</string>
 </resources>

@@ -7,9 +7,11 @@
 package us.dikarya.podplayer
 
 import android.util.Log
+import androidx.compose.runtime.Composable
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.model.InvariantHandler
 import us.dikarya.podplayer.core.model.LoggingInvariantHandler
+import us.dikarya.podplayer.playback.BufferStats
 import us.dikarya.podplayer.ui.shell.DebugScreen
 
 /**
@@ -29,4 +31,7 @@ internal object BuildTypeSetup {
     }
 
     val debugScreen: DebugScreen? = null
+
+    /** Buffering stats on the player are for debug builds only. */
+    val bufferStatsPanel: (@Composable (BufferStats) -> Unit)? = null
 }

@@ -19,6 +19,7 @@ class DeveloperScreenAbsentTest {
     @Test
     fun releaseBuildsOfferNoDebugScreen() {
         assertNull(BuildTypeSetup.debugScreen)
+        assertNull("buffering stats are for debug builds only", BuildTypeSetup.bufferStatsPanel)
     }
 
     @Test

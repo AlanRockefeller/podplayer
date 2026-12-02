@@ -349,12 +349,16 @@ interface DownloadRulesDao {
     suspend fun markAutoQueued(id: Long, at: Long): Int
 
     @Query(
-        """SELECT m.episodeId AS episodeId, m.completedAt AS completedAt, COALESCE(p.played, 0) AS played,
+        """SELECT m.episodeId AS episodeId,
+             CASE WHEN m.state = 'Complete' THEN m.completedAt ELSE m.updatedAt END AS completedAt,
+             COALESCE(p.played, 0) AS played,
              CASE WHEN p.played = 1 THEN p.updatedAt ELSE NULL END AS playedAt, e.starred AS starred,
-             EXISTS (SELECT 1 FROM queue_entries q WHERE q.episodeId = m.episodeId) AS queued
+             EXISTS (SELECT 1 FROM queue_entries q WHERE q.episodeId = m.episodeId) AS queued,
+             m.state <> 'Complete' AS partial
            FROM media_files m JOIN episodes e ON e.id = m.episodeId
            LEFT JOIN playback_records p ON p.episodeId = m.episodeId
-           WHERE m.state = 'Complete' AND (:episodeId IS NULL OR m.episodeId = :episodeId)
+           WHERE (m.state = 'Complete' OR (m.state IN ('Paused', 'Failed') AND m.bytesDownloaded > 0))
+             AND (:episodeId IS NULL OR m.episodeId = :episodeId)
            ORDER BY m.episodeId""",
     )
     suspend fun cleanUpCandidates(episodeId: Long?): List<us.dikarya.podplayer.core.data.repo.CleanUpCandidate>

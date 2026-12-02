@@ -457,11 +457,22 @@ class PlaybackEngine(
         }
     }
 
-    private fun sameSource(a: MediaItem?, b: MediaItem?): Boolean =
-        a?.mediaId == b?.mediaId && ItemSource.of(a)?.streaming == ItemSource.of(b)?.streaming
+    private fun sameSource(a: MediaItem?, b: MediaItem?): Boolean {
+        val one = ItemSource.of(a)
+        val two = ItemSource.of(b)
+        return a?.mediaId == b?.mediaId && one?.streaming == two?.streaming && (one?.partial != null) == (two?.partial != null)
+    }
 
-    private fun itemFor(episode: PlayableEpisode): MediaItem =
-        episode.toMediaItem(useFile = episode.localFile != null && episode.id !in brokenFiles)
+    /**
+     * The finished download if there is one, else the stream, starting with the part already downloaded (owner,
+     * 2026-12-01). An episode whose local bytes failed once this session ([brokenFiles]) only streams.
+     */
+    private fun itemFor(episode: PlayableEpisode): MediaItem {
+        val local = episode.id !in brokenFiles
+        return episode.toMediaItem(useFile = episode.localFile != null && local, usePartial = local)
+    }
+
+    private val spliced: Boolean get() = ItemSource.of(player.currentMediaItem)?.partial != null
 
     private fun adopt(id: Long, feedId: Long?) {
         if (currentId != id) {
@@ -823,10 +834,16 @@ class PlaybackEngine(
 
         override fun onPlayerError(error: PlaybackException) {
             val id = currentId ?: return
-            if (!streaming) {
-                // The downloaded file failed: play the stream from the same position instead.
+            val splice = spliced && (isPartialMismatch(error) || error.errorCode in FILE_ERRORS)
+            if (!streaming || splice) {
+                // The downloaded file (or the part-download before the stream) failed: play the plain stream from
+                // the same position instead.
                 brokenFiles += id
-                store.log("Episode $id: the downloaded file failed (${error.errorCodeName}); playing the stream instead")
+                if (splice) {
+                    store.log("Episode $id: the part-download couldn't be used (${error.errorCodeName}); playing the stream instead")
+                } else {
+                    store.log("Episode $id: the downloaded file failed (${error.errorCodeName}); playing the stream instead")
+                }
                 scope.launch {
                     playlist.withLock {
                         val episode = store.episode(id) ?: return@withLock
@@ -863,5 +880,12 @@ class PlaybackEngine(
 
         /** A silence this close to where the last reload started counts as the same spot. */
         const val SILENT_SAME_SPOT_MS = 2_000L
+
+        /** Errors reading a part-download's file (deleted, unreadable): the plain stream plays instead. */
+        private val FILE_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+        )
     }
 }

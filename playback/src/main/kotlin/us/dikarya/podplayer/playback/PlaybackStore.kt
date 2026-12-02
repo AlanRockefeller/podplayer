@@ -28,8 +28,20 @@ data class PlayableEpisode(
     /** A content URI of a sandbox-produced cache file (SPEC §6), never a remote URL. */
     val artworkUri: Uri?,
     val durationMs: Long?,
+    /** Part of the episode downloaded (no finished file yet): played first, then the stream (owner, 2026-12-01). */
+    val partial: PartialDownload? = null,
 ) {
-    override fun toString() = "PlayableEpisode($id, feed=$feedId, file=${localFile != null})"
+    override fun toString() = "PlayableEpisode($id, feed=$feedId, file=${localFile != null}, partial=${partial != null})"
+}
+
+/**
+ * The bytes a download has on the phone so far, from the start of the episode. [ifRange] is the download's
+ * validator: the rest is streamed only if the server confirms it is still the same file. [totalBytes] is the
+ * whole file's length, when the download learned it. [bytesOnPhone] is the file's length when the item was built
+ * (for the debug buffering stats; reading the file itself goes as far as it has got by then).
+ */
+data class PartialDownload(val file: File, val ifRange: String, val totalBytes: Long?, val bytesOnPhone: Long = 0) {
+    override fun toString() = "PartialDownload(total=$totalBytes)"
 }
 
 /**

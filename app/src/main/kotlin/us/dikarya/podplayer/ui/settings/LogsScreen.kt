@@ -90,6 +90,7 @@ private fun DownloadEvent.label(): Int = when (this) {
     DownloadEvent.Failed -> R.string.logs_event_failed
     DownloadEvent.Cancelled -> R.string.logs_event_cancelled
     DownloadEvent.Deleted -> R.string.logs_event_deleted
+    DownloadEvent.Interrupted -> R.string.logs_event_interrupted
 }
 
 @StringRes

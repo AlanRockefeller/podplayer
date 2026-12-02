@@ -10,10 +10,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.StrictMode
+import androidx.compose.runtime.Composable
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.model.InvariantHandler
 import us.dikarya.podplayer.core.model.StrictInvariantHandler
+import us.dikarya.podplayer.dev.BufferStatsPanel
 import us.dikarya.podplayer.dev.DeveloperScreen
+import us.dikarya.podplayer.playback.BufferStats
 import us.dikarya.podplayer.ui.shell.DebugScreen
 
 /** Decides which StrictMode thread violations are our bugs. */
@@ -79,4 +82,7 @@ internal object BuildTypeSetup {
 
     /** The Developer screen (SPEC §12), debug builds only. */
     val debugScreen: DebugScreen? = DebugScreen(R.string.dev_title) { DeveloperScreen() }
+
+    /** The player shows what is buffered while it buffers (owner, 2026-12-01). */
+    val bufferStatsPanel: (@Composable (BufferStats) -> Unit)? = { BufferStatsPanel(it) }
 }

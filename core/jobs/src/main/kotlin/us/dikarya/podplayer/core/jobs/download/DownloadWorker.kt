@@ -107,7 +107,14 @@ class DownloadWorker(
         const val KEY_AUTO = "auto"
         const val KEY_BYTES = "bytes"
         const val KEY_TOTAL = "total"
-        const val MAX_ATTEMPTS = 5
+        /**
+         * A dropped transfer is tried again, resuming from the bytes on disk, for about a day before it gives up:
+         * backoff starts at [Downloads.BACKOFF_SECONDS] and doubles up to WorkManager's 5-hour ceiling (1, 2, 4 …
+         * 256 minutes, then 5 hours), about 23 hours over 12 retries. Waiting for a network doesn't count as an
+         * attempt. Owner, 2026-12-01: "rather than telling the user that it failed, we should retry" (was 5,
+         * about 15 minutes).
+         */
+        const val MAX_ATTEMPTS = 13
         private const val PROGRESS_UPDATE_MS = 1_000L
 
         fun stopCauseFor(reason: Int): StopCause = when (reason) {

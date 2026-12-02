@@ -10,7 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -35,11 +35,14 @@ class DownloadFailuresTest {
     val tmp = TemporaryFolder()
 
     private val env by lazy { BrowseTestEnv(tmp.root) }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val job = SupervisorJob()
+    private val scope = CoroutineScope(job + Dispatchers.IO)
 
     @After
     fun tearDown() {
-        scope.cancel()
+        // Wait for the collectors to finish before the library closes. Cancelling without waiting let a query still
+        // running on IO hit the closed database, and the uncaught exception failed a later test (CI on #14).
+        runBlocking { job.cancelAndJoin() }
         env.close()
     }
 

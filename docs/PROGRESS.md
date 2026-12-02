@@ -21,6 +21,16 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### Fix: the Home tab reopened the episode (2026-12-02)
+Owner: from an episode or any other page, the Home button in the bottom bar must always go back to Home.
+- Done: the Home tab used the shared tab navigation, which saves and restores each tab's pages, so after opening an
+  episode (or show, Starred) from Home, tapping Home showed that page again. Home now drops its own pages and lands on
+  Home itself (`navigateHome` in `AppShell.kt`); pages on another tab are still saved for that tab.
+- Tests added: `HomeTabTest` (5 cases: episode/show opened from Home, from another tab, after leaving Home from an
+  episode, other tabs keep their pages). Three failed before the fix.
+- Manual checks for the owner: open an episode from Home, tap Home: Home's list shows; Back then leaves the app.
+- PR: branch `fix-home-tab`.
+
 ### M1-S18 Download resilience, part-download playback, buffering stats (2026-12-01)
 Owner: buffering stats in developer mode; play a partial download and switch to streaming when it runs out; resume
 failed downloads and clean them up like finished ones; failure notifications that stack up (retry instead); accurate,

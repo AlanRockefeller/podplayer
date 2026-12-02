@@ -365,6 +365,24 @@ internal fun NavHostController.navigateToTab(route: Any) {
 }
 
 /**
+ * The Home tab always shows Home itself. [navigateToTab] would restore pages opened from Home (an episode, a show),
+ * so Home's own pages are dropped instead of saved; another tab's pages are still saved for that tab.
+ */
+internal fun NavHostController.navigateHome() {
+    // navigateToTab keeps at most one other tab on the stack, right above Home; if one is there, these are its pages.
+    // getBackStackEntry throws when the route is absent (the public API has no "contains").
+    val onAnotherTab = listOf(DiscoverRoute, LibraryRoute, QueueRoute).any { runCatching { getBackStackEntry(it) }.isSuccess }
+    if (onAnotherTab) {
+        navigate(HomeRoute) {
+            popUpTo(graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+        }
+    } else {
+        popBackStack<HomeRoute>(inclusive = false)
+    }
+}
+
+/**
  * The player's "Open queue". The player leaves the back stack first: otherwise the stack saved for the tab
  * could hold the player, and restoring the queue's tab (now, or later from the bottom bar) would show the
  * player again instead of the queue.
@@ -380,7 +398,9 @@ private fun BottomNavigation(navController: NavHostController, current: TopLevel
         TopLevelDestination.entries.forEach { item ->
             NavigationBarItem(
                 selected = item == current,
-                onClick = { navController.navigateToTab(item) },
+                onClick = {
+                    if (item == TopLevelDestination.HOME) navController.navigateHome() else navController.navigateToTab(item)
+                },
                 // The label below is the accessible name, so the icon itself is decorative.
                 icon = { Icon(painter = painterResource(item.icon), contentDescription = null) },
                 // One line, shrunk to fit: at font size 200% "Discover" broke as "Discov / er" on the owner's phone.

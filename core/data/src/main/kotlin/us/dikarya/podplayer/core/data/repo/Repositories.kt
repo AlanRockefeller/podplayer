@@ -9,6 +9,7 @@ package us.dikarya.podplayer.core.data.repo
 import androidx.room.withTransaction
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -175,6 +176,27 @@ class PlaybackRepository internal constructor(private val db: PodDatabase, priva
         true
     }
 
+    /**
+     * An imported position, written only while the library has no progress of its own: no record, or one that
+     * is unplayed at 0. Checked and written in one transaction, so a position the player saves meanwhile always
+     * wins. Returns true when the position was written.
+     */
+    suspend fun importPosition(episodeId: Long, positionMs: Long): Boolean = db.withTransaction {
+        if (!db.episodes().exists(episodeId)) return@withTransaction false
+        val old = db.playback().get(episodeId)
+        if (old != null && (old.played || old.positionMs != 0L)) return@withTransaction false
+        db.playback().upsert(
+            PlaybackRecordEntity(
+                episodeId = episodeId,
+                positionMs = positionMs.coerceAtLeast(0),
+                durationMs = old?.durationMs,
+                played = false,
+                updatedAt = clock(),
+            ),
+        )
+        true
+    }
+
     /** Marking played starts the episode over next time; marking unplayed keeps the position. */
     suspend fun setPlayed(episodeId: Long, played: Boolean): Boolean = db.withTransaction {
         if (!db.episodes().exists(episodeId)) return@withTransaction false
@@ -199,11 +221,19 @@ class PlaybackRepository internal constructor(private val db: PodDatabase, priva
     fun recordsForDownloads(): Flow<Map<Long, PlaybackRecord>> =
         db.playback().observeForDownloads().map { rows -> rows.associate { it.episodeId to it.toModel() } }
 
-    /** The records of up to [MAX_IDS] episodes, by episode id; the rest of a longer list is ignored. */
+    /**
+     * The records of every episode in [ids], by episode id. A list longer than [MAX_IDS] is queried
+     * in batches of at most [MAX_IDS] and the results merged, so no row loses its record.
+     */
     fun records(ids: List<Long>): Flow<Map<Long, PlaybackRecord>> {
-        if (ids.isEmpty()) return flowOf(emptyMap())
-        assertInvariant(ids.size <= MAX_IDS) { "records() takes at most $MAX_IDS ids" }
-        return db.playback().observeFor(ids.take(MAX_IDS)).map { rows -> rows.associate { it.episodeId to it.toModel() } }
+        val batches = ids.distinct().chunked(MAX_IDS).map { batch ->
+            db.playback().observeFor(batch).map { rows -> rows.associate { it.episodeId to it.toModel() } }
+        }
+        return when (batches.size) {
+            0 -> flowOf(emptyMap())
+            1 -> batches.single()
+            else -> combine(batches) { maps -> maps.fold(HashMap<Long, PlaybackRecord>()) { all, map -> all.apply { putAll(map) } } }
+        }
     }
 
     /** Started, not finished, most recently touched first. */
@@ -395,6 +425,13 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
     fun downloadLog(limit: Int): Flow<List<DownloadLogEntity>> = db.logs().observeDownloads(limit)
 
     fun downloadLog(episodeId: Long, limit: Int): Flow<List<DownloadLogEntity>> = db.logs().observeDownloadsFor(episodeId, limit)
+
+    /**
+     * Up to [limit] [event] rows logged at or after [since] with an id above [afterId], oldest first: a reader
+     * that keeps the last id it saw reads every row once, however many arrive at a time (ids only grow).
+     */
+    suspend fun downloadsAfter(event: DownloadEvent, afterId: Long, since: Long, limit: Int): List<DownloadLogEntity> =
+        db.logs().downloadsAfter(event, afterId, since, limit)
 
     /** SPEC §10: one row per position change. [PositionChange.at] is ignored; the row gets this clock's time. */
     suspend fun addPosition(change: PositionChange) {

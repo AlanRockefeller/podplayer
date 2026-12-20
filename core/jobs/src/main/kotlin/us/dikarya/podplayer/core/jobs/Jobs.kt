@@ -63,7 +63,7 @@ class Jobs(
             paths = data.paths,
             storageCap = { data.settings.storageCapBytes.first() },
             engine = RangeDownloader(gate()),
-            probe = AudioProbe(),
+            probe = AudioProbe(log = log),
             log = log,
             locks = locks,
         )
@@ -130,6 +130,7 @@ class Jobs(
                 autoDownloader.run()
             }
         },
+        log = log,
     )
 
     /**
@@ -149,6 +150,15 @@ class Jobs(
     fun watch() {
         scope.launch {
             val repos = data.awaitRepositories() ?: return@launch
+            launch {
+                try {
+                    downloads.repairInterrupted()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log.e(TAG, "Couldn't repair downloads left as running", e)
+                }
+            }
             launch { repos.downloadRules.playedCount().drop(1).collect { CleanUpWorker.runSoon(workManager) } }
             launch {
                 repos.downloadRules.starredCount().drop(1).collect {

@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.core.data.backup
 
 import android.content.Context
+import android.os.CancellationSignal
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
@@ -16,6 +17,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Timer
+import kotlin.concurrent.timerTask
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -337,8 +340,35 @@ class BackupManager internal constructor(
 
     /** Null when the staged database is safe to put in place of the library. */
     private fun validate(incoming: File, manifest: BackupManifest, settingsJson: String): RestoreProblem? {
+        // CLAUDE.md: every parser has a time limit, and this one runs under [mutex] (audit BAK-5). The queries are
+        // cancelled at the deadline; Room's migration of an older copy can't be, so the time is also checked after
+        // each step.
+        val deadline = monotonicMs() + limits.maxValidateMs
+        val cancel = CancellationSignal()
+        val watchdog = Timer("podplayer-backup-validate", true)
+        watchdog.schedule(timerTask { runCatching { cancel.cancel() } }, limits.maxValidateMs.coerceAtLeast(1))
+        try {
+            return validateWithin(incoming, manifest, settingsJson, cancel) { monotonicMs() >= deadline }
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
+    private fun validateWithin(
+        incoming: File,
+        manifest: BackupManifest,
+        settingsJson: String,
+        cancel: CancellationSignal,
+        late: () -> Boolean,
+    ): RestoreProblem? {
+        fun outOfTime(): RestoreProblem {
+            log.w(TAG, "Checking the backup took longer than ${limits.maxValidateMs} ms")
+            return RestoreProblem.TooLarge
+        }
         if (PreferencesSnapshot.decode(settingsJson) == null) return RestoreProblem.NotABackup
-        val version = when (val health = IntegrityCheck.check(incoming, wal = false)) {
+        val health = IntegrityCheck.check(incoming, wal = false, cancel)
+        if (late()) return outOfTime()
+        val version = when (health) {
             Health.Missing -> return RestoreProblem.NotABackup
             is Health.Damaged -> {
                 log.w(TAG, "Backup database is damaged: ${health.reason}")
@@ -358,14 +388,16 @@ class BackupManager internal constructor(
                     db.close()
                 }
             }
+            if (late()) return outOfTime()
             if (migrated.isFailure) {
                 log.w(TAG, "Backup database didn't migrate", migrated.exceptionOrNull())
                 return RestoreProblem.UnexpectedContent
             }
         }
         val usable = runCatching {
-            RawDatabase.use(incoming, wal = false) { db -> SchemaCheck.describe(db) == referenceSchema() && SchemaCheck.valuesAreUsable(db) }
+            RawDatabase.use(incoming, wal = false) { db -> SchemaCheck.describe(db) == referenceSchema() && SchemaCheck.valuesAreUsable(db, cancel) }
         }
+        if (late()) return outOfTime()
         if (usable.getOrDefault(false) != true) {
             log.w(TAG, "Backup database doesn't match this app's schema", usable.exceptionOrNull())
             return RestoreProblem.UnexpectedContent
@@ -437,6 +469,8 @@ class BackupManager internal constructor(
 
         /** Every kind of file [tempFile] makes; only these are ever swept from the temporary folder. */
         private val TEMP_KINDS = listOf("export", "snapshot", "premigration", "reference")
+
+        private fun monotonicMs(): Long = System.nanoTime() / 1_000_000
     }
 }
 

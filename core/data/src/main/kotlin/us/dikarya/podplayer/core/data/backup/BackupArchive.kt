@@ -42,6 +42,12 @@ data class BackupLimits(
      * from a slow cloud provider is still a real backup. A provider that trickles or stalls is stopped here.
      */
     val maxReadMs: Long = 20L * 60 * 1000,
+    /**
+     * How long checking a backup's database may take once it is read (integrity check, migrating an older copy,
+     * schema and value checks), while it holds the backup lock (audit BAK-5). Generous, for a 1 GiB library on a
+     * slow phone.
+     */
+    val maxValidateMs: Long = 10L * 60 * 1000,
 )
 
 /** Why a backup can't be restored. */

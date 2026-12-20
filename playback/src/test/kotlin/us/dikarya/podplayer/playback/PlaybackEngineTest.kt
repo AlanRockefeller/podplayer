@@ -672,6 +672,48 @@ class PlaybackEngineTest {
         assertFalse(h.player.playWhenReady)
     }
 
+    // --- PLAY-8 (bug audit): every start of playback is in the action log (M2 sync reads it) ---
+
+    private fun Harness.plays() = store.actions.filter { it.second == EpisodeActionKind.Play }
+
+    @Test
+    fun playingAnEpisodeThatIsNotLoadedRecordsOnePlay() {
+        val h = harness().apply { store.add(1); store.add(2); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(2)
+        idle()
+        assertEquals(listOf(2L to EpisodeActionKind.Play), h.plays())
+        // Switching from a playing episode to another records the new one's start too.
+        h.engine.playEpisode(1)
+        idle()
+        assertEquals(listOf(2L to EpisodeActionKind.Play, 1L to EpisodeActionKind.Play), h.plays())
+    }
+
+    @Test
+    fun aPlayThatHasToLoadTheEpisodeFirstRecordsOnePlay() {
+        val h = harness().apply { store.add(1) }.start()
+        h.store.current = 1 // nothing loaded yet: Play loads it first
+        h.engine.sessionPlayer.play()
+        idle()
+        assertTrue(h.player.playWhenReady)
+        assertEquals(listOf(1L to EpisodeActionKind.Play), h.plays())
+    }
+
+    @Test
+    fun aTimestampInAnEpisodeThatIsNotLoadedRecordsOnePlay() {
+        val h = harness().apply { store.add(1); store.add(2); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(2, startAtMs = 30_000)
+        idle()
+        assertEquals(listOf(2L to EpisodeActionKind.Play), h.plays())
+    }
+
+    @Test
+    fun playOnTheLoadedEpisodeStillRecordsOnePlay() {
+        val h = harness().apply { store.add(1); store.current = 1 }.start()
+        h.engine.sessionPlayer.play()
+        idle()
+        assertEquals(listOf(1L to EpisodeActionKind.Play), h.plays())
+    }
+
     @Test
     fun aPlayedEpisodeStartsAgainFromTheBeginning() {
         val store = FakePlaybackStore().apply { add(1); positions[1] = 500_000; played += 1L }

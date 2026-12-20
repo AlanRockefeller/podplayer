@@ -453,6 +453,8 @@ class PlaybackEngine(
             if (play && (pausesBefore == null || pausesBefore == pauseRequests)) {
                 player.prepare()
                 player.playWhenReady = true
+                // The listener skips our own rebuilds, so the start is recorded here (PLAY-8).
+                scope.launch { store.appendAction(id, EpisodeActionKind.Play, start, null) }
             }
         } finally {
             rebuilding = false

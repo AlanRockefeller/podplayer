@@ -195,7 +195,6 @@ object RowLimits {
     }
 
     private const val CHUNK = 500
-    private const val TAG = "RowLimits"
 
     /**
      * For a library Flow: a row too big to read (DATA-1) is repaired and the query runs again, and any other read
@@ -207,9 +206,9 @@ object RowLimits {
      * query runs again at once after the first repair that cut something; a repair that failed (storage full,
      * say) or found nothing to cut is tried again after a pause, which grows until a read succeeds.
      */
-    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = repairingReads { repair(db) }
+    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = repairingReads(log = { db.rowLimitsLog(it) }) { repair(db) }
 
-    internal fun <T> Flow<T>.repairingReads(repair: suspend () -> Int): Flow<T> {
+    internal fun <T> Flow<T>.repairingReads(log: (String) -> Unit = { Log.w("RowLimits", it) }, repair: suspend () -> Int): Flow<T> {
         val reads = this
         return flow {
             // For this collector, since its last value: failed tries, and whether a repair already cut rows.
@@ -227,10 +226,10 @@ object RowLimits {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Log.w(TAG, "A library read met a row too big to read, and the repair failed (${e.javaClass.simpleName})")
+                            log("A library read met a row too big to read, and the repair failed (${e.javaClass.simpleName})")
                             null
                         }
-                        if (rows != null) Log.w(TAG, "A library read met a row too big to read; repaired $rows rows")
+                        if (rows != null) log("A library read met a row too big to read; repaired $rows rows")
                         if (rows != null && rows > 0 && !repaired) {
                             repaired = true
                         } else {
@@ -239,7 +238,7 @@ object RowLimits {
                         true
                     }
                     else -> {
-                        Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); trying again")
+                        log("A library read failed (${cause.javaClass.simpleName}); trying again")
                         delay(pause(failures++))
                         true
                     }

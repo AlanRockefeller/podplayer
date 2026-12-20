@@ -6,6 +6,7 @@
 
 package us.dikarya.podplayer.core.data.db
 
+import android.util.Log
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
@@ -46,6 +47,13 @@ abstract class PodDatabase : RoomDatabase() {
     abstract fun logs(): LogDao
 
     abstract fun downloadRules(): DownloadRulesDao
+
+    /**
+     * Where [RowLimits] reports the reads it repairs or retries (DATA-1): counts and exception types only, never row
+     * contents or addresses. Logcat until DataLayer points it at the app log, which the owner reads.
+     */
+    @Volatile
+    internal var rowLimitsLog: (String) -> Unit = { message -> Log.w("RowLimits", message) }
 
     companion object {
         /**

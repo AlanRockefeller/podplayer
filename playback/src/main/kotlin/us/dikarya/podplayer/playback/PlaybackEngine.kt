@@ -643,7 +643,9 @@ class PlaybackEngine(
     /** [previous] ended (or reached the end-of-episode timer): played, out of the queue. */
     private fun finished(previous: Long?) {
         if (previous == null) return
-        scope.launch {
+        // The process scope, in order with the position writes: the service may end right after an episode ends,
+        // and onDestroy cancels the service's scope (PLAY-9).
+        handoff.submit(persistScope) {
             store.markPlayed(previous)
             store.appendAction(previous, EpisodeActionKind.Played, null, null)
             store.removeFromQueue(previous)
@@ -678,14 +680,17 @@ class PlaybackEngine(
             logPosition(newId, previousPosition, player.currentPosition, PositionCause.NextEpisode)
         } else if (previous != null && !chosenByController) {
             // A controller skipped to the next item: the episode it left stays unplayed, out of the queue.
-            scope.launch { store.removeFromQueue(previous) }
+            handoff.submit(persistScope) { store.removeFromQueue(previous) }
             // It starts at its saved position (requestSeekToItem); a controller's set items log their own.
             if (player.currentPosition > 0) logPosition(newId, 0, player.currentPosition, PositionCause.Restore)
         }
-        scope.launch {
+        // The process scope too, so resumption offers the episode now loaded even if the service ends now (PLAY-9).
+        handoff.submit(persistScope) {
             store.setCurrentEpisodeId(newId)
             // An episode a controller chose goes to the top of the queue, like one chosen in the app.
             if (chosenByController) store.putAtQueueHead(newId)
+        }
+        scope.launch {
             val episode = store.episode(newId)
             // Another episode may have loaded meanwhile; its show is its own.
             if (currentId != newId) return@launch
@@ -748,7 +753,7 @@ class PlaybackEngine(
         if (markedPlayed || duration == null) return
         if (PlaybackRecord.countsAsPlayed(position, duration)) {
             markedPlayed = true
-            scope.launch {
+            handoff.submit(persistScope) {
                 store.markPlayed(id)
                 store.appendAction(id, EpisodeActionKind.Played, position, duration)
             }

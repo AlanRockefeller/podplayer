@@ -83,6 +83,7 @@ internal class FakePlaybackStore : PlaybackStore {
     var beforeSetCurrent: suspend (Long?) -> Unit = {}
     var beforeShowSpeed: suspend (Long) -> Unit = {}
     var beforeSave: suspend (Long, Long) -> Unit = { _, _ -> }
+    var beforeMarkPlayed: suspend (Long) -> Unit = {}
 
     /** Adds an episode; [file] makes it a completed download. [artworkUri] is artwork already cached. */
     fun add(
@@ -129,6 +130,7 @@ internal class FakePlaybackStore : PlaybackStore {
     }
 
     override suspend fun markPlayed(id: Long) {
+        beforeMarkPlayed(id)
         played += id
     }
 

@@ -110,6 +110,12 @@ class FeedDatesTest {
     }
 
     @Test
+    fun `IST is India's UTC+5-30`() {
+        // FEED-5: a whole-hour table read IST as UTC+5.
+        assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 18:30:00 IST"))
+    }
+
+    @Test
     fun `unknown alphabetic zones are read as UTC`() {
         assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 13:00:00 XYZ"))
     }

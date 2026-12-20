@@ -49,11 +49,16 @@ object FeedDates {
         "october", "november", "december",
     )
 
+    /**
+     * Offsets in minutes. IST is India's UTC+5:30 (FEED-5), the usual meaning in podcast feeds; Irish and Israel
+     * Standard Time share the name.
+     */
     private val zones = mapOf(
         "gmt" to 0, "ut" to 0, "utc" to 0, "z" to 0,
-        "edt" to -4, "est" to -5, "cdt" to -5, "cst" to -6, "mdt" to -6, "mst" to -7, "pdt" to -7, "pst" to -8,
-        "akdt" to -8, "akst" to -9, "hst" to -10, "bst" to 1, "cet" to 1, "cest" to 2, "eet" to 2, "eest" to 3,
-        "ist" to 5, "jst" to 9, "aest" to 10, "aedt" to 11,
+        "edt" to -4 * 60, "est" to -5 * 60, "cdt" to -5 * 60, "cst" to -6 * 60, "mdt" to -6 * 60, "mst" to -7 * 60,
+        "pdt" to -7 * 60, "pst" to -8 * 60, "akdt" to -8 * 60, "akst" to -9 * 60, "hst" to -10 * 60,
+        "bst" to 1 * 60, "cet" to 1 * 60, "cest" to 2 * 60, "eet" to 2 * 60, "eest" to 3 * 60,
+        "ist" to 5 * 60 + 30, "jst" to 9 * 60, "aest" to 10 * 60, "aedt" to 11 * 60,
     )
     private val numericZone = Regex("""^(?:gmt|utc)?([+-])(\d{2}):?(\d{2})?$""")
     private val alphaZone = Regex("""^[a-z]{1,5}$""")
@@ -137,7 +142,7 @@ object FeedDates {
     /** Offset in seconds for a zone token, or null when it is a malformed number. Unknown names are UTC. */
     private fun zoneSeconds(zone: String): Int? {
         if (zone.isEmpty()) return 0
-        zones[zone]?.let { return it * 3600 }
+        zones[zone]?.let { return it * 60 }
         numericZone.matchEntire(zone)?.let { m ->
             val sign = if (m.groupValues[1] == "-") -1 else 1
             val hours = m.groupValues[2].toInt()

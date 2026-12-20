@@ -638,17 +638,17 @@ class PlaybackEngineTest {
 
     @Test
     fun aStreamWhoseLengthWasEstimatedTooShortIsNotMarkedPlayedEarly() {
-        // Content-Length and a first frame at a higher bitrate (an inserted ad) make the estimate 100 s; the
-        // library knows 600 s (the feed's length, or the download probe's).
+        // Content-Length and a first frame at a higher bitrate (an inserted ad) make the estimate 500 s; the
+        // library knows 1200 s (the feed's length, or the download probe's). Checked well before the estimated end:
+        // the fake clock can run seconds past a target, and the end marks the episode played anyway.
         val h = harness().apply {
-            store.add(1, durationMs = 600_000); store.add(2); store.queue.value = listOf(1, 2)
-            sources.playerDurations[1] = 100_000
+            store.add(1, durationMs = 1_200_000); store.add(2); store.queue.value = listOf(1, 2)
+            sources.playerDurations[1] = 500_000
         }.start()
         h.engine.playEpisode(1)
-        h.playUntil(99_000)
-        h.engine.sessionPlayer.pause()
-        idle()
-        assertFalse("played at ${h.player.currentPosition} of an estimated 100 s", 1L in h.store.played)
+        h.playUntil(492_000)
+        assertEquals("1", h.player.currentMediaItem?.mediaId)
+        assertFalse("played at ${h.player.currentPosition} of an estimated 500 s", 1L in h.store.played)
         assertTrue(h.store.actions.none { it.second == EpisodeActionKind.Played })
     }
 

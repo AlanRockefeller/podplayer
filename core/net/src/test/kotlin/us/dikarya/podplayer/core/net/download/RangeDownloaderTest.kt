@@ -633,13 +633,28 @@ class RangeDownloaderTest {
 
     @Test
     fun a416ForAChangedFileIsNotTakenAsComplete() {
-        // The bytes on disk came from a 70,000-byte file; a 416 saying the file now ends at 20,000 is another file.
+        // The bytes on disk are tagged "abc123"; a 416 tagged "B" describes another file, whatever its total.
         writePartial(20_000)
         server.enqueue(MockResponse.Builder().code(416).addHeader("Content-Range", "bytes */20000").addHeader("ETag", "\"B\"").build())
         server.enqueue(full())
         val result = download(request(Validators.of(etag, null))) as DownloadResult.Complete
         assertEquals(RestartReason.FileChanged, result.restart)
         assertArrayEquals(content, file.readBytes())
+    }
+
+    @Test
+    fun a416SayingTheFileEndsHereCompletesEvenWhenAnEarlierTotalDiffered() {
+        // An earlier response may have announced a wrong size; a 416 bytes */N with the same (or no) validator is
+        // the server saying the file really ends where the bytes on disk end.
+        writePartial(20_000)
+        server.enqueue(MockResponse.Builder().code(416).addHeader("Content-Range", "bytes */20000").build())
+        val known = request(Validators.of(etag, null)).let {
+            DownloadRequest(it.url, it.policy, it.validators, it.maxBytes, expectedTotal = 70_000)
+        }
+        val result = download(known) as DownloadResult.Complete
+        assertEquals(20_000, result.bytes)
+        assertNull(result.restart)
+        assertEquals(1, server.requestCount)
     }
 
     @Test

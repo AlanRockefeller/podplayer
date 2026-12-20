@@ -45,8 +45,10 @@ class DownloadRequest(
     val validators: Validators? = null,
     val maxBytes: Long = NetLimits.MEDIA_MAX_BYTES,
     /**
-     * The size of the file the bytes on disk came from, when an earlier attempt learned it. A resumed piece that
-     * names another total is from a changed file and is never joined to them (NET-1).
+     * The size of the file the bytes on disk came from, as an earlier response for those same bytes announced it
+     * (the Content-Length of a 200 or the Content-Range total of a 206, as reported through progress). Never the
+     * feed's enclosure length, and null once a new file has started without one. A resumed 206 that names another
+     * total is from a changed file and is never joined to them (NET-1).
      */
     val expectedTotal: Long? = null,
 ) {
@@ -313,9 +315,9 @@ class RangeDownloader(
 
         private fun handleUnsatisfiable(response: Response, validators: Validators): Attempt {
             val total = ContentRange.parse(response.header("Content-Range"))?.total
-            if (offset > 0 && (!sameFile(onDisk.get(), validators) || conflictsWithKnownTotal(total))) {
-                return Attempt.Retry(RestartReason.FileChanged, onDisk.get())
-            }
+            // A 416 carries no bytes to splice; only its validator is compared. Its total is the file's real size
+            // and wins over an earlier announcement, which may have been wrong.
+            if (offset > 0 && !sameFile(onDisk.get(), validators)) return Attempt.Retry(RestartReason.FileChanged, onDisk.get())
             if (offset > 0 && total == offset) {
                 return Attempt.Done(complete(response, validators, bytes = offset))
             }

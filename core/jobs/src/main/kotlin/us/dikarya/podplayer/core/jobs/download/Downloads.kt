@@ -16,6 +16,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -61,6 +62,8 @@ class Downloads(
      */
     suspend fun enqueue(episodeId: Long, auto: Boolean = false): Boolean {
         val episode = repositories()?.episodes?.get(episodeId) ?: return false
+        // Its show is being unsubscribed ([removeFeed]): nothing of it may be queued meanwhile (JOBS-8).
+        if (episode.feedId in removing) return false
         if (!runner.queue(episodeId)) return false
         return withContext(NonCancellable) { applying.withLock { submit(episode, auto) } }
     }
@@ -185,21 +188,33 @@ class Downloads(
 
     /**
      * Unsubscribes: stops the feed's downloads and deletes them, removes the feed, whose rows cascade (PROGRESS
-     * "Later", S5), and only then deletes its media folder. An auto-download pass that read the show before it went
-     * can still queue one of its episodes in between (JOBS-8): that work is cancelled once more after the feed is
-     * gone, and a transfer already running deletes its own file when it finds its episode gone.
+     * "Later", S5), and only then deletes its media folder. From the start, [enqueue] refuses the show's episodes, for
+     * the owner and for an auto-download pass that read the show before it went (JOBS-8). One that got past that check
+     * just before is still handled: its work is cancelled once more after the feed is gone, and a transfer already
+     * running deletes its own file when it finds its episode gone.
+     *
+     * The refusal is kept in memory, not in the database: `feeds.subscribed = 0` already means a show kept aside,
+     * whose episodes the owner may download, and an unsubscribe doesn't outlive the process.
      */
     suspend fun removeFeed(feedId: Long) {
         val repos = repositories() ?: return
-        cancelFeedWork(feedId)
-        for (file in repos.media.forFeed(feedId)) runner.delete(file.episodeId)
-        repos.feeds.unsubscribe(feedId)
-        cancelFeedWork(feedId)
-        withContext(Dispatchers.IO) {
-            paths.resolve("${MediaPaths.MEDIA_DIR}/$feedId")?.deleteRecursively()
+        removing += feedId
+        try {
+            cancelFeedWork(feedId)
+            for (file in repos.media.forFeed(feedId)) runner.delete(file.episodeId)
+            repos.feeds.unsubscribe(feedId)
+            cancelFeedWork(feedId)
+            withContext(Dispatchers.IO) {
+                paths.resolve("${MediaPaths.MEDIA_DIR}/$feedId")?.deleteRecursively()
+            }
+        } finally {
+            removing -= feedId
         }
         log.i(TAG, "Feed $feedId removed with its downloads")
     }
+
+    /** Shows [removeFeed] is removing now. */
+    private val removing: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     private suspend fun cancelFeedWork(feedId: Long) {
         withContext(Dispatchers.IO) { workManager().cancelAllWorkByTag(feedTag(feedId)).result.get() }

@@ -84,6 +84,15 @@ class BackupManager internal constructor(
 ) {
     private val mutex = Mutex()
 
+    /**
+     * Set once a restore is staged in this process, which then restarts to apply it. Until then nothing may touch the
+     * staging: a second restore queued behind the first on [mutex] used to clear it just before the restart, so the
+     * confirmed restore was silently dropped (audit UI1-3). In memory, not the marker: a marker left by a restore that
+     * failed to apply at start must still be replaceable.
+     */
+    @Volatile
+    private var restartPending = false
+
     @Volatile
     private var reference: Set<String>? = null
 
@@ -156,6 +165,10 @@ class BackupManager internal constructor(
     private suspend fun stageWith(readInto: (File) -> BackupArchive.ReadResult): StageResult = withContext(io) {
         database() // Waits out Opening here, outside the mutex; looked up again below for the safety backup.
         locked {
+            if (restartPending) {
+                log.w(TAG, "Restore refused: another restore is already staged and the app is restarting")
+                return@locked StageResult.Refused(RestoreProblem.RestartPending)
+            }
             val f = files()
             clearStaging(f)
             f.restoreDir.mkdirs()
@@ -193,6 +206,7 @@ class BackupManager internal constructor(
                 Durable.syncFolder(f.restoreDir)
                 if (!marker.renameTo(f.pendingRestoreMarker)) throw IOException("can't mark the restore")
                 Durable.syncFolder(f.restoreDir)
+                restartPending = true
                 log.i(TAG, "Restore staged (backup from ${ok.manifest.createdAt}, schema ${ok.manifest.schemaVersion})")
                 StageResult.Staged(ok.manifest.createdAt)
             } catch (e: IOException) {

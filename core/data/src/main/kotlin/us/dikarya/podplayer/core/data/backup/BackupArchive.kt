@@ -66,6 +66,9 @@ enum class RestoreProblem {
 
     /** The library couldn't be backed up first, so it wasn't replaced. */
     SafetyBackupFailed,
+
+    /** Another restore is already staged and the app is restarting to apply it; that one is kept. */
+    RestartPending,
 }
 
 /**

@@ -78,6 +78,7 @@ internal fun RestoreProblem.text(): Int = when (this) {
     RestoreProblem.UnexpectedContent -> R.string.restore_unexpected
     RestoreProblem.Unreadable -> R.string.restore_unreadable
     RestoreProblem.SafetyBackupFailed -> R.string.restore_safety_failed
+    RestoreProblem.RestartPending -> R.string.restore_restart_pending
 }
 
 internal fun formatTime(context: Context, at: Long): String = DateUtils.formatDateTime(

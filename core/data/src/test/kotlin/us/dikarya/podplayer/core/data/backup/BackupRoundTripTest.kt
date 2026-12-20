@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -238,6 +239,27 @@ class BackupRoundTripTest {
         second.awaitRepositories()!!
         assertNull(second.device.currentEpisodeId())
         second.close()
+    }
+
+    @Test
+    fun aSecondRestoreCantUndoOneAlreadyStaged() = runBlocking {
+        // Audit UI1-3: a second restore queued on the backup mutex cleared the first one's staged files just before
+        // the app restarted, so the confirmed restore was silently dropped.
+        val layer = layers.open()
+        layer.awaitRepositories()!!.feeds.subscribe(FEED_URL, false)
+        val out = ByteArrayOutputStream()
+        assertNull(layer.backups.exportTo(out))
+        clock.advance(60_000)
+        assertTrue(layer.restore { out.toByteArray().inputStream() } is StageResult.Staged)
+        val staged = layers.files.stagedDatabase.readBytes()
+
+        val garbage = layer.restore { "not a backup".byteInputStream() }
+        val good = layer.restore { out.toByteArray().inputStream() }
+        assertEquals(StageResult.Refused(RestoreProblem.RestartPending), garbage)
+        assertEquals(StageResult.Refused(RestoreProblem.RestartPending), good)
+        assertTrue(layers.files.pendingRestoreMarker.exists())
+        assertArrayEquals(staged, layers.files.stagedDatabase.readBytes())
+        layer.close()
     }
 
     @Test

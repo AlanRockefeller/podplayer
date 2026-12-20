@@ -30,6 +30,7 @@ import us.dikarya.podplayer.core.net.FetchResult
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.crashesDuring
 import us.dikarya.podplayer.ui.browse.eventually
 import us.dikarya.podplayer.ui.discover.DiscoverProblem
 import us.dikarya.podplayer.ui.discover.rss
@@ -217,6 +218,15 @@ class ListImportViewModelTest {
         vm.findShows()
         vm.matched()
         assertTrue(env.parsing.dispatches.get() > before)
+    }
+
+    /** UI1-8: a documents provider that throws something other than an IOException is a plain failure. */
+    @Test
+    fun aFileFromABrokenProviderIsUnreadableNotACrash() {
+        val vm = ListImportViewModel(env.deps)
+        val crashes = crashesDuring { vm.filePicked { throw IllegalStateException("provider") } }
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertEquals(ListImportProblem.FileUnreadable, awaitState(vm.state) { it.problem != null }.problem)
     }
 
     @Test

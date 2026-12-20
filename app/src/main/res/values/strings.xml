@@ -426,6 +426,7 @@
     <string name="import_list_field">Shows, one per line</string>
     <string name="import_list_find">Find shows</string>
     <string name="import_list_file">Open a file</string>
+    <string name="no_file_picker">No app on this phone can open files, so a file can\'t be picked here.</string>
     <string name="import_list_searching">Searching, a few seconds apart so Apple doesn\'t refuse…</string>
     <string name="import_list_searching_one">Searching…</string>
     <string name="import_list_waiting">Waiting to search</string>

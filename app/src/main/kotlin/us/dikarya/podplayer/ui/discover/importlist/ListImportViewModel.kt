@@ -8,7 +8,6 @@ package us.dikarya.podplayer.ui.discover.importlist
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import java.io.IOException
 import java.io.InputStream
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -426,11 +425,10 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
             }
             out.toByteArray()
         }
-    } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
-        null
-    } catch (_: IllegalArgumentException) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // IOException, SecurityException, or anything else a third-party documents provider throws (UI1-8).
         null
     }
 

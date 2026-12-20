@@ -7,7 +7,7 @@
 package us.dikarya.podplayer.ui.discover
 
 import android.util.Xml
-import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import java.io.InputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -102,12 +102,11 @@ object OpmlFile {
         val bytes = try {
             val stream = open() ?: return@withContext unreadable
             stream.use { readLimited(it, BodyLimit.OPML.maxBytes) } ?: return@withContext OpmlOutcome.Failed(DiscoverProblem.FileTooLarge)
-        } catch (_: IOException) {
-            return@withContext unreadable
-        } catch (_: SecurityException) {
-            return@withContext unreadable
-        } catch (_: IllegalArgumentException) {
-            // A content URI the provider doesn't understand.
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // IOException, SecurityException, a content URI the provider doesn't understand, or anything else a
+            // third-party documents provider throws from opening or reading (UI1-8): a plain failure, never a crash.
             return@withContext unreadable
         }
         when (val result = withContext(Dispatchers.Default) { parser.parse(bytes) }) {

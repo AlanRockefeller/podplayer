@@ -130,16 +130,22 @@ class FeedRefresher(
 
     private class FeedOutcome(val kind: Kind, val newEpisodes: Int = 0)
 
-    private suspend fun refreshOne(repos: Repositories, feedId: Long): FeedOutcome {
-        val target = repos.feeds.refreshTarget(feedId) ?: return FeedOutcome(Kind.Skipped)
-        return try {
-            fetchAndApply(repos, target)
+    private suspend fun refreshOne(repos: Repositories, feedId: Long): FeedOutcome = try {
+        // Inside the try: a feed whose row can't be read (DATA-1) must fail alone, not cancel every other feed.
+        val target = repos.feeds.refreshTarget(feedId)
+        if (target == null) FeedOutcome(Kind.Skipped) else fetchAndApply(repos, target)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Our bug or a storage problem, not the feed's; still never crash the refresh of the others.
+        log.e(TAG, "Feed $feedId: refresh failed unexpectedly", e)
+        try {
+            fail(repos, feedId, "Something went wrong while saving the feed. The app log has details.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Our bug or a storage problem, not the feed's; still never crash the refresh of the others.
-            log.e(TAG, "Feed $feedId: refresh failed unexpectedly", e)
-            fail(repos, target, "Something went wrong while saving the feed. The app log has details.")
+            log.e(TAG, "Feed $feedId: the failure couldn't be recorded either", e)
+            FeedOutcome(Kind.Failed)
         }
     }
 
@@ -172,12 +178,17 @@ class FeedRefresher(
                                 if (applied.noLongerInFeed > 0) add("${applied.noLongerInFeed} no longer in the feed")
                                 if (applied.backInFeed > 0) add("${applied.backInFeed} back in the feed")
                                 if (applied.skippedWithoutEnclosure > 0) add("${applied.skippedWithoutEnclosure} items without audio skipped")
+                                if (applied.cutToFit > 0) add("${applied.cutToFit} too large to store whole, so extras and notes were cut")
+                                if (applied.tooLarge > 0) add("${applied.tooLarge} too large to store, so left as they were")
                                 addAll(Messages.warnings(parsed.warnings))
                             }
                             val summary = "${applied.inserted} new, ${applied.updated} updated" +
                                 details.joinToString("") { "; $it" } + "."
                             repos.logs.addRefresh(id, RefreshOutcome.Updated, sentence(summary, moved), applied.inserted, applied.updated)
                             log.i(TAG, "Feed $id: ${applied.inserted} new, ${applied.updated} updated")
+                            if (applied.cutToFit > 0 || applied.tooLarge > 0) {
+                                log.w(TAG, "Feed $id: ${applied.cutToFit} rows over the row size limit were cut, ${applied.tooLarge} not stored")
+                            }
                             FeedOutcome(Kind.Updated, applied.inserted)
                         }
                     }
@@ -186,11 +197,13 @@ class FeedRefresher(
         }
     }
 
-    private suspend fun fail(repos: Repositories, target: RefreshTarget, message: String): FeedOutcome {
+    private suspend fun fail(repos: Repositories, target: RefreshTarget, message: String): FeedOutcome = fail(repos, target.feedId, message)
+
+    private suspend fun fail(repos: Repositories, feedId: Long, message: String): FeedOutcome {
         val now = clock()
-        val failures = repos.feeds.recordRefreshFailure(target.feedId, message, now) { failures -> now + backoff.delayMs(failures) }
-        repos.logs.addRefresh(target.feedId, RefreshOutcome.Failed, message)
-        log.w(TAG, "Feed ${target.feedId}: failure $failures in a row: $message")
+        val failures = repos.feeds.recordRefreshFailure(feedId, message, now) { failures -> now + backoff.delayMs(failures) }
+        repos.logs.addRefresh(feedId, RefreshOutcome.Failed, message)
+        log.w(TAG, "Feed $feedId: failure $failures in a row: $message")
         return FeedOutcome(Kind.Failed)
     }
 

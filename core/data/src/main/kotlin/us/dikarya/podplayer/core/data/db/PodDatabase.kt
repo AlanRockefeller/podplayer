@@ -51,7 +51,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 5
+        const val VERSION = 6
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -98,5 +98,15 @@ object Migrations {
         }
     }
 
-    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5)
+    /**
+     * DATA-1: no schema change. Cuts down feed and episode rows an older version stored over [RowLimits.MAX_ROW_BYTES]
+     * (a hostile feed could store rows too big for Android's CursorWindow, after which every read of them threw).
+     */
+    val V5_TO_V6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            RowLimits.repair(db)
+        }
+    }
+
+    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6)
 }

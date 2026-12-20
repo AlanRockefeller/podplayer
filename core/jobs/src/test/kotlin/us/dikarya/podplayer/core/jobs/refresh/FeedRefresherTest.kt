@@ -6,6 +6,7 @@
 
 package us.dikarya.podplayer.core.jobs.refresh
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -29,6 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.annotation.SQLiteMode
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.jobs.FEED_HOST
@@ -132,6 +134,29 @@ class FeedRefresherTest {
         assertEquals(0, target(bad).consecutiveFailures)
         assertNull(target(bad).nextRefreshAt)
         assertEquals(1, episodeCount(bad))
+    }
+
+    /** DATA-1: a feed row the database can't read (over the 2 MiB CursorWindow) fails alone; the rest refresh. */
+    @Test
+    @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun aFeedWhoseRowCannotBeReadDoesNotStopTheOthers() {
+        val broken = env.subscribe("/broken.xml")
+        val good = env.subscribe("/good.xml")
+        env.routes["/broken.xml"] = { xmlResponse(feedXml(items(1, "x"))) }
+        env.routes["/good.xml"] = { xmlResponse(feedXml(items(2))) }
+        SQLiteDatabase.openDatabase(env.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            raw.execSQL("UPDATE feeds SET etag = replace(hex(zeroblob(1500000)), '00', 'xyz') WHERE id = $broken")
+        }
+
+        val summary = refresh(RefreshRequest.All)
+
+        assertEquals(1, summary.updated)
+        assertEquals(1, summary.failed)
+        assertEquals(2, episodeCount(good))
+        val failures = SQLiteDatabase.openDatabase(env.files.databaseFile.path, null, SQLiteDatabase.OPEN_READONLY).use { raw ->
+            raw.rawQuery("SELECT consecutiveFailures FROM feeds WHERE id = $broken", null).use { it.moveToFirst(); it.getInt(0) }
+        }
+        assertEquals("the failure counts against that feed's backoff", 1, failures)
     }
 
     @Test

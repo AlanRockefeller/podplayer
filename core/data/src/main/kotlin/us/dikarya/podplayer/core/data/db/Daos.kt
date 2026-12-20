@@ -46,6 +46,17 @@ data class EpisodeFeedFields(
     val fingerprint: String,
 )
 
+/** What a refresh reads about a feed: no description or extras, so a row too big to read (DATA-1) can't stop it. */
+data class FeedRefreshRow(
+    val id: Long,
+    val url: String,
+    val ownerApprovedHost: String?,
+    val etag: String?,
+    val lastModified: String?,
+    val consecutiveFailures: Int,
+    val nextRefreshAt: Long?,
+)
+
 /** A feed's newest episode date (Library's sort). */
 data class FeedNewest(val feedId: Long, val newest: Long)
 
@@ -80,6 +91,16 @@ interface FeedDao {
 
     @Query("SELECT * FROM feeds WHERE url = :url")
     suspend fun getByUrl(url: String): FeedEntity?
+
+    @Query("SELECT id, url, ownerApprovedHost, etag, lastModified, consecutiveFailures, nextRefreshAt FROM feeds WHERE id = :id")
+    suspend fun refreshRow(id: Long): FeedRefreshRow?
+
+    @Query("SELECT consecutiveFailures FROM feeds WHERE id = :id")
+    suspend fun consecutiveFailures(id: Long): Int?
+
+    /** Whether the feed exists, without reading its row (which might be too big to read, DATA-1). */
+    @Query("SELECT EXISTS(SELECT 1 FROM feeds WHERE id = :id)")
+    suspend fun exists(id: Long): Boolean
 
     @Query("SELECT * FROM feeds ORDER BY id")
     suspend fun all(): List<FeedEntity>

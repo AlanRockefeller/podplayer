@@ -10,6 +10,7 @@ import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.util.Log
+import androidx.core.database.sqlite.transaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -97,18 +98,11 @@ object RowLimits {
      * Room (BackupManager). Run it only once the file's schema matched this version's, so the tables and columns exist
      * and no trigger of the file's own runs on these updates.
      */
-    internal fun repairInTransaction(db: SQLiteDatabase): Int {
-        db.beginTransaction()
-        try {
-            val cut = repair(
-                ids = { sql -> db.rawQuery(sql, null).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
-                exec = db::execSQL,
-            )
-            db.setTransactionSuccessful()
-            return cut
-        } finally {
-            db.endTransaction()
-        }
+    internal fun repairInTransaction(db: SQLiteDatabase): Int = db.transaction {
+        repair(
+            ids = { sql -> rawQuery(sql, null).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
+            exec = ::execSQL,
+        )
     }
 
     private fun repair(ids: (String) -> List<Long>, exec: (String) -> Unit): Int =

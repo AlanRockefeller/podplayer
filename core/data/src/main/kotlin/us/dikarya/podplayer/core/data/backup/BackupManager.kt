@@ -308,7 +308,9 @@ class BackupManager internal constructor(
 
     private fun listCandidates(folder: BackupFolder, location: BackupLocation): List<BackupCandidate> =
         runCatching { folder.list() }.getOrDefault(emptyList()).mapNotNull { entry ->
-            BackupNames.parse(entry.name)?.let { BackupCandidate(entry.name, it, location, entry) }
+            // Exports saved here are offered too (the Damaged dialog is the only way to restore when the library is
+            // damaged), though rotation never touches them.
+            (BackupNames.parse(entry.name) ?: BackupNames.parseExport(entry.name))?.let { BackupCandidate(entry.name, it, location, entry) }
         }
 
     /** Null when the staged database is safe to put in place of the library. */

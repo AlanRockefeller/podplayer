@@ -53,13 +53,26 @@ object BackupNames {
 
     private const val MAX_TAG = 40
 
+    private val exportPattern = Regex("^podplayer-export-(\\d{8}-\\d{6})\\.zip$")
+
+    /**
+     * The name suggested for a manual export: `podplayer-export-YYYYMMDD-HHMMSS.zip`. Rotation never matches it, so an
+     * export saved into the backup folder is kept (audit BAK-7); [parseExport] still lets it be offered for a restore.
+     */
+    fun createExport(at: Long): String = "podplayer-export-${stamp.format(Instant.ofEpochMilli(at))}.zip"
+
+    /** When an export with this name was made (to the second), or null if the name isn't an export's. */
+    fun parseExport(name: String): Long? = exportPattern.matchEntire(name)?.let { parseStamp(it.groupValues[1]) }
+
     /** When a backup with this name was made (to the second), or null if the name isn't one of ours. */
     fun parse(name: String): Long? {
         val match = pattern.matchEntire(name) ?: return null
-        return runCatching {
-            LocalDateTime.parse(match.groupValues[1], DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")).toInstant(ZoneOffset.UTC).toEpochMilli()
-        }.getOrNull()
+        return parseStamp(match.groupValues[1])
     }
+
+    private fun parseStamp(text: String): Long? = runCatching {
+        LocalDateTime.parse(text, DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")).toInstant(ZoneOffset.UTC).toEpochMilli()
+    }.getOrNull()
 }
 
 /** A folder on the file system: the app-private copies, and tests. Writes go to a hidden file, then rename. */

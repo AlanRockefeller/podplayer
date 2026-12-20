@@ -254,4 +254,24 @@ class BackupRoundTripTest {
         assertEquals(3, local.list()!!.count { BackupNames.parse(it) != null })
         layer.close()
     }
+
+    @Test
+    fun anExportSavedInTheBackupFolderIsNeverRotatedButIsOffered() = runBlocking {
+        // Audit BAK-7: the export's suggested name matched the rotation pattern, so a "keep this one" export saved
+        // in the backup folder was deleted after seven daily backups.
+        val layer = layers.open()
+        layer.awaitRepositories()!!
+        layer.device.setBackupFolder(layers.ownerFolder.path, "Backups")
+        val export = File(layers.ownerFolder, BackupNames.createExport(clock.now))
+        export.outputStream().use { assertNull(layer.backups.exportTo(it)) }
+        repeat(8) {
+            clock.advance(DAY)
+            assertNull(layer.backups.backupNow().problem)
+        }
+        assertTrue(export.exists())
+        assertEquals(7, layers.ownerFolder.list()!!.count { BackupNames.parse(it) != null })
+        // Still offered when the library is damaged and Settings can't be reached.
+        assertTrue(layer.backups.candidates().any { it.name == export.name })
+        layer.close()
+    }
 }

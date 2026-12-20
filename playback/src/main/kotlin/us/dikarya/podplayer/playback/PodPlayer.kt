@@ -116,6 +116,12 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
 
     override fun replaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>) = engine.ignorePlaylistEdit("replacing items")
 
+    // PLAY-6: the loaded episode stays at index 0 (a move put it at 1 with no event, and the next queue edit removed
+    // it while it played). The order of Up Next is the database queue's.
+    override fun moveMediaItem(currentIndex: Int, newIndex: Int) = engine.ignorePlaylistEdit("moving an item")
+
+    override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) = engine.ignorePlaylistEdit("moving items")
+
     override fun getAvailableCommands(): Player.Commands = withSkips(exo.availableCommands)
 
     override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)

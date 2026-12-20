@@ -84,6 +84,17 @@ class KeyedLocks {
     private val locks = ConcurrentHashMap<Long, Mutex>()
 
     suspend fun <T> withLock(key: Long, block: suspend () -> T): T = locks.getOrPut(key) { Mutex() }.withLock { block() }
+
+    /** Runs [block] under [key]'s lock if it is free now; null, without waiting, if it isn't. */
+    suspend fun <T> tryWithLock(key: Long, block: suspend () -> T): T? {
+        val mutex = locks.getOrPut(key) { Mutex() }
+        if (!mutex.tryLock()) return null
+        try {
+            return block()
+        } finally {
+            mutex.unlock()
+        }
+    }
 }
 
 /**
@@ -215,25 +226,56 @@ class DownloadRunner(
         repos.logs.addDownload(episodeId, DownloadEvent.Failed, "Gave up after $attempts attempts over about a day. Download again to resume.")
     }
 
-    /** Removes the file and the record (SPEC §9 "delete"). Waits for a running download of it to stop first. */
     /**
-     * The owner stopped a download whose worker never ran (it was waiting for Wi-Fi or its turn), so no worker is
-     * there to record it. With nothing downloaded the episode goes back to "not downloaded"; with part of the file
-     * it becomes Paused and can be resumed. A download that is running is left to its worker, which records the
-     * stop itself. Same lock as the worker, so the two can't both write.
+     * The owner stopped a download whose worker isn't running it now (it was waiting for Wi-Fi or its turn), so no
+     * worker is there to record it. With nothing downloaded the episode goes back to "not downloaded"; with part of
+     * the file it becomes Paused and can be resumed. A download that is running is left to its worker, which records
+     * the stop itself: it holds this lock until it has, so a record still Downloading once the lock is ours has no
+     * transfer behind it (the process died mid-transfer and its work was waiting to run again, JOBS-1). Its bytes
+     * are the file's, since the last progress save lags behind.
      */
     suspend fun stoppedBeforeStart(episodeId: Long) = locks.withLock(episodeId) {
         val repos = repositories() ?: return@withLock
         val record = repos.media.get(episodeId) ?: return@withLock
-        if (record.state != DownloadState.Queued) return@withLock
-        if (record.bytesDownloaded == 0L) {
-            withContext(Dispatchers.IO) { paths.resolve(record.relativePath)?.delete() }
+        if (record.state != DownloadState.Queued && record.state != DownloadState.Downloading) return@withLock
+        val file = paths.resolve(record.relativePath)
+        val bytes = if (record.state == DownloadState.Downloading) {
+            withContext(Dispatchers.IO) { file?.takeIf { it.isFile }?.length() ?: 0L }
+        } else {
+            record.bytesDownloaded
+        }
+        if (bytes == 0L) {
+            withContext(Dispatchers.IO) { file?.delete() }
             repos.media.delete(episodeId)
         } else {
-            repos.media.upsert(record.copy(state = DownloadState.Paused))
+            repos.media.upsert(record.copy(state = DownloadState.Paused, bytesDownloaded = bytes))
         }
         repos.logs.addDownload(episodeId, DownloadEvent.Cancelled, null)
     }
+
+    /** Removes the file and the record (SPEC §9 "delete"). Waits for a running download of it to stop first. */
+
+    /**
+     * [Downloads.repairInterrupted]: [episodeId]'s record says Downloading but no worker runs it. Done only if its
+     * lock is free (a transfer holds it while it runs) and the record still says so; returns whether it was.
+     */
+    suspend fun repairInterrupted(episodeId: Long, workWaiting: Boolean): Boolean = locks.tryWithLock(episodeId) {
+        val repos = repositories() ?: return@tryWithLock false
+        val record = repos.media.get(episodeId)?.takeIf { it.state == DownloadState.Downloading } ?: return@tryWithLock false
+        val file = paths.resolve(record.relativePath)
+        val bytes = withContext(Dispatchers.IO) { file?.takeIf { it.isFile }?.length() ?: 0L }
+        when {
+            bytes > 0 -> repos.media.upsert(record.copy(state = DownloadState.Paused, bytesDownloaded = bytes), clock())
+            workWaiting -> repos.media.upsert(record.copy(state = DownloadState.Queued, bytesDownloaded = 0), clock())
+            else -> {
+                withContext(Dispatchers.IO) { file?.delete() }
+                repos.media.delete(episodeId)
+            }
+        }
+        val kept = if (bytes > 0) " ${Messages.mib(bytes)} kept." else ""
+        repos.logs.addDownload(episodeId, DownloadEvent.Interrupted, "The app was closed while this downloaded.$kept")
+        true
+    } ?: false
 
     suspend fun delete(episodeId: Long) = locks.withLock(episodeId) {
         val repos = repositories() ?: return@withLock
@@ -323,10 +365,58 @@ class DownloadRunner(
             }
             counted = ledger.enter(recorded, id, onDisk)
             try {
-                return transfer()
+                return try {
+                    transfer()
+                } catch (_: EpisodeGone) {
+                    withContext(NonCancellable) { removeOrphan() }
+                    DownloadOutcome.Gone
+                } catch (e: Throwable) {
+                    withContext(NonCancellable) { endedEarly(e) }
+                    throw e
+                }
             } finally {
                 withContext(NonCancellable) { ledger.leave(recorded, id) }
             }
+        }
+
+        /**
+         * The attempt ended without recording how: stopped (cancelled) or an unexpected error, anywhere after the
+         * record became Downloading, during the transfer, the probe or the bookkeeping after it. Left Downloading,
+         * the record would show a frozen ring with no work behind it (JOBS-1), so it becomes Paused with the bytes
+         * on disk. A record that already says how it ended (Complete, Failed, Paused) is left alone. An episode
+         * removed meanwhile (its show unsubscribed) leaves no file behind (JOBS-8).
+         */
+        private suspend fun endedEarly(e: Throwable) {
+            try {
+                if (repos.episodes.get(id) == null) {
+                    removeOrphan()
+                    return
+                }
+                if (repos.media.get(id)?.state != DownloadState.Downloading) return
+                if (e is CancellationException) {
+                    stopped()
+                } else {
+                    val bytes = withContext(Dispatchers.IO) { if (file.isFile) file.length() else 0L }
+                    save(DownloadState.Paused, bytes, totalBytes.get())
+                    repos.logs.addDownload(
+                        id,
+                        DownloadEvent.Interrupted,
+                        "An unexpected error stopped the download (${e.javaClass.simpleName}). It will be tried again from ${Messages.mib(bytes)}.",
+                    )
+                }
+            } catch (inner: Exception) {
+                log.e(TAG, "Episode $id: couldn't record how the download ended", inner)
+            }
+        }
+
+        /** The episode is gone (its show was unsubscribed while it downloaded): nothing may keep its bytes. */
+        private suspend fun removeOrphan() {
+            withContext(Dispatchers.IO) {
+                file.delete()
+                // The show's folder, once empty: unsubscribing deleted it, and this download may have made it again.
+                file.parentFile?.delete()
+            }
+            log.i(TAG, "Episode $id was removed while it downloaded; its file was deleted")
         }
 
         private suspend fun transfer(): DownloadOutcome {
@@ -377,10 +467,8 @@ class DownloadRunner(
                     }
                 }
             } catch (e: CancellationException) {
-                withContext(NonCancellable) {
-                    checkpoint.get()?.let { repos.media.saveValidators(id, it) }
-                    stopped()
-                }
+                // The stop itself is recorded by endedEarly(), which covers the whole attempt.
+                withContext(NonCancellable) { checkpoint.get()?.let { repos.media.saveValidators(id, it) } }
                 throw e
             }
             return when (result) {
@@ -397,6 +485,8 @@ class DownloadRunner(
                 is ProbeResult.Audio -> {
                     val now = clock()
                     repos.media.markComplete(id, result.bytes, probed.durationMs, probed.mimeType, now)
+                    // The record went with its episode while this one downloaded (JOBS-8): the update found no row.
+                    if (repos.media.get(id)?.state != DownloadState.Complete) throw EpisodeGone()
                     repos.logs.addDownload(
                         id,
                         DownloadEvent.Completed,
@@ -436,6 +526,7 @@ class DownloadRunner(
             return DownloadOutcome.Retry(message)
         }
 
+
         private suspend fun stopped() {
             val bytes = if (file.isFile) file.length() else 0L
             save(DownloadState.Paused, bytes, totalBytes.get())
@@ -448,10 +539,21 @@ class DownloadRunner(
             repos.logs.addDownload(id, DownloadEvent.Cancelled, "$why ${Messages.mib(bytes)} kept.")
         }
 
+        /** Throws [EpisodeGone] when the write failed because the episode went (its record can't exist without it). */
         private suspend fun save(state: DownloadState, bytes: Long, total: Long?) {
-            repos.media.upsert(MediaFile(id, record.relativePath, state, bytes, total, null, null), clock())
+            try {
+                repos.media.upsert(MediaFile(id, record.relativePath, state, bytes, total, null, null), clock())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (withContext(NonCancellable) { repos.episodes.get(id) } == null) throw EpisodeGone()
+                throw e
+            }
         }
     }
+
+    /** The episode was removed while it downloaded; the attempt deletes its file and ends as [DownloadOutcome.Gone]. */
+    private class EpisodeGone : RuntimeException()
 
     /** Marks the download failed and deletes [file] (null when its path was unsafe), so it takes no space. */
     private suspend fun fail(repos: Repositories, id: Long, record: MediaFile, file: File?, message: String): DownloadOutcome {

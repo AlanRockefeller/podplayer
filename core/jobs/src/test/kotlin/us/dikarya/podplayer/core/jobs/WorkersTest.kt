@@ -535,6 +535,79 @@ class WorkersTest {
     }
 
     @Test
+    fun cancellingADownloadLeftDownloadingWithNoWorkerPausesIt() = withEnv { env, downloads ->
+        // JOBS-1: the process died mid-transfer, so the last progress save left the record at Downloading while
+        // its work waits (for Wi-Fi, say). Cancel only handled Queued records: the row stayed "downloading" with a
+        // frozen ring, and Cancel did nothing.
+        val (_, episode) = env.oneEpisode()
+        val file = runBlocking {
+            downloads.enqueue(episode)
+            val record = env.repos().media.get(episode)!!
+            val file = env.data.paths.resolve(record.relativePath)!!
+            file.parentFile!!.mkdirs()
+            file.writeBytes(ByteArray(3_000))
+            env.repos().media.upsert(record.copy(state = DownloadState.Downloading, bytesDownloaded = 2_000))
+            downloads.cancel(episode)
+            file
+        }
+        val media = runBlocking { env.repos().media.get(episode) }!!
+        assertEquals(DownloadState.Paused, media.state)
+        assertEquals("the bytes on disk, not the last progress save", 3_000L, media.bytesDownloaded)
+        assertTrue(file.isFile)
+    }
+
+    @Test
+    fun atStartUpADownloadLeftDownloadingWithNoTransferIsRepaired() = withEnv { env, downloads ->
+        // JOBS-1: the process died mid-transfer (or an older build left the row so). Its record says Downloading
+        // though nothing runs it: a frozen ring, and before this fix a Cancel that did nothing.
+        val (feedA, _) = env.oneEpisode("/a.xml")
+        val (_, waiting) = env.oneEpisode("/b.xml")
+        val (_, running) = env.oneEpisode("/c.xml")
+        val orphan = runBlocking { env.repos().episodes.forFeed(feedA).first().single().id }
+        val transferring = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        runBlocking {
+            for (episode in listOf(waiting, running)) downloads.enqueue(episode)
+            env.runner.queue(orphan) // its work is gone
+            for (episode in listOf(orphan, waiting, running)) {
+                val record = env.repos().media.get(episode)!!
+                env.repos().media.upsert(record.copy(state = DownloadState.Downloading))
+            }
+            val orphanFile = env.data.paths.resolve(env.repos().media.get(orphan)!!.relativePath)!!
+            orphanFile.parentFile!!.mkdirs()
+            orphanFile.writeBytes(ByteArray(3_000))
+            // A transfer of `running` holds its lock: it is left to its worker.
+            val transfer = launch(Dispatchers.Default) {
+                env.locks.withLock(running) {
+                    transferring.complete(Unit)
+                    finish.await()
+                }
+            }
+            transferring.await()
+            assertEquals(2, downloads.repairInterrupted())
+            finish.complete(Unit)
+            transfer.join()
+        }
+        val media = { id: Long -> runBlocking { env.repos().media.get(id) } }
+        assertEquals(DownloadState.Paused, media(orphan)!!.state)
+        assertEquals(3_000L, media(orphan)!!.bytesDownloaded)
+        assertEquals("nothing on disk and its work still waits: back to waiting", DownloadState.Queued, media(waiting)!!.state)
+        assertEquals(DownloadState.Downloading, media(running)!!.state)
+    }
+
+    @Test
+    fun cancellingADownloadLeftDownloadingWithNothingOnDiskClearsIt() = withEnv { env, downloads ->
+        val (_, episode) = env.oneEpisode()
+        runBlocking {
+            downloads.enqueue(episode)
+            val record = env.repos().media.get(episode)!!
+            env.repos().media.upsert(record.copy(state = DownloadState.Downloading))
+            downloads.cancel(episode)
+        }
+        assertNull(runBlocking { env.repos().media.get(episode) })
+    }
+
+    @Test
     fun anUnknownEpisodeIsNotEnqueued() = withEnv { _, downloads ->
         assertFalse(runBlocking { downloads.enqueue(12_345) })
         assertTrue(infos(Downloads.workName(12_345)).isEmpty())

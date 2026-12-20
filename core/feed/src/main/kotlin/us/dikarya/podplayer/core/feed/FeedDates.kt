@@ -122,13 +122,20 @@ object FeedDates {
         return months[lower.take(3)]
     }
 
-    /** [hour] on a 24-hour clock: a 12-hour [meridiem] time needs an hour from 1 to 12. */
+    /**
+     * [hour] on a 24-hour clock. With a [meridiem], 1 to 12 is a 12-hour time; a 24-hour time with a marker that
+     * agrees ("13:30 PM", "0:30 AM") keeps its reading; one that contradicts it ("13:30 AM", "0:30 PM") is null.
+     */
     private fun twentyFourHour(hour: String, meridiem: String): String? {
         if (meridiem.isEmpty()) return hour
         val h = hour.toInt()
-        if (h !in 1..12) return null
         val pm = meridiem.equals("p", ignoreCase = true)
-        return ((h % 12) + if (pm) 12 else 0).toString()
+        return when {
+            h in 1..12 -> ((h % 12) + if (pm) 12 else 0).toString()
+            h == 0 && !pm -> hour
+            h in 13..23 && pm -> hour
+            else -> null
+        }
     }
 
     private fun time(hour: String, minute: String, second: String): LocalTime? {

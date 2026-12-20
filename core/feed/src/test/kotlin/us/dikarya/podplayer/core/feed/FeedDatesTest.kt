@@ -103,8 +103,11 @@ class FeedDatesTest {
     }
 
     @Test
-    fun `a 12-hour clock time outside 1 to 12 is not believed`() {
-        for (case in listOf("Mon, 05 Oct 2026 13:30 PM GMT", "Mon, 05 Oct 2026 0:30 AM", "Mon, 05 Oct 2026 00:30 PM")) {
+    fun `a 24-hour time keeps its reading when AM or PM agrees, and is not believed when it contradicts`() {
+        assertEquals(millis("2026-10-05T13:30:00Z"), FeedDates.parse("Mon, 05 Oct 2026 13:30 PM GMT"))
+        assertEquals(millis("2026-10-05T13:30:00Z"), FeedDates.parse("Mon, 05 Oct 2026 13:30 PM"))
+        assertEquals(millis("2026-10-05T00:30:00Z"), FeedDates.parse("Mon, 05 Oct 2026 0:30 AM"))
+        for (case in listOf("Mon, 05 Oct 2026 13:30 AM GMT", "Mon, 05 Oct 2026 00:30 PM", "Mon, 05 Oct 2026 24:30 PM")) {
             assertNull(case, FeedDates.parse(case))
         }
     }

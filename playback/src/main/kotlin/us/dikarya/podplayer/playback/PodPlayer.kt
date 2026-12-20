@@ -10,6 +10,7 @@ package us.dikarya.podplayer.playback
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -27,7 +28,10 @@ import java.util.IdentityHashMap
  * - skip back/forward use the owner's intervals (SPEC §10), clamped to the episode;
  * - "next" and "previous" (a car's or headset's track buttons) skip within the episode instead of changing
  *   episode, which is what a podcast listener means by them;
- * - every seek is logged with its cause.
+ * - every seek is logged with its cause;
+ * - the playlist is a projection of the database queue (CLAUDE.md): a controller's additions go to the queue, and
+ *   its other edits (clear, remove, replace, or setting an empty list) are ignored, so they can never end, skip or
+ *   unload the episode (PLAY-1).
  */
 class PodPlayer internal constructor(private val exo: ExoPlayer, private val engine: PlaybackEngine) : ForwardingPlayer(exo) {
     override fun play() = engine.requestPlay()
@@ -62,6 +66,16 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
 
     override fun seekTo(positionMs: Long) = engine.requestSeek(positionMs)
 
+    // PLAY-2: moving to another item (a watch's or another app's "next item", a car's queue list through Media3's
+    // legacy skip-to-queue-item) starts that episode at its saved position, like every other way into an episode.
+    override fun seekToDefaultPosition(mediaItemIndex: Int) = engine.requestSeekToItem(mediaItemIndex)
+
+    override fun seekToNextMediaItem() = engine.requestSeekToItem(exo.currentMediaItemIndex + 1)
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (positionMs == C.TIME_UNSET) engine.requestSeekToItem(mediaItemIndex) else super.seekTo(mediaItemIndex, positionMs)
+    }
+
     // A controller's additions go to the database queue, the source of truth for Up Next (CLAUDE.md); the player
     // holds what the queue says, so they are not added here too. The index is ignored: they go to the end.
     override fun addMediaItem(mediaItem: MediaItem) = engine.addToQueue(listOf(mediaItem))
@@ -72,7 +86,53 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
 
     override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) = engine.addToQueue(mediaItems)
 
-    override fun getAvailableCommands(): Player.Commands = withSkips(exo.availableCommands)
+    // PLAY-1: an emptied playlist made the player report STATE_ENDED, which counted as the end of the episode
+    // (marked played, its position zeroed, out of Up Next). A controller's request to set items goes through
+    // SessionCallback.onSetMediaItems first, which resolves nothing for an unknown id or a search: an empty answer
+    // keeps what is loaded.
+    override fun setMediaItems(mediaItems: List<MediaItem>) {
+        if (mediaItems.isEmpty()) engine.ignorePlaylistEdit("an empty list of items") else super.setMediaItems(mediaItems)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
+        if (mediaItems.isEmpty()) engine.ignorePlaylistEdit("an empty list of items") else super.setMediaItems(mediaItems, resetPosition)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
+        if (mediaItems.isEmpty()) {
+            engine.ignorePlaylistEdit("an empty list of items")
+        } else {
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        }
+    }
+
+    override fun clearMediaItems() = engine.ignorePlaylistEdit("clearing the playlist")
+
+    override fun removeMediaItem(index: Int) = engine.ignorePlaylistEdit("removing an item")
+
+    override fun removeMediaItems(fromIndex: Int, toIndex: Int) = engine.ignorePlaylistEdit("removing items")
+
+    override fun replaceMediaItem(index: Int, mediaItem: MediaItem) = engine.ignorePlaylistEdit("replacing an item")
+
+    override fun replaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>) = engine.ignorePlaylistEdit("replacing items")
+
+    // PLAY-6: the loaded episode stays at index 0 (a move put it at 1 with no event, and the next queue edit removed
+    // it while it played). The order of Up Next is the database queue's.
+    override fun moveMediaItem(currentIndex: Int, newIndex: Int) = engine.ignorePlaylistEdit("moving an item")
+
+    override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) = engine.ignorePlaylistEdit("moving items")
+
+    // PLAY-7: SPEC §10, finishing an episode marks it played, removes it from the queue and advances. "Repeat one"
+    // looped it forever and "repeat all" went back to it, so both modes and shuffle stay off and aren't offered.
+    override fun setRepeatMode(repeatMode: Int) = Unit
+
+    override fun getRepeatMode(): Int = Player.REPEAT_MODE_OFF
+
+    override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) = Unit
+
+    override fun getShuffleModeEnabled(): Boolean = false
+
+    override fun getAvailableCommands(): Player.Commands = ours(exo.availableCommands)
 
     override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
 
@@ -87,11 +147,13 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
         super.removeListener(wrappers.remove(listener) ?: return)
     }
 
-    private fun withSkips(commands: Player.Commands): Player.Commands {
-        if (!commands.contains(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return commands
-        return commands.buildUpon()
-            .addAll(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS)
-            .build()
+    /** [commands] with our skips (where the episode can seek), and without repeat and shuffle (PLAY-7). */
+    private fun ours(commands: Player.Commands): Player.Commands {
+        val builder = commands.buildUpon().removeAll(Player.COMMAND_SET_REPEAT_MODE, Player.COMMAND_SET_SHUFFLE_MODE)
+        if (commands.contains(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            builder.addAll(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS)
+        }
+        return builder.build()
     }
 
     /**
@@ -107,7 +169,7 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
             "equals" -> proxy === args?.get(0)
             "hashCode" -> System.identityHashCode(proxy)
             "toString" -> "PodPlayer listener for $listener"
-            "onAvailableCommandsChanged" -> listener.onAvailableCommandsChanged(withSkips(args!![0] as Player.Commands))
+            "onAvailableCommandsChanged" -> listener.onAvailableCommandsChanged(ours(args!![0] as Player.Commands))
             else -> try {
                 method.invoke(listener, *(args ?: emptyArray()))
             } catch (e: InvocationTargetException) {

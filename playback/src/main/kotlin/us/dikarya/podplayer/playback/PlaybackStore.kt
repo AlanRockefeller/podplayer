@@ -96,6 +96,12 @@ interface PlaybackStore {
     suspend fun episode(id: Long): PlayableEpisode?
 
     /**
+     * Whether episode [id] is in the library, now and on every change: an unsubscribed show takes its episodes
+     * with it, also one that is loaded but not queued (DATA-5).
+     */
+    fun episodeExists(id: Long): Flow<Boolean>
+
+    /**
      * Fetches [id]'s artwork (the episode's image, else the show's) through the gate and the image sandbox, and
      * returns the content URI of the cache file it produced (SPEC §6), or null. For an episode whose
      * [PlayableEpisode.artworkUri] was null because nothing had shown its image yet.

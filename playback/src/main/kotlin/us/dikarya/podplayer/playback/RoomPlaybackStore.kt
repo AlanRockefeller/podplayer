@@ -73,6 +73,11 @@ class RoomPlaybackStore(
         )
     }
 
+    override fun episodeExists(id: Long): Flow<Boolean> = flow {
+        val repos = repos() ?: return@flow emit(false)
+        emitAll(repos.episodes.observe(id).map { it != null }.distinctUntilChanged())
+    }
+
     /**
      * The part of the episode a download has on the phone (waiting, running, paused or given up), if the stream can
      * carry on after it: some bytes, and a validator the server can confirm the file with (`If-Range`). Without

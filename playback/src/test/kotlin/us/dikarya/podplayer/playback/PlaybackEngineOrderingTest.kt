@@ -234,6 +234,35 @@ class PlaybackEngineOrderingTest {
     }
 
     /**
+     * PLAY-9 (bug audit): the end-of-episode writes (played, out of the queue, the episode now loaded) ran on the
+     * service's scope, which onDestroy cancels. Like the position writes, they run on in the process scope.
+     */
+    @Test
+    fun theEndOfAnEpisodeIsRecordedEvenWhenTheServiceEndsRightAfter() {
+        val store = FakePlaybackStore().apply { add(1, durationMs = 8_000); add(2); queue.value = listOf(1, 2) }
+        val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val h = Harness(store, persistScope = process).also { harnesses += it }.start()
+            val writes = CompletableDeferred<Unit>()
+            store.beforeMarkPlayed = { writes.await() }
+            store.beforeSetCurrent = { if (it == 2L) writes.await() }
+            h.engine.playEpisode(1)
+            runMainLooperUntil { h.player.currentMediaItem?.mediaId == "2" }
+            idle()
+            // The service ends while those writes are still landing.
+            h.release()
+            writes.complete(Unit)
+            idle()
+            assertTrue("played ${store.played}", 1L in store.played)
+            assertTrue(store.actions.contains(1L to EpisodeActionKind.Played))
+            assertEquals(listOf(2L), store.queue.value)
+            assertEquals(2L, store.current)
+        } finally {
+            process.cancel()
+        }
+    }
+
+    /**
      * CodeRabbit review, PR #14: each position write is its own transaction, and nothing ordered them. A slow
      * earlier write (the pause) landing after a later one (the seek back) put the old position back.
      */

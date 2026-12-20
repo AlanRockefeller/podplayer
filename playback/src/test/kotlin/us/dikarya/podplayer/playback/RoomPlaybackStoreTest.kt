@@ -1,0 +1,103 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+package us.dikarya.podplayer.playback
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.data.DataFiles
+import us.dikarya.podplayer.core.data.DataLayer
+import us.dikarya.podplayer.core.data.logs.AppLog
+import us.dikarya.podplayer.core.data.repo.SubscribeResult
+import us.dikarya.podplayer.core.feed.FeedFormat
+import us.dikarya.podplayer.core.feed.ParsedEnclosure
+import us.dikarya.podplayer.core.feed.ParsedEpisode
+import us.dikarya.podplayer.core.feed.ParsedFeed
+
+/** [RoomPlaybackStore] over a real library, as the app opens it. */
+@RunWith(AndroidJUnit4::class)
+class RoomPlaybackStoreTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var data: DataLayer
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun open(): RoomPlaybackStore {
+        val root = tmp.root
+        val log = AppLog({ File(root, "logs") }, echo = false)
+        data = DataLayer(
+            context = appContext(),
+            scope = scope,
+            appVersion = "test",
+            log = log,
+            filesProvider = { DataFiles.under(File(root, "app")) },
+        )
+        data.start()
+        return RoomPlaybackStore(data, log, artwork = { null })
+    }
+
+    private fun feed(vararg n: Int) = ParsedFeed(
+        format = FeedFormat.Rss,
+        title = "A Show",
+        link = "https://show.example.com/",
+        description = null,
+        author = null,
+        imageUrl = null,
+        categories = emptyList(),
+        episodes = n.map {
+            ParsedEpisode(
+                guid = "guid-$it",
+                title = "Episode $it",
+                publishedAt = 1_790_000_000_000L + it * 86_400_000L,
+                enclosure = ParsedEnclosure("https://media.example.com/$it.mp3", "audio/mpeg", 1_000_000L),
+                durationMs = 1_800_000L,
+                notes = null,
+            )
+        },
+    )
+
+    /** DATA-5: unsubscribing a show takes its episodes with it (cascade), and the engine is told so. */
+    @Test
+    fun anEpisodeOfAnUnsubscribedShowStopsExisting() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        // One collection held open across the unsubscribe, as the engine holds it.
+        val seen = mutableListOf<Boolean>()
+        val gone = async { store.episodeExists(id).onEach { seen += it }.first { !it } }
+        withTimeout(10_000) { while (seen.isEmpty()) delay(10) }
+        assertEquals(listOf(true), seen.toList())
+        repos.feeds.unsubscribe(feedId)
+        assertFalse(withTimeout(10_000) { gone.await() })
+        assertEquals(null, store.episode(id))
+    }
+}

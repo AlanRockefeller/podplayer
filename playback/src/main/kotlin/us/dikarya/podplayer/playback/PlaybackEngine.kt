@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -153,8 +154,18 @@ class PlaybackEngine(
     private var sleepCountedAt = 0L
     private var sleepCounting = false
 
+    /** The episode loaded in the player, as a Flow, so the engine notices it leaving the library (DATA-5). */
+    private val loaded = MutableStateFlow<Long?>(null)
+
     private var currentId: Long? = null
+        set(value) {
+            field = value
+            loaded.value = value
+        }
     private var currentFeedId: Long? = null
+
+    /** The loaded episode's length as the library knows it (probed or from the feed), for [durationForRules]. */
+    private var currentKnownMs: Long? = null
 
     /**
      * The playlist's next episode and its saved position, read when it was put there: the move to it happens on
@@ -188,6 +199,15 @@ class PlaybackEngine(
     private var switchToFilePending = false
     private val brokenFiles = mutableSetOf<Long>()
 
+    /** The finished downloads last seen: one that finishes again (a new file) is no longer in [brokenFiles]. */
+    private var lastDownloaded: Set<Long> = emptySet()
+
+    /**
+     * Where an output or decoder failure on a downloaded file last made the engine prepare the same file again
+     * (episode, position): a second failure there falls back to the stream instead of trying again and again.
+     */
+    private var outputRetryAt: Pair<Long, Long>? = null
+
     /** True while we replace the playlist ourselves, so the resulting events aren't mistaken for user actions. */
     private var rebuilding = false
 
@@ -210,6 +230,17 @@ class PlaybackEngine(
         scope.launch {
             playlist.withLock { restore() }
             store.queue().collect { reconcile() }
+        }
+        // The queue and the downloads don't change when the show of a loaded but unqueued episode is unsubscribed
+        // (DATA-5): its own row going away unloads it. Reconciling runs apart, since it changes what is loaded and
+        // so restarts this watch.
+        scope.launch {
+            loaded.collectLatest { id ->
+                if (id != null) {
+                    store.episodeExists(id).first { !it }
+                    scope.launch { reconcile() }
+                }
+            }
         }
     }
 
@@ -261,8 +292,21 @@ class PlaybackEngine(
     }
 
     private fun clampToDuration(positionMs: Long): Long {
-        val duration = player.duration
-        return if (duration != C.TIME_UNSET && duration > 0) positionMs.coerceAtMost(duration) else positionMs
+        val duration = durationForRules()
+        return if (duration != null) positionMs.coerceAtMost(duration) else positionMs
+    }
+
+    /**
+     * The episode's length for our rules (98% played, holding skips and timestamps to the episode, the stored
+     * length): the longer of the player's and the library's (the download probe's, else the feed's). A stream's or
+     * part-download's length is Media3's estimate from the first frame's bitrate, which a VBR file or an inserted
+     * ad at another bitrate can make far too short (PLAY-4); a length too long only delays the 98% mark to the
+     * real end, which marks the episode played anyway.
+     */
+    private fun durationForRules(): Long? {
+        val reported = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val known = currentKnownMs?.takeIf { it > 0 }
+        return if (reported != null && known != null) maxOf(reported, known) else reported ?: known
     }
 
     fun skipBack() {
@@ -272,9 +316,7 @@ class PlaybackEngine(
 
     fun skipForward() {
         if (player.mediaItemCount == 0) return
-        val target = player.currentPosition + settings.skipForwardSeconds * 1000L
-        val duration = player.duration
-        seekWithCause(if (duration != C.TIME_UNSET && duration > 0) target.coerceAtMost(duration) else target, PositionCause.SkipForward)
+        seekWithCause(forwardSkipTarget(player.currentPosition, settings.skipForwardSeconds * 1000L, durationForRules()), PositionCause.SkipForward)
     }
 
     /**
@@ -396,6 +438,25 @@ class PlaybackEngine(
         player.playWhenReady = true
     }
 
+    /**
+     * A controller's playlist edit that the player doesn't take (PodPlayer, PLAY-1): the database queue is the
+     * source of truth for Up Next, and the player holds only the loaded episode and the next. Logged by package.
+     */
+    internal fun ignorePlaylistEdit(what: String) {
+        store.log("Ignored a playlist edit from ${currentController()?.packageName ?: "a controller"}: $what")
+    }
+
+    /**
+     * A controller moved to item [index] of the playlist without a position (PLAY-2): the next episode starts at
+     * its saved position. The loaded episode (index 0) stays where it is: a car's queue list asks for its default
+     * position when the playing episode is tapped, and that must not start it over.
+     */
+    internal fun requestSeekToItem(index: Int) {
+        if (index == player.currentMediaItemIndex || index !in 0 until player.mediaItemCount) return
+        val id = player.getMediaItemAt(index).mediaId.toLongOrNull()
+        player.seekTo(index, nextSaved?.takeIf { it.first == id }?.second ?: 0)
+    }
+
     internal fun requestSeek(positionMs: Long) {
         if (player.mediaItemCount == 0) return
         seekWithCause(positionMs.coerceAtLeast(0), PositionCause.Seek)
@@ -427,6 +488,7 @@ class PlaybackEngine(
         // The new id and the new item together, with no suspension between: a Pause in between would save the old
         // episode's position under the new id. The durable id follows once the player holds the episode.
         adopt(episode.id, episode.feedId)
+        currentKnownMs = episode.durationMs
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -434,6 +496,8 @@ class PlaybackEngine(
             if (play && (pausesBefore == null || pausesBefore == pauseRequests)) {
                 player.prepare()
                 player.playWhenReady = true
+                // The listener skips our own rebuilds, so the start is recorded here (PLAY-8).
+                scope.launch { store.appendAction(id, EpisodeActionKind.Play, start, null) }
             }
         } finally {
             rebuilding = false
@@ -532,7 +596,8 @@ class PlaybackEngine(
 
     /**
      * The finished download if there is one, else the stream, starting with the part already downloaded (owner,
-     * 2026-12-01). An episode whose local bytes failed once this session ([brokenFiles]) only streams.
+     * 2026-12-01). An episode whose local bytes failed this session ([brokenFiles]) only streams, until its download
+     * finishes again.
      */
     private fun itemFor(episode: PlayableEpisode): MediaItem {
         val local = episode.id !in brokenFiles
@@ -545,6 +610,7 @@ class PlaybackEngine(
         if (currentId != id) {
             markedPlayed = false
             pausedAt = null
+            currentKnownMs = null
         }
         currentId = id
         currentFeedId = feedId
@@ -559,6 +625,9 @@ class PlaybackEngine(
     }
 
     private fun onDownloaded(ids: Set<Long>) {
+        // A download that finished again wrote a new file: it may be read again (PLAY-5).
+        brokenFiles -= ids - lastDownloaded
+        lastDownloaded = ids
         val current = currentId
         if (current != null && current in ids && streaming && current !in brokenFiles) {
             // Never switch mid-play: that would be an audible glitch (owner, M1-S7). Paused: switch now.
@@ -622,7 +691,9 @@ class PlaybackEngine(
     /** [previous] ended (or reached the end-of-episode timer): played, out of the queue. */
     private fun finished(previous: Long?) {
         if (previous == null) return
-        scope.launch {
+        // The process scope, in order with the position writes: the service may end right after an episode ends,
+        // and onDestroy cancels the service's scope (PLAY-9).
+        handoff.submit(persistScope) {
             store.markPlayed(previous)
             store.appendAction(previous, EpisodeActionKind.Played, null, null)
             store.removeFromQueue(previous)
@@ -657,16 +728,22 @@ class PlaybackEngine(
             logPosition(newId, previousPosition, player.currentPosition, PositionCause.NextEpisode)
         } else if (previous != null && !chosenByController) {
             // A controller skipped to the next item: the episode it left stays unplayed, out of the queue.
-            scope.launch { store.removeFromQueue(previous) }
+            handoff.submit(persistScope) { store.removeFromQueue(previous) }
+            // It starts at its saved position (requestSeekToItem); a controller's set items log their own.
+            if (player.currentPosition > 0) logPosition(newId, 0, player.currentPosition, PositionCause.Restore)
         }
-        scope.launch {
+        // The process scope too, so resumption offers the episode now loaded even if the service ends now (PLAY-9).
+        handoff.submit(persistScope) {
             store.setCurrentEpisodeId(newId)
             // An episode a controller chose goes to the top of the queue, like one chosen in the app.
             if (chosenByController) store.putAtQueueHead(newId)
+        }
+        scope.launch {
             val episode = store.episode(newId)
             // Another episode may have loaded meanwhile; its show is its own.
             if (currentId != newId) return@launch
             currentFeedId = episode?.feedId
+            currentKnownMs = episode?.durationMs
             applySpeed()
             // The next item was built with whatever artwork was cached then; fetch it if there was none.
             if (episode != null && player.currentMediaItem?.mediaMetadata?.artworkUri == null) {
@@ -713,7 +790,7 @@ class PlaybackEngine(
         val id = currentId ?: return null
         if (player.mediaItemCount == 0) return null
         val position = player.currentPosition
-        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val duration = durationForRules()
         lastSaveAt = clock.elapsedRealtime()
         val write = handoff.submit(on) { store.savePosition(id, position, duration) }
         checkNearlyFinished(id, position, duration)
@@ -725,7 +802,7 @@ class PlaybackEngine(
         if (markedPlayed || duration == null) return
         if (PlaybackRecord.countsAsPlayed(position, duration)) {
             markedPlayed = true
-            scope.launch {
+            handoff.submit(persistScope) {
                 store.markPlayed(id)
                 store.appendAction(id, EpisodeActionKind.Played, position, duration)
             }
@@ -798,7 +875,7 @@ class PlaybackEngine(
                 if (now - lastSaveAt >= SAVE_EVERY_MS) {
                     persist()
                 } else {
-                    currentId?.let { checkNearlyFinished(it, player.currentPosition, player.duration.takeIf { d -> d != C.TIME_UNSET && d > 0 }) }
+                    currentId?.let { checkNearlyFinished(it, player.currentPosition, durationForRules()) }
                 }
             }
             stepSleepTimer(now)
@@ -859,7 +936,8 @@ class PlaybackEngine(
             if (rebuilding) return
             when (state) {
                 Player.STATE_IDLE -> persist()
-                Player.STATE_ENDED -> endOfLastEpisode()
+                // An empty player is ended too, but no episode reached its end there (PLAY-1).
+                Player.STATE_ENDED -> if (player.mediaItemCount > 0) endOfLastEpisode() else store.log("The player's playlist was emptied; nothing finished")
                 Player.STATE_BUFFERING, Player.STATE_READY -> Unit
             }
         }
@@ -923,6 +1001,26 @@ class PlaybackEngine(
         override fun onPlayerError(error: PlaybackException) {
             val id = currentId ?: return
             val splice = spliced && (isPartialMismatch(error) || error.errorCode in FILE_ERRORS)
+            if (!streaming && isOutputError(error)) {
+                // The audio output or the decoder failed (a new Bluetooth route, a decoder that didn't start), not
+                // the file: prepare the same file again from the same spot, once per spot (PLAY-5).
+                val at = player.currentPosition
+                val tried = outputRetryAt
+                if (tried == null || tried.first != id || abs(tried.second - at) > SILENT_SAME_SPOT_MS) {
+                    outputRetryAt = id to at
+                    store.log("Episode $id: playback failed (${error.errorCodeName}); playing the downloaded file again from ${at / 1000} s")
+                    player.prepare()
+                    return
+                }
+                if (error.errorCode in AUDIO_OUTPUT_ERRORS) {
+                    // The output failed again there. The stream would play through the same output (and offline not
+                    // at all), so the file is kept: Play prepares it again.
+                    persist()
+                    store.log("Episode $id: playback failed again (${error.errorCodeName}); Play tries the downloaded file again")
+                    return
+                }
+                // A decoder failing twice at the same spot may be reading damaged bytes: the stream plays instead.
+            }
             if (!streaming || splice) {
                 // The downloaded file (or the part-download before the stream) failed: play the plain stream from
                 // the same position instead.
@@ -960,6 +1058,13 @@ class PlaybackEngine(
         fun shouldRewindAfterPause(settings: PlaybackSettings, pausedForMs: Long): Boolean =
             settings.rewindAfterPause && pausedForMs >= settings.rewindAfterPauseMinutes * 60_000L
 
+        /** Where a forward skip of [skipMs] from [positionMs] lands, held to the episode's [durationMs] when known. */
+        internal fun forwardSkipTarget(positionMs: Long, skipMs: Long, durationMs: Long?): Long {
+            val target = positionMs + skipMs
+            // Already past it, the length was wrong (an estimate) and the real end is unknown: never skip backwards.
+            return if (durationMs != null && positionMs < durationMs) target.coerceAtMost(durationMs) else target
+        }
+
         const val TICK_MS = 250L
         const val SAVE_EVERY_MS = 10_000L
         const val FADE_MS = 10_000L
@@ -971,6 +1076,15 @@ class PlaybackEngine(
 
         /** A silence this close to where the last reload started counts as the same spot. */
         const val SILENT_SAME_SPOT_MS = 2_000L
+
+        /**
+         * Failures of the audio output or the decoder rather than of the bytes read (Media3's 4xxx and 5xxx codes):
+         * a downloaded file that hit one is prepared again rather than given up for the stream.
+         */
+        internal fun isOutputError(error: PlaybackException): Boolean = error.errorCode in 4000..5999
+
+        /** Media3's audio output (AudioTrack) failures: the file has nothing to do with them. */
+        private val AUDIO_OUTPUT_ERRORS = 5000..5999
 
         /** Errors reading a part-download's file (deleted, unreadable): the plain stream plays instead. */
         private val FILE_ERRORS = setOf(

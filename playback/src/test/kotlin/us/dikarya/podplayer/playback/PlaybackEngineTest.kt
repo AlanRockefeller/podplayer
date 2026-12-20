@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
@@ -183,6 +185,42 @@ class PlaybackEngineTest {
         assertEquals(listOf(2L), h.itemIds())
         assertEquals(2L, h.store.current)
         assertFalse(h.player.playWhenReady)
+    }
+
+    /**
+     * DATA-5 (bug audit): a loaded episode that isn't queued (the last one to finish, or one taken out of Up Next)
+     * stayed in the player when its show was unsubscribed: neither the queue nor the downloads changed.
+     */
+    @Test
+    fun aLoadedEpisodeThatIsNotQueuedLeavesThePlayerWithItsShow() {
+        val h = harness().apply {
+            store.add(1, feedId = 7); store.add(2, feedId = 8)
+            store.queue.value = listOf(1, 2)
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(2_000)
+        h.store.queue.value = listOf(2) // taken out of Up Next; it stays loaded
+        idle()
+        assertEquals(listOf(1L, 2L), h.itemIds())
+        h.store.removeEpisode(1)
+        idle()
+        assertEquals(listOf(2L), h.itemIds())
+        assertEquals(2L, h.store.current)
+        assertFalse(h.player.playWhenReady)
+    }
+
+    @Test
+    fun theLastLoadedEpisodeLeavesThePlayerWithItsShowEvenWithNothingQueued() {
+        val h = harness().apply { store.add(1, feedId = 7, durationMs = 8_000); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        run(h.player).untilPlayWhenReadyIs(false) // it ended: played, out of the queue, still loaded
+        idle()
+        assertEquals(emptyList<Long>(), h.store.queue.value)
+        assertEquals(listOf(1L), h.itemIds())
+        h.store.removeEpisode(1)
+        idle()
+        assertEquals(emptyList<Long>(), h.itemIds())
+        assertNull(h.store.current)
     }
 
     /**
@@ -596,6 +634,115 @@ class PlaybackEngineTest {
 
     // --- Part-downloads (owner, 2026-12-01: play what's downloaded, then stream the rest) ---
 
+    // --- PLAY-4 (bug audit): a stream's estimated length never marks it played early or skips backwards ---
+
+    @Test
+    fun aStreamWhoseLengthWasEstimatedTooShortIsNotMarkedPlayedEarly() {
+        // Content-Length and a first frame at a higher bitrate (an inserted ad) make the estimate 500 s; the
+        // library knows 1200 s (the feed's length, or the download probe's). Checked well before the estimated end:
+        // the fake clock can run seconds past a target, and the end marks the episode played anyway.
+        val h = harness().apply {
+            store.add(1, durationMs = 1_200_000); store.add(2); store.queue.value = listOf(1, 2)
+            sources.playerDurations[1] = 500_000
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(492_000)
+        assertEquals("1", h.player.currentMediaItem?.mediaId)
+        assertFalse("played at ${h.player.currentPosition} of an estimated 500 s", 1L in h.store.played)
+        assertTrue(h.store.actions.none { it.second == EpisodeActionKind.Played })
+    }
+
+    @Test
+    fun aForwardSkipNeverLandsBehindWhereItStarted() {
+        // Past an estimated end that was too short: the real end is unknown, so the skip isn't held to it.
+        assertEquals(140_000L, PlaybackEngine.forwardSkipTarget(110_000, 30_000, durationMs = 100_000))
+        assertEquals(100_000L, PlaybackEngine.forwardSkipTarget(90_000, 30_000, durationMs = 100_000))
+        assertEquals(120_000L, PlaybackEngine.forwardSkipTarget(90_000, 30_000, durationMs = null))
+    }
+
+    // --- PLAY-5 (bug audit): only a file that can't be read falls back to the stream, and not for good ---
+
+    @Test
+    fun anAudioOutputFailureOnADownloadedFilePlaysTheSameFileOnFromTheSameSpot() {
+        val h = harness().apply { store.add(1, file = file("1.mp3")); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        val at = h.player.currentPosition
+        // Bluetooth headphones connect and the new route's audio track fails to start.
+        h.faults.pending.set(1)
+        // The engine handles the error inside the error callback, so wait for the failure to be used up instead.
+        runMainLooperUntil { h.faults.pending.get() == 0 }
+        idle()
+        idle()
+        run(h.player).untilPositionAtLeast(at + 2_000)
+        idle()
+        assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
+        assertTrue(h.player.playWhenReady)
+        assertTrue(h.player.currentPosition >= at)
+        assertTrue(h.store.logLines.joinToString(), h.store.logLines.any { "AUDIO_TRACK_INIT_FAILED" in it })
+    }
+
+    @Test
+    fun anOutputFailureAgainAtTheSameSpotFallsBackToTheStream() {
+        val h = harness().apply { store.add(1, file = file("1.mp3")); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        h.faults.errorCode = PlaybackException.ERROR_CODE_DECODING_FAILED
+        h.faults.pending.set(2)
+        runMainLooperUntil { h.faults.pending.get() == 0 }
+        idle()
+        idle()
+        run(h.player).untilState(Player.STATE_READY)
+        idle()
+        assertTrue("streams after a second failure there: ${h.sources.created}", 1L to false in h.sources.created)
+    }
+
+    @Test
+    fun anAudioOutputThatFailsAgainLeavesTheFileForTheNextPlay() {
+        // On a plane: the new route fails twice, and the stream can't play offline anyway.
+        val h = harness().apply {
+            store.add(1, file = file("1.mp3")); store.queue.value = listOf(1)
+            sources.brokenStreams += 1L
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        val at = h.player.currentPosition
+        h.faults.pending.set(2)
+        runMainLooperUntil { h.faults.pending.get() == 0 }
+        idle()
+        idle()
+        assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
+        // The owner presses Play once the headphones work.
+        h.engine.sessionPlayer.play()
+        idle()
+        run(h.player).untilPositionAtLeast(at + 2_000)
+        idle()
+        assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
+        assertTrue(h.player.isPlaying)
+    }
+
+    @Test
+    fun aFileThatFailedIsPlayedAgainOnceItIsDownloadedAgain() {
+        val h = harness().apply {
+            store.add(1, file = file("1.mp3")); store.queue.value = listOf(1)
+            sources.brokenFiles += 1L
+        }.start()
+        h.engine.playEpisode(1)
+        idle()
+        idle()
+        run(h.player).untilState(Player.STATE_READY)
+        h.engine.sessionPlayer.pause()
+        idle()
+        assertTrue(1L to false in h.sources.created)
+        // The owner deletes the download and downloads it again; this file is fine.
+        h.sources.brokenFiles -= 1L
+        h.store.downloaded.value = h.store.downloaded.value - 1L
+        idle()
+        h.store.downloaded.value = h.store.downloaded.value + 1L
+        idle()
+        assertEquals("from the new file", 1L to true, h.sources.created.last())
+    }
+
     private fun partial(name: String) = PartialDownload(file(name), "\"v1\"", 10_000)
 
     @Test
@@ -670,6 +817,48 @@ class PlaybackEngineTest {
         idle()
         assertEquals(listOf(1L), h.store.queue.value)
         assertFalse(h.player.playWhenReady)
+    }
+
+    // --- PLAY-8 (bug audit): every start of playback is in the action log (M2 sync reads it) ---
+
+    private fun Harness.plays() = store.actions.filter { it.second == EpisodeActionKind.Play }
+
+    @Test
+    fun playingAnEpisodeThatIsNotLoadedRecordsOnePlay() {
+        val h = harness().apply { store.add(1); store.add(2); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(2)
+        idle()
+        assertEquals(listOf(2L to EpisodeActionKind.Play), h.plays())
+        // Switching from a playing episode to another records the new one's start too.
+        h.engine.playEpisode(1)
+        idle()
+        assertEquals(listOf(2L to EpisodeActionKind.Play, 1L to EpisodeActionKind.Play), h.plays())
+    }
+
+    @Test
+    fun aPlayThatHasToLoadTheEpisodeFirstRecordsOnePlay() {
+        val h = harness().apply { store.add(1) }.start()
+        h.store.current = 1 // nothing loaded yet: Play loads it first
+        h.engine.sessionPlayer.play()
+        idle()
+        assertTrue(h.player.playWhenReady)
+        assertEquals(listOf(1L to EpisodeActionKind.Play), h.plays())
+    }
+
+    @Test
+    fun aTimestampInAnEpisodeThatIsNotLoadedRecordsOnePlay() {
+        val h = harness().apply { store.add(1); store.add(2); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(2, startAtMs = 30_000)
+        idle()
+        assertEquals(listOf(2L to EpisodeActionKind.Play), h.plays())
+    }
+
+    @Test
+    fun playOnTheLoadedEpisodeStillRecordsOnePlay() {
+        val h = harness().apply { store.add(1); store.current = 1 }.start()
+        h.engine.sessionPlayer.play()
+        idle()
+        assertEquals(listOf(1L to EpisodeActionKind.Play), h.plays())
     }
 
     @Test

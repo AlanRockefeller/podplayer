@@ -20,9 +20,15 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** What our screens show. Derived only from the session (LESSONS "Playback rewrite"). */
 data class PlaybackUiState(
@@ -93,7 +99,11 @@ interface PlaybackControls {
  * Our screens' side of the playback session: connects a [MediaController] marked as our own UI, exposes the
  * session's state as a Flow, and sends commands. Main thread only.
  */
-class PlaybackClient(context: Context) : PlaybackControls {
+class PlaybackClient(
+    context: Context,
+    /** The session to connect to: the playback service's (tests pass a session of their own). */
+    private val sessionToken: (Context) -> SessionToken = { SessionToken(it, ComponentName(it, PlaybackService::class.java)) },
+) : PlaybackControls {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private var controller: MediaController? = null
@@ -111,7 +121,7 @@ class PlaybackClient(context: Context) : PlaybackControls {
         if (controller != null || connecting) return
         connecting = true
         val mine = ++attempt
-        val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+        val token = sessionToken(appContext)
         val future = MediaController.Builder(appContext, token)
             .setConnectionHints(Bundle().apply { putBoolean(HINT_OWN_UI, true) })
             .setListener(object : MediaController.Listener {
@@ -142,9 +152,8 @@ class PlaybackClient(context: Context) : PlaybackControls {
                     override fun onEvents(player: Player, events: Player.Events) = refresh()
                 })
                 controller = connected
+                // Starts the poll if it is wanted.
                 refresh()
-                main.removeCallbacks(poll)
-                main.post(poll)
                 waiting?.invoke()
             },
             appContext.mainExecutor,
@@ -216,17 +225,48 @@ class PlaybackClient(context: Context) : PlaybackControls {
         controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle().apply(args))
     }
 
-    /** The position moves without events, so poll it while connected. */
-    private val poll = object : Runnable {
-        override fun run() {
-            if (controller == null) return
-            refresh()
-            main.postDelayed(this, POLL_MS)
+    /**
+     * The position moves without events while playing or loading (UI2-10): poll it then, and only while a screen
+     * watches. Every other change comes as an event, which refreshes the state and decides again.
+     */
+    private val poll = Runnable { refresh() }
+
+    /** Whether the position is being polled (tests). */
+    internal val polling: Boolean get() = main.hasCallbacks(poll)
+
+    /** Whether a screen collects [state]; with none, nothing needs the position. */
+    private var watched = false
+
+    /** Main thread, like everything here; lives as long as the client (the app's process). */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    init {
+        scope.launch {
+            mutable.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect {
+                watched = it
+                // A screen that starts watching gets the position now, not at the next event.
+                if (it) refresh() else updatePolling()
+            }
+        }
+    }
+
+    private fun updatePolling() {
+        val c = controller
+        val wanted = c != null && watched && (c.isPlaying || c.isLoading)
+        if (!wanted) {
+            main.removeCallbacks(poll)
+        } else if (!main.hasCallbacks(poll)) {
+            main.postDelayed(poll, POLL_MS)
         }
     }
 
     private fun refresh() {
         val c = controller ?: return
+        refreshFrom(c)
+        updatePolling()
+    }
+
+    private fun refreshFrom(c: MediaController) {
         val item = c.currentMediaItem
         val extras = c.sessionExtras
         mutable.value = PlaybackUiState(

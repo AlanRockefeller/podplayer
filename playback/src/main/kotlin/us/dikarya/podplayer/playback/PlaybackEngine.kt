@@ -396,6 +396,14 @@ class PlaybackEngine(
         player.playWhenReady = true
     }
 
+    /**
+     * A controller's playlist edit that the player doesn't take (PodPlayer, PLAY-1): the database queue is the
+     * source of truth for Up Next, and the player holds only the loaded episode and the next. Logged by package.
+     */
+    internal fun ignorePlaylistEdit(what: String) {
+        store.log("Ignored a playlist edit from ${currentController()?.packageName ?: "a controller"}: $what")
+    }
+
     internal fun requestSeek(positionMs: Long) {
         if (player.mediaItemCount == 0) return
         seekWithCause(positionMs.coerceAtLeast(0), PositionCause.Seek)
@@ -859,7 +867,8 @@ class PlaybackEngine(
             if (rebuilding) return
             when (state) {
                 Player.STATE_IDLE -> persist()
-                Player.STATE_ENDED -> endOfLastEpisode()
+                // An empty player is ended too, but no episode reached its end there (PLAY-1).
+                Player.STATE_ENDED -> if (player.mediaItemCount > 0) endOfLastEpisode() else store.log("The player's playlist was emptied; nothing finished")
                 Player.STATE_BUFFERING, Player.STATE_READY -> Unit
             }
         }

@@ -27,7 +27,10 @@ import java.util.IdentityHashMap
  * - skip back/forward use the owner's intervals (SPEC §10), clamped to the episode;
  * - "next" and "previous" (a car's or headset's track buttons) skip within the episode instead of changing
  *   episode, which is what a podcast listener means by them;
- * - every seek is logged with its cause.
+ * - every seek is logged with its cause;
+ * - the playlist is a projection of the database queue (CLAUDE.md): a controller's additions go to the queue, and
+ *   its other edits (clear, remove, replace, or setting an empty list) are ignored, so they can never end, skip or
+ *   unload the episode (PLAY-1).
  */
 class PodPlayer internal constructor(private val exo: ExoPlayer, private val engine: PlaybackEngine) : ForwardingPlayer(exo) {
     override fun play() = engine.requestPlay()
@@ -71,6 +74,36 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
     override fun addMediaItems(mediaItems: List<MediaItem>) = engine.addToQueue(mediaItems)
 
     override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) = engine.addToQueue(mediaItems)
+
+    // PLAY-1: an emptied playlist made the player report STATE_ENDED, which counted as the end of the episode
+    // (marked played, its position zeroed, out of Up Next). A controller's request to set items goes through
+    // SessionCallback.onSetMediaItems first, which resolves nothing for an unknown id or a search: an empty answer
+    // keeps what is loaded.
+    override fun setMediaItems(mediaItems: List<MediaItem>) {
+        if (mediaItems.isEmpty()) engine.ignorePlaylistEdit("an empty list of items") else super.setMediaItems(mediaItems)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
+        if (mediaItems.isEmpty()) engine.ignorePlaylistEdit("an empty list of items") else super.setMediaItems(mediaItems, resetPosition)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
+        if (mediaItems.isEmpty()) {
+            engine.ignorePlaylistEdit("an empty list of items")
+        } else {
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        }
+    }
+
+    override fun clearMediaItems() = engine.ignorePlaylistEdit("clearing the playlist")
+
+    override fun removeMediaItem(index: Int) = engine.ignorePlaylistEdit("removing an item")
+
+    override fun removeMediaItems(fromIndex: Int, toIndex: Int) = engine.ignorePlaylistEdit("removing items")
+
+    override fun replaceMediaItem(index: Int, mediaItem: MediaItem) = engine.ignorePlaylistEdit("replacing an item")
+
+    override fun replaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>) = engine.ignorePlaylistEdit("replacing items")
 
     override fun getAvailableCommands(): Player.Commands = withSkips(exo.availableCommands)
 

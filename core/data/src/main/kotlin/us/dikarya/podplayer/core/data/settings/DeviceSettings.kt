@@ -50,7 +50,11 @@ data class BackupStatus(
  * Settings that belong to this phone and are never backed up or restored: the backup folder (its permission
  * is per device), backup bookkeeping, the device id that tags episode actions for sync, and log bookkeeping.
  */
-class DeviceSettings(private val store: DataStore<Preferences>) {
+class DeviceSettings(
+    private val store: DataStore<Preferences>,
+    /** Told when a bookkeeping write failed (see [bestEffort]); the message names no URLs. */
+    private val onWriteFailed: (String, IOException) -> Unit = { _, _ -> },
+) {
     private val data: Flow<Preferences> = store.data.catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
 
     val backupStatus: Flow<BackupStatus> = data.map { prefs ->
@@ -69,7 +73,7 @@ class DeviceSettings(private val store: DataStore<Preferences>) {
     }
 
     /** [at]: when a copy was last written somewhere (null: unchanged). [failure]: null clears it. */
-    suspend fun recordBackup(at: Long?, failure: BackupFailure?) {
+    suspend fun recordBackup(at: Long?, failure: BackupFailure?) = bestEffort("the backup status") {
         store.edit {
             if (at != null) it[LAST_BACKUP_AT] = at
             if (failure == null) it.remove(LAST_BACKUP_ERROR) else it[LAST_BACKUP_ERROR] = failure.name
@@ -86,7 +90,7 @@ class DeviceSettings(private val store: DataStore<Preferences>) {
 
     suspend fun lastExitSeenAt(): Long = data.first()[LAST_EXIT_SEEN] ?: 0L
 
-    suspend fun setLastExitSeenAt(at: Long) {
+    suspend fun setLastExitSeenAt(at: Long) = bestEffort("the exit bookkeeping") {
         store.edit { it[LAST_EXIT_SEEN] = at }
     }
 
@@ -96,7 +100,7 @@ class DeviceSettings(private val store: DataStore<Preferences>) {
      */
     suspend fun currentEpisodeId(): Long? = data.first()[CURRENT_EPISODE]
 
-    suspend fun setCurrentEpisodeId(id: Long?) {
+    suspend fun setCurrentEpisodeId(id: Long?) = bestEffort("the loaded episode") {
         store.edit { if (id == null) it.remove(CURRENT_EPISODE) else it[CURRENT_EPISODE] = id }
     }
 
@@ -106,8 +110,22 @@ class DeviceSettings(private val store: DataStore<Preferences>) {
      */
     val autoDownloadStoppedAt: Flow<Long?> = data.map { it[AUTO_DOWNLOAD_STOPPED_AT] }.distinctUntilChanged()
 
-    suspend fun setAutoDownloadStoppedAt(at: Long?) {
+    suspend fun setAutoDownloadStoppedAt(at: Long?) = bestEffort("the storage-limit note") {
         store.edit { if (at == null) it.remove(AUTO_DOWNLOAD_STOPPED_AT) else it[AUTO_DOWNLOAD_STOPPED_AT] = at }
+    }
+
+    /**
+     * Bookkeeping the app can do without: a failed write (a full disk, for example) is reported and dropped, never
+     * thrown. These run from the app scope at start-up and from playback, so a throw there crashed the app at every
+     * launch while storage was full, and the owner couldn't open it to free space (audit BAK-1). Choices the owner
+     * makes ([setBackupFolder]) and the device id still throw.
+     */
+    private suspend inline fun bestEffort(what: String, write: () -> Unit) {
+        try {
+            write()
+        } catch (e: IOException) {
+            onWriteFailed("Couldn't save $what", e)
+        }
     }
 
     companion object {
@@ -121,12 +139,17 @@ class DeviceSettings(private val store: DataStore<Preferences>) {
         private val DEVICE_ID = stringPreferencesKey("device_id")
         private val LAST_EXIT_SEEN = longPreferencesKey("last_exit_seen_at")
 
-        fun create(scope: CoroutineScope, produceFile: () -> File): DeviceSettings = DeviceSettings(
+        fun create(
+            scope: CoroutineScope,
+            onWriteFailed: (String, IOException) -> Unit = { _, _ -> },
+            produceFile: () -> File,
+        ): DeviceSettings = DeviceSettings(
             PreferenceDataStoreFactory.create(
                 corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
                 scope = scope,
                 produceFile = produceFile,
             ),
+            onWriteFailed,
         )
     }
 }

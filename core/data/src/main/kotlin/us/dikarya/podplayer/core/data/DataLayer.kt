@@ -93,7 +93,8 @@ class DataLayer(
     val files: DataFiles by lazy(filesProvider)
 
     val settings: AppSettings = AppSettings.create(this.scope) { files.settingsFile }
-    val device: DeviceSettings = DeviceSettings.create(this.scope) { files.deviceSettingsFile }
+    val device: DeviceSettings =
+        DeviceSettings.create(this.scope, onWriteFailed = { message, e -> log.w(TAG, message, e) }) { files.deviceSettingsFile }
     val paths = MediaPaths { files.filesDir }
 
     private val _state = MutableStateFlow<DataState>(DataState.Opening)

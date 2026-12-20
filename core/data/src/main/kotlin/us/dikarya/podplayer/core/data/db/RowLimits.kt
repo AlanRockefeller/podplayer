@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.core.data.db
 
 import android.database.sqlite.SQLiteBlobTooBigException
+import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -27,7 +28,9 @@ import kotlinx.coroutines.withContext
  * - When a refresh is stored (FeedRepository.applyRefresh): [fit] drops the JSON extras, then cuts notes or the
  *   description, and the refresh reports how many rows it cut, as the parser does for a field over its cap.
  * - A row an older version stored is cut down by [repair], in plain SQL that never reads the row through a cursor:
- *   once on the upgrade to v6, and again whenever a library read meets a row too big to read ([repairingReads]).
+ *   once on the upgrade to v6, on every restored backup before its rows are checked ([repairInTransaction]; a
+ *   backup taken while DATA-1 had stored such a row is exactly the one its owner restores), and again whenever a
+ *   library read meets a row too big to read ([repairingReads]).
  */
 object RowLimits {
     /** Half of Android's default 2 MiB CursorWindow, so a row always fits with room to spare. */
@@ -81,17 +84,45 @@ object RowLimits {
      * the description), stopping as soon as the row fits. Reads only row ids through a cursor. Returns the number
      * of rows that were over the limit. Call it inside a transaction.
      */
-    fun repair(db: SupportSQLiteDatabase): Int =
-        repairTable(db, "feeds", bytesSql(FEED_TEXT_COLUMNS), FEED_STEPS) +
-            repairTable(db, "episodes", bytesSql(EPISODE_TEXT_COLUMNS), EPISODE_STEPS)
+    fun repair(db: SupportSQLiteDatabase): Int = repair(
+        ids = { sql -> db.query(sql).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
+        exec = db::execSQL,
+    )
 
-    private fun repairTable(db: SupportSQLiteDatabase, table: String, bytes: String, steps: List<String>): Int {
-        val ids = db.query("SELECT id FROM $table WHERE $bytes > $MAX_ROW_BYTES").use { cursor ->
-            buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
+    /**
+     * [repair] on a plain SQLite connection, in its own transaction: a restored backup's staged copy, checked outside
+     * Room (BackupManager). Run it only once the file's schema matched this version's, so the tables and columns exist
+     * and no trigger of the file's own runs on these updates.
+     */
+    internal fun repairInTransaction(db: SQLiteDatabase): Int {
+        db.beginTransaction()
+        try {
+            val cut = repair(
+                ids = { sql -> db.rawQuery(sql, null).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
+                exec = db::execSQL,
+            )
+            db.setTransactionSuccessful()
+            return cut
+        } finally {
+            db.endTransaction()
         }
+    }
+
+    private fun repair(ids: (String) -> List<Long>, exec: (String) -> Unit): Int =
+        repairTable(ids, exec, "feeds", bytesSql(FEED_TEXT_COLUMNS), FEED_STEPS) +
+            repairTable(ids, exec, "episodes", bytesSql(EPISODE_TEXT_COLUMNS), EPISODE_STEPS)
+
+    private fun repairTable(
+        query: (String) -> List<Long>,
+        exec: (String) -> Unit,
+        table: String,
+        bytes: String,
+        steps: List<String>,
+    ): Int {
+        val ids = query("SELECT id FROM $table WHERE $bytes > $MAX_ROW_BYTES")
         for (chunk in ids.chunked(CHUNK)) {
             val inList = chunk.joinToString(",")
-            for (step in steps) db.execSQL("UPDATE $table SET $step WHERE id IN ($inList) AND $bytes > $MAX_ROW_BYTES")
+            for (step in steps) exec("UPDATE $table SET $step WHERE id IN ($inList) AND $bytes > $MAX_ROW_BYTES")
         }
         return ids.size
     }

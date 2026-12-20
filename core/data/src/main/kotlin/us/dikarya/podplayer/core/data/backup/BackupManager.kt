@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.core.data.DataFiles
 import us.dikarya.podplayer.core.data.db.PodDatabase
 import us.dikarya.podplayer.core.data.db.PodDatabases
+import us.dikarya.podplayer.core.data.db.RowLimits
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.settings.AppSettings
 import us.dikarya.podplayer.core.data.settings.BackupFailure
@@ -396,7 +397,15 @@ class BackupManager internal constructor(
             }
         }
         val usable = runCatching {
-            RawDatabase.use(incoming, wal = false) { db -> SchemaCheck.describe(db) == referenceSchema() && SchemaCheck.valuesAreUsable(db, cancel) }
+            RawDatabase.use(incoming, wal = false) { db ->
+                if (SchemaCheck.describe(db) != referenceSchema()) return@use false
+                // DATA-1: rows a hostile feed stored too big to read are cut down as the v6 upgrade does, before the
+                // values are checked. An older backup was cut by its migration above; one of this version needs it
+                // here. What this can't cut (any other table, a feed's address) still fails the check below.
+                val cut = RowLimits.repairInTransaction(db)
+                if (cut > 0) log.w(TAG, "The backup had $cut feed or episode rows too big to read; they were cut down")
+                SchemaCheck.valuesAreUsable(db, cancel)
+            }
         }
         if (late()) return outOfTime()
         if (usable.getOrDefault(false) != true) {

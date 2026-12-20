@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.playback
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,6 +30,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.data.DataFiles
 import us.dikarya.podplayer.core.data.DataLayer
+import us.dikarya.podplayer.core.data.backup.StageResult
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.feed.FeedFormat
@@ -49,7 +52,7 @@ class RoomPlaybackStoreTest {
         scope.cancel()
     }
 
-    private fun open(): RoomPlaybackStore {
+    private fun open(start: Boolean = true): RoomPlaybackStore {
         val root = tmp.root
         val log = AppLog({ File(root, "logs") }, echo = false)
         data = DataLayer(
@@ -59,7 +62,7 @@ class RoomPlaybackStoreTest {
             log = log,
             filesProvider = { DataFiles.under(File(root, "app")) },
         )
-        data.start()
+        if (start) data.start()
         return RoomPlaybackStore(data, log, artwork = { null })
     }
 
@@ -99,5 +102,31 @@ class RoomPlaybackStoreTest {
         repos.feeds.unsubscribe(feedId)
         assertFalse(withTimeout(10_000) { gone.await() })
         assertEquals(null, store.episode(id))
+    }
+
+    /**
+     * BAK-8: a restore clears this phone's loaded episode while the library opens, because its id belongs to the
+     * replaced library. Playback asking before that, as the service does at start, must not get the old id: it would
+     * win over the restored Up Next whenever a restored episode has that id.
+     */
+    @Test
+    fun playbackNeverGetsTheReplacedLibrarysLoadedEpisode() = runBlocking {
+        open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        data.device.setCurrentEpisodeId(id)
+        val backup = ByteArrayOutputStream()
+        assertNull(data.backups.exportTo(backup))
+        assertTrue(data.restore { backup.toByteArray().inputStream() } is StageResult.Staged)
+        data.close()
+
+        // The next start: playback asks for the loaded episode before the library has opened.
+        val store = open(start = false)
+        val asked = async { store.currentEpisodeId() }
+        delay(300)
+        data.start()
+        assertNull(withTimeout(30_000) { asked.await() })
     }
 }

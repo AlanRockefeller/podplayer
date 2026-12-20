@@ -179,7 +179,36 @@ class ListImportViewModelTest {
         // The screen was left: its view model is cleared, which cancels its scope.
         vm.viewModelScope.cancel()
         held.complete(Unit)
-        eventually { runBlocking { env.repos.feeds.feeds().first().size } == 3 }
+        // Waits for the import's own last step, its summary line, so nothing still runs when the library closes.
+        eventually {
+            env.log.flush()
+            env.log.snapshot(1_000_000).joinToString("\n").contains("Import: 3 added, 0 already there, 0 refused")
+        }
+        assertEquals(3, env.repos.feeds.feeds().first().size)
+    }
+
+    /**
+     * UI1-7 follow-up: an import file now parses off the main thread; starting over (or a share, or another file)
+     * meanwhile drops that parse, so it can't put the old file's rows over what the owner did since.
+     */
+    @Test
+    fun aParseOvertakenByTheOwnerIsDropped() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("""{"format":"podplayer-import","version":1,"shows":[{"title":"Science Hour","feedUrl":"https://feeds.example.com/s.xml"}]}""")
+        val gate = java.util.concurrent.CountDownLatch(1)
+        env.parsing.gate = gate
+        val before = env.parsing.finished.get()
+        vm.findShows()
+        vm.startOver()
+        vm.onTextChange("Gardening")
+        env.parsing.gate = null
+        vm.findShows()
+        assertEquals(listOf("Gardening"), awaitState(vm.state) { it.rows.isNotEmpty() }.rows.map { it.label })
+        gate.countDown()
+        eventually { env.parsing.finished.get() > before }
+        eventually { true } // lets the main thread run what the parse resumed
+        assertEquals("the old file's rows never replace the new list", listOf("Gardening"), vm.state.value.rows.map { it.label })
     }
 
     /** UI1-5: a share arriving while an import subscribes waits for it; it is taken when the owner is done. */

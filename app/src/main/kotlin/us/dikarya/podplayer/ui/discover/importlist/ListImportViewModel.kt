@@ -107,6 +107,9 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     private val pacer = deps.importPacer()
     private var matcher: Job? = null
 
+    /** Reading or parsing a picked file or pasted import file; whatever the owner does next replaces it. */
+    private var reading: Job? = null
+
     val state: StateFlow<ListImportUiState> = combine(
         local,
         deps.online,
@@ -127,7 +130,8 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         if (local.value.subscribing) return
         val shared = deps.sharedText.value ?: return
         deps.sharedText.value = null
-        // A matcher still searching the old list has nothing left to match.
+        // A matcher still searching the old list, or a file still being read, has nothing left to do.
+        reading?.cancel()
         matcher?.cancel()
         local.update { ListImportUiState(text = shared.take(ImportLines.MAX_CHARS + 1)) }
     }
@@ -139,13 +143,18 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         return true
     }
 
-    fun onTextChange(text: String) = local.update { it.copy(text = text, problem = null) }
+    fun onTextChange(text: String) {
+        // A file still being read would replace what the owner is typing.
+        reading?.cancel()
+        local.update { it.copy(text = text, problem = null) }
+    }
 
     /** Splits the text into lines and starts matching them. */
     fun findShows() {
         val text = local.value.text
         if (ImportFile.looksLikeOne(text)) {
-            viewModelScope.launch { readFile(text.toByteArray()) }
+            reading?.cancel()
+            reading = viewModelScope.launch { readFile(text.toByteArray()) }
             return
         }
         // Every outline holds a feed address, perhaps with a token: none of it may be searched (UI1-1).
@@ -160,7 +169,8 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     /** A text or import file the owner picked or shared: read under the import file's size limit. */
     fun filePicked(open: () -> InputStream?) {
-        viewModelScope.launch {
+        reading?.cancel()
+        reading = viewModelScope.launch {
             val bytes = withContext(Dispatchers.IO) { readLimited(open) }
             when {
                 bytes == null -> fail(ListImportProblem.FileUnreadable)
@@ -337,6 +347,7 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     /** Back to the text field, keeping the text. */
     fun startOver() {
+        reading?.cancel()
         matcher?.cancel()
         local.update { ListImportUiState(text = it.text) }
     }

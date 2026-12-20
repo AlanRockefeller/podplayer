@@ -140,9 +140,21 @@ class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadAc
 class CountingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
     val dispatches = java.util.concurrent.atomic.AtomicInteger()
 
+    /** Blocks run so far. */
+    val finished = java.util.concurrent.atomic.AtomicInteger()
+
+    /** When set, blocks dispatched now wait for it before running: a parse held part-way. */
+    @Volatile
+    var gate: java.util.concurrent.CountDownLatch? = null
+
     override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
         dispatches.incrementAndGet()
-        Dispatchers.Default.dispatch(context, block)
+        val held = gate
+        Dispatchers.Default.dispatch(context) {
+            held?.await()
+            block.run()
+            finished.incrementAndGet()
+        }
     }
 }
 

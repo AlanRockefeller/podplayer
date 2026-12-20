@@ -22,8 +22,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.SQLiteMode
+import us.dikarya.podplayer.core.data.DataState
 import us.dikarya.podplayer.core.data.FEED_URL
 import us.dikarya.podplayer.core.data.TestClock
+import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.db.PodDatabase
 import us.dikarya.podplayer.core.data.db.RowLimits
 import us.dikarya.podplayer.core.data.episode
@@ -155,6 +157,32 @@ class OversizedRowTest {
         assertTrue(bytes("episodes", episodeText, episodeId) <= 1024L * 1024)
         assertNotNull(repos.feeds.get(id))
         assertNotNull(repos.episodes.get(episodeId))
+    }
+
+    /** The owner reads the app log, not logcat: a repair the library made on its own is written there. */
+    @Test
+    fun aRepairedReadIsWrittenToTheAppLog() = runBlocking {
+        val layers = TestLayers(File(tmp.root, "layer"), clock)
+        val layer = layers.open()
+        try {
+            val repos = layer.awaitRepositories()!!
+            val id = (repos.feeds.subscribe(FEED_URL, ownerTyped = false) as SubscribeResult.Subscribed).feedId
+            val database = (layer.state.value as DataState.Ready).database
+            database.openHelper.writableDatabase.execSQL(
+                "UPDATE feeds SET description = replace(hex(zeroblob(1500000)), '00', '$WIDE') WHERE id = $id",
+            )
+            // One show's page reads its whole row.
+            assertNotNull(repos.feeds.feed(id).first())
+            layers.log.flush()
+            val lines = layers.log.snapshot(1_000_000).joinToString("\n").lines()
+            val line = lines.singleOrNull { "too big to read" in it }
+            assertNotNull(lines.joinToString("\n"), line)
+            assertTrue(line!!, "repaired 1 rows" in line)
+            assertTrue(line, "example.com" !in line)
+        } finally {
+            layer.close()
+            layers.log.close()
+        }
     }
 
     @Test

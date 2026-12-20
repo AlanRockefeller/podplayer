@@ -9,7 +9,6 @@ package us.dikarya.podplayer.core.data.db
 import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
-import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -192,7 +191,6 @@ object RowLimits {
     }
 
     private const val CHUNK = 500
-    private const val TAG = "RowLimits"
 
     /**
      * For a library Flow: a row too big to read (DATA-1) is repaired and the query runs again, and any other read
@@ -205,11 +203,11 @@ object RowLimits {
             cause is CancellationException || cause !is SQLiteException -> false
             cause is SQLiteBlobTooBigException && attempt == 0L -> {
                 val repaired = runCatching { repair(db) }
-                Log.w(TAG, "A library read met a row too big to read; repaired ${repaired.getOrNull() ?: 0} rows")
+                db.rowLimitsLog("A library read met a row too big to read; repaired ${repaired.getOrNull() ?: 0} rows")
                 true
             }
             else -> {
-                Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); trying again")
+                db.rowLimitsLog("A library read failed (${cause.javaClass.simpleName}); trying again")
                 delay(RETRY_MS * (1L shl attempt.coerceAtMost(MAX_BACKOFF_STEPS.toLong()).toInt()))
                 true
             }

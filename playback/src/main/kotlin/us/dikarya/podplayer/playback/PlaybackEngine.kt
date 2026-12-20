@@ -164,6 +164,9 @@ class PlaybackEngine(
         }
     private var currentFeedId: Long? = null
 
+    /** The loaded episode's length as the library knows it (probed or from the feed), for [durationForRules]. */
+    private var currentKnownMs: Long? = null
+
     /**
      * The playlist's next episode and its saved position, read when it was put there: the move to it happens on
      * the player's thread without a chance to ask the store, and it must start where it was left.
@@ -289,8 +292,21 @@ class PlaybackEngine(
     }
 
     private fun clampToDuration(positionMs: Long): Long {
-        val duration = player.duration
-        return if (duration != C.TIME_UNSET && duration > 0) positionMs.coerceAtMost(duration) else positionMs
+        val duration = durationForRules()
+        return if (duration != null) positionMs.coerceAtMost(duration) else positionMs
+    }
+
+    /**
+     * The episode's length for our rules (98% played, holding skips and timestamps to the episode, the stored
+     * length): the longer of the player's and the library's (the download probe's, else the feed's). A stream's or
+     * part-download's length is Media3's estimate from the first frame's bitrate, which a VBR file or an inserted
+     * ad at another bitrate can make far too short (PLAY-4); a length too long only delays the 98% mark to the
+     * real end, which marks the episode played anyway.
+     */
+    private fun durationForRules(): Long? {
+        val reported = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val known = currentKnownMs?.takeIf { it > 0 }
+        return if (reported != null && known != null) maxOf(reported, known) else reported ?: known
     }
 
     fun skipBack() {
@@ -300,9 +316,7 @@ class PlaybackEngine(
 
     fun skipForward() {
         if (player.mediaItemCount == 0) return
-        val target = player.currentPosition + settings.skipForwardSeconds * 1000L
-        val duration = player.duration
-        seekWithCause(if (duration != C.TIME_UNSET && duration > 0) target.coerceAtMost(duration) else target, PositionCause.SkipForward)
+        seekWithCause(forwardSkipTarget(player.currentPosition, settings.skipForwardSeconds * 1000L, durationForRules()), PositionCause.SkipForward)
     }
 
     /**
@@ -474,6 +488,7 @@ class PlaybackEngine(
         // The new id and the new item together, with no suspension between: a Pause in between would save the old
         // episode's position under the new id. The durable id follows once the player holds the episode.
         adopt(episode.id, episode.feedId)
+        currentKnownMs = episode.durationMs
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -595,6 +610,7 @@ class PlaybackEngine(
         if (currentId != id) {
             markedPlayed = false
             pausedAt = null
+            currentKnownMs = null
         }
         currentId = id
         currentFeedId = feedId
@@ -727,6 +743,7 @@ class PlaybackEngine(
             // Another episode may have loaded meanwhile; its show is its own.
             if (currentId != newId) return@launch
             currentFeedId = episode?.feedId
+            currentKnownMs = episode?.durationMs
             applySpeed()
             // The next item was built with whatever artwork was cached then; fetch it if there was none.
             if (episode != null && player.currentMediaItem?.mediaMetadata?.artworkUri == null) {
@@ -773,7 +790,7 @@ class PlaybackEngine(
         val id = currentId ?: return null
         if (player.mediaItemCount == 0) return null
         val position = player.currentPosition
-        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val duration = durationForRules()
         lastSaveAt = clock.elapsedRealtime()
         val write = handoff.submit(on) { store.savePosition(id, position, duration) }
         checkNearlyFinished(id, position, duration)
@@ -858,7 +875,7 @@ class PlaybackEngine(
                 if (now - lastSaveAt >= SAVE_EVERY_MS) {
                     persist()
                 } else {
-                    currentId?.let { checkNearlyFinished(it, player.currentPosition, player.duration.takeIf { d -> d != C.TIME_UNSET && d > 0 }) }
+                    currentId?.let { checkNearlyFinished(it, player.currentPosition, durationForRules()) }
                 }
             }
             stepSleepTimer(now)
@@ -1032,6 +1049,13 @@ class PlaybackEngine(
         /** SPEC §10: "rewind N seconds after a pause longer than M minutes", only when turned on. */
         fun shouldRewindAfterPause(settings: PlaybackSettings, pausedForMs: Long): Boolean =
             settings.rewindAfterPause && pausedForMs >= settings.rewindAfterPauseMinutes * 60_000L
+
+        /** Where a forward skip of [skipMs] from [positionMs] lands, held to the episode's [durationMs] when known. */
+        internal fun forwardSkipTarget(positionMs: Long, skipMs: Long, durationMs: Long?): Long {
+            val target = positionMs + skipMs
+            // Already past it, the length was wrong (an estimate) and the real end is unknown: never skip backwards.
+            return if (durationMs != null && positionMs < durationMs) target.coerceAtMost(durationMs) else target
+        }
 
         const val TICK_MS = 250L
         const val SAVE_EVERY_MS = 10_000L

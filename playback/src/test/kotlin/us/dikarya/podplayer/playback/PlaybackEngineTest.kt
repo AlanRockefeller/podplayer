@@ -634,6 +634,32 @@ class PlaybackEngineTest {
 
     // --- Part-downloads (owner, 2026-12-01: play what's downloaded, then stream the rest) ---
 
+    // --- PLAY-4 (bug audit): a stream's estimated length never marks it played early or skips backwards ---
+
+    @Test
+    fun aStreamWhoseLengthWasEstimatedTooShortIsNotMarkedPlayedEarly() {
+        // Content-Length and a first frame at a higher bitrate (an inserted ad) make the estimate 100 s; the
+        // library knows 600 s (the feed's length, or the download probe's).
+        val h = harness().apply {
+            store.add(1, durationMs = 600_000); store.add(2); store.queue.value = listOf(1, 2)
+            sources.playerDurations[1] = 100_000
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(99_000)
+        h.engine.sessionPlayer.pause()
+        idle()
+        assertFalse("played at ${h.player.currentPosition} of an estimated 100 s", 1L in h.store.played)
+        assertTrue(h.store.actions.none { it.second == EpisodeActionKind.Played })
+    }
+
+    @Test
+    fun aForwardSkipNeverLandsBehindWhereItStarted() {
+        // Past an estimated end that was too short: the real end is unknown, so the skip isn't held to it.
+        assertEquals(140_000L, PlaybackEngine.forwardSkipTarget(110_000, 30_000, durationMs = 100_000))
+        assertEquals(100_000L, PlaybackEngine.forwardSkipTarget(90_000, 30_000, durationMs = 100_000))
+        assertEquals(120_000L, PlaybackEngine.forwardSkipTarget(90_000, 30_000, durationMs = null))
+    }
+
     // --- PLAY-5 (bug audit): only a file that can't be read falls back to the stream, and not for good ---
 
     @Test

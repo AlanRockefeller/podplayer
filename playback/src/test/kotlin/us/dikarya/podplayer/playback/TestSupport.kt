@@ -224,13 +224,19 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
     /** Episode ids whose part-download can't be joined to the stream (the file changed on the server). */
     val brokenSplices = mutableSetOf<Long>()
 
+    /**
+     * What the player takes an episode's length to be, when it differs from the library's (a stream whose length
+     * Media3 estimated from the first frame's bitrate).
+     */
+    val playerDurations = mutableMapOf<Long, Long>()
+
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val source = ItemSource.of(mediaItem) ?: error("an item without our tag reached the player")
         val id = source.episodeId
         val fromFile = source.file != null
         created += id to fromFile
         if (source.partial != null) spliced += id
-        val durationMs = store.episodes[id]?.durationMs ?: 600_000
+        val durationMs = playerDurations[id] ?: store.episodes[id]?.durationMs ?: 600_000
         val timeline = FakeTimeline(
             FakeTimeline.TimelineWindowDefinition.Builder()
                 .setUid(mediaItem.mediaId + "/" + fromFile)

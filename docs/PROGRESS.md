@@ -21,6 +21,60 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### Fix: the whole-codebase bug audit (2026-12-20)
+Owner: fix every bug in the audit's report (64 findings on `d2d5420`: 1 critical, 3 high, 20 medium, 40 low; the report
+itself, `BUG_REPORT.md`, is kept out of the repo). Six branches from `main`, one per group of files, plus this one, which
+merges them and does the fixes that needed two of them at once.
+- Done: 61 findings fixed, 6 of them only in part (below); 3 deferred to the owner (PLAY-3, FEED-9, JOBS-7; see
+  "Questions for owner"). Every fix has a regression test that failed for the finding's reason before the fix.
+  - `fix-audit-playback`: PLAY-1 (a controller's clear, remove, replace, move or empty set no longer ends, marks played
+    or unloads the episode), PLAY-2 (moving to another item starts it at its saved position), PLAY-4 to PLAY-9, DATA-5,
+    UI2-10 (the client polls only while a screen watches a playing episode).
+  - `fix-audit-data-feeds`: DATA-1 (rows capped at 1 MiB on store; refresh reads its target inside the try; library
+    Flows repair an unreadable row and retry other read failures; schema v6 cuts existing oversized rows), NET-2,
+    UI1-4 (schema v7: `feed_previous_urls`), FEED-2, FEED-8, DATA-7.
+  - `fix-audit-ui`: UI1-1 (text holding an address, or an OPML file, is never sent to Apple search), UI2-1 to UI2-4,
+    UI2-6 to UI2-9, UI1-5 to UI1-8, SBX-1 (debug manifest removes ui-tooling's exported PreviewActivity), SBX-2, SBX-3,
+    the app half of FEED-7.
+  - `fix-audit-feed-net`: NET-1, NET-3, FEED-1, FEED-3 to FEED-7.
+  - `fix-audit-jobs`: JOBS-1, JOBS-2, JOBS-4 to JOBS-6, JOBS-8, DATA-3, DATA-4.
+  - `fix-audit-backup`: BAK-1 to BAK-7, BAK-9 to BAK-11, the data half of BAK-8, UI1-3, the backup half of UI1-8,
+    TOOLS-1.
+  - `fix-audit-followups` (this branch): NET-1's known-size check wired into `DownloadRunner`; UI1-4's old addresses in
+    the show preview and list import; a restore cuts oversized rows down instead of refusing the backup (DATA-1 with
+    BAK-4); playback waits for the library before reading the current episode (BAK-8); a show being unsubscribed can't
+    have downloads queued (JOBS-8); row repairs go to the app log.
+  - Fixed only in part: JOBS-2 (an OutOfMemoryError is caught and the file refused, but a hostile atom size that fits in
+    memory is still allocated briefly); JOBS-8 (no sweep of `media/<id>` folders left by a killed process); DATA-7 (list
+    queries skip notes and descriptions, but download progress still re-reads list rows); NET-3 (only the /96 layout of
+    `64:ff9b:1::/48` is decoded); BAK-4 (generic schema and size checks only; CHECK constraints, defaults and
+    collations aren't compared); UI2-8 (the seek bar is disabled when the stream can't seek; the feed-duration fallback
+    is unchanged).
+- Tests added: about 150, across `ControllerPlaylistEditsTest`, `ControllerNextItemTest`, `ControllerPlaylistOrderTest`,
+  `ControllerRepeatModeTest`, `PlaybackClientTest`, `PlaybackUiStateTest`, `OversizedRowTest`, `OversizedRowRestoreTest`,
+  `MovedFeedAddressTest`, `ListColumnsTest`, `EpisodeMergeEquivalenceTest`, `ExportedActivitiesTest`, `SharedTextTest`,
+  `AppScopeTest`, `BackupWorkTest`, `ReconcileWithDiskTest`, `PlayerScreenUiTest`, `FilePickerMissingUiTest`, new cases
+  in existing suites (`PlaybackEngineTest`, `RoomPlaybackStoreTest`, `FeedRefresherTest`, `MigrationTest`,
+  `HostileBackupTest`, `BackupRoundTripTest`, `DatabaseOpenerTest`, `AppLogTest`, `RangeDownloaderTest`,
+  `AddressClassifierTest`, `FeedDatesTest`, `ShowNotesTest`, `WorkersTest`, `DownloadRunnerTest`, `AudioProbeTest`, the
+  view-model tests) and one Python test in `tools/`.
+- Deviations from the spec, and why:
+  - Repeat and shuffle are pinned off and no longer offered to controllers (PLAY-7): SPEC §10's "finishing marks played,
+    removes and advances" can't hold with repeat on.
+  - A feed row over the size cap is cut down and logged rather than refused with the last good copy kept (DATA-1),
+    like the parser's per-field caps.
+  - `appScope` now has an exception handler: in release builds a failed background coroutine is logged instead of
+    ending the process; debug builds still crash on anything that isn't an I/O or database error (BAK-1).
+- Manual checks for the owner:
+  - From a watch or another media app, skip to the next Up Next item: it starts at its saved position, and "clear
+    playlist" leaves the episode loaded and unplayed.
+  - Paste "Your RSS link: https://…" into Discover or Import a list: it is refused, not searched.
+  - Settings › Back up, then rotate the phone mid-backup: the buttons stay disabled until it ends.
+  - Play an episode until it fails (for example airplane mode on a stream): the player shows Play and says why.
+  - The debug build still shows Compose previews in Android Studio (only the exported PreviewActivity was removed).
+- PR: branches `fix-audit-playback`, `fix-audit-data-feeds`, `fix-audit-ui`, `fix-audit-feed-net`, `fix-audit-jobs`,
+  `fix-audit-backup`, then `fix-audit-followups` (merge it last; it contains the other six).
+
 ### Fix: the Home tab reopened the episode (2026-12-02)
 Owner: from an episode or any other page, the Home button in the bottom bar must always go back to Home.
 - Done: the Home tab used the shared tab navigation, which saves and restores each tab's pages, so after opening an
@@ -2337,6 +2391,30 @@ Result:
 
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
+- From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
+  - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
+    starts from the beginning. Use them, or should a resumed 98% episode move on to the next one?
+  - FEED-9 (deferred): an item with a new GUID can still claim an older same-title row (with its download and played
+    mark). Tightening "a day either way" to about 14 hours helps dated feeds; undated host moves look exactly like an
+    undated daily show. Which wins? Should a download be marked stale when a match changes the enclosure URL?
+  - JOBS-7 (deferred, also question 15 of the audit): a 200 with no length cut off by a clean close counts as complete.
+  - PLAY-1: a controller's remove, replace, clear and move are ignored entirely. Should removing the next item take it
+    out of Up Next instead? PLAY-2: `seekTo(index, position)` with an explicit position still starts there.
+  - PLAY-4: the longer of the player's and the library's length drives the 98% mark, with no threshold.
+  - PLAY-5: a finished download now leaves the broken-files set, so "a failed splice streams for the rest of the
+    session" no longer holds once the file is downloaded again.
+  - FEED-2: a dated episode published between subscribing and a late first refresh is skipped when the feed also has
+    undated items. NET-2: a move to another scheme, host or port (http→https included) is stored without credentials.
+  - NET-3: block all of `64:ff9b:1::/48` (cuts off IPv4-only hosts on such networks) or keep decoding only /96?
+  - FEED-3: mailto links with fields other than subject/body now show as text. FEED-5: IST is read as India time.
+    FEED-6: keep a date whose zone can't be read, as UTC?
+  - BAK-2: a staged restore found broken at start is dropped and only logged; show a message? BAK-5: validation
+    stops at 10 minutes, reported as "too large". BAK-7: exports in the backup folder are still offered for restore.
+    BAK-9: up to 3 damaged plus 3 replaced copies are kept.
+  - JOBS-4: retry backoff still grows with every stop, so 13 real failures can exceed the "about a day" message;
+    asking again restarts the count. JOBS-8: a persisted "being removed" marker needs a schema change (the in-memory
+    one is lost on a crash); sweep `media/<id>` folders with no show?
+  - UI2-8: should the seek bar fall back to the feed's duration while the stream's is unknown (current) or not?
 - From the CodeRabbit/Codex review (2026-12-01); none blocks anything, the code stays as it is until answered:
   - Home: with only kept-aside episodes, should the "find a show" message stay below Continue and Starred?
   - Bluetooth: until settings load after a cold start, a Play from any device is ignored (fail closed). Accept, or

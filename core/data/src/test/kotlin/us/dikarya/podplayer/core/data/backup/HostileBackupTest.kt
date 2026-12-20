@@ -273,4 +273,45 @@ class HostileBackupTest {
         layer = layers.open()
         assertEquals(1, layer.awaitRepositories()!!.feeds.feeds().first().size)
     }
+
+    @Test
+    fun valuesThatCantBeReadBackAreRefused() {
+        // Audit BAK-4: these passed validation, then crashed every screen that read them, with no Damaged dialog.
+        // A row bigger than Android's 2 MiB CursorWindow (SQLiteBlobTooBigException on SELECT *); a backup taken
+        // while a feed had stored one would carry it.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(BackupArchive.DATABASE, tamperedDatabase("UPDATE feeds SET description = hex(zeroblob(1500000))")),
+        )
+        // A BLOB where the app reads text ("Unable to convert BLOB to string").
+        refused(RestoreProblem.UnexpectedContent, with(BackupArchive.DATABASE, tamperedDatabase("UPDATE feeds SET title = x'00ff'")))
+    }
+
+    @Test
+    fun schemaDifferencesTheColumnListDoesntShowAreRefused() {
+        // Audit BAK-4: pragma_table_info leaves out generated columns, and the partial flag of an index was ignored.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(BackupArchive.DATABASE, tamperedDatabase("ALTER TABLE feeds ADD COLUMN shout TEXT GENERATED ALWAYS AS (upper(title)) VIRTUAL")),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase(
+                    "DROP INDEX index_episodes_feedId_guid",
+                    "CREATE INDEX index_episodes_feedId_guid ON episodes (feedId, guid) WHERE guid IS NOT NULL",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun checkingABackupThatRunsOutOfTimeIsRefused() = runBlocking {
+        // Audit BAK-5: only reading the archive had a deadline; the integrity check, migration and value checks then
+        // ran without one while holding the backup lock.
+        layer.close()
+        layer = layers.open(BackupLimits(maxValidateMs = 0))
+        refused(RestoreProblem.TooLarge, zip(good.toList()))
+    }
 }

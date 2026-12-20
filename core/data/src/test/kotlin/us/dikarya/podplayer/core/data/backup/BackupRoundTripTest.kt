@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -217,6 +218,82 @@ class BackupRoundTripTest {
         assertEquals(BackupFailure.FolderUnreachable, layer.device.backupStatusNow().lastFailure)
         // The local copy counts as a backup for the daily schedule.
         assertEquals(clock.now, layer.device.backupStatusNow().lastBackupAt)
+        layer.close()
+    }
+
+    @Test
+    fun aRestoreClearsThisPhonesLoadedEpisode() = runBlocking {
+        // Audit BAK-8: the loaded episode's id belongs to the replaced library. Kept, it won over the restored Up Next
+        // whenever some restored episode happened to have that id.
+        val first = layers.open()
+        val repos = first.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe(FEED_URL, false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..2).map { episode(it) }))
+        assertNull(first.backups.backupNow().problem)
+        first.device.setCurrentEpisodeId(repos.episodes.forFeed(feedId).first().first().id)
+        clock.advance(60_000)
+        assertTrue(first.restore(first.backups.candidates().first()) is StageResult.Staged)
+        first.close()
+
+        val second = layers.open()
+        second.awaitRepositories()!!
+        assertNull(second.device.currentEpisodeId())
+        second.close()
+    }
+
+    @Test
+    fun aSecondRestoreCantUndoOneAlreadyStaged() = runBlocking {
+        // Audit UI1-3: a second restore queued on the backup mutex cleared the first one's staged files just before
+        // the app restarted, so the confirmed restore was silently dropped.
+        val layer = layers.open()
+        layer.awaitRepositories()!!.feeds.subscribe(FEED_URL, false)
+        val out = ByteArrayOutputStream()
+        assertNull(layer.backups.exportTo(out))
+        clock.advance(60_000)
+        assertTrue(layer.restore { out.toByteArray().inputStream() } is StageResult.Staged)
+        val staged = layers.files.stagedDatabase.readBytes()
+
+        val garbage = layer.restore { "not a backup".byteInputStream() }
+        val good = layer.restore { out.toByteArray().inputStream() }
+        assertEquals(StageResult.Refused(RestoreProblem.RestartPending), garbage)
+        assertEquals(StageResult.Refused(RestoreProblem.RestartPending), good)
+        assertTrue(layers.files.pendingRestoreMarker.exists())
+        assertArrayEquals(staged, layers.files.stagedDatabase.readBytes())
+        layer.close()
+    }
+
+    @Test
+    fun theNewBackupSurvivesRotationWhenOlderNamesCarryLaterTimes() = runBlocking {
+        // Audit BAK-3: with three local names stamped later than now (the clock ran ahead, then was corrected), each
+        // new backup was rotated out straight after it was written, while Settings said "Last backup: today".
+        val layer = layers.open()
+        layer.awaitRepositories()!!
+        val local = layers.files.localBackupsDir.apply { mkdirs() }
+        (1..3).forEach { File(local, BackupNames.create(clock.now + it * DAY)).writeText("from the future") }
+        val report = layer.backups.backupNow()
+        assertTrue(report.appStorage)
+        assertTrue(local.list()!!.toList().toString(), File(local, report.name!!).exists())
+        assertEquals(3, local.list()!!.count { BackupNames.parse(it) != null })
+        layer.close()
+    }
+
+    @Test
+    fun anExportSavedInTheBackupFolderIsNeverRotatedButIsOffered() = runBlocking {
+        // Audit BAK-7: the export's suggested name matched the rotation pattern, so a "keep this one" export saved
+        // in the backup folder was deleted after seven daily backups.
+        val layer = layers.open()
+        layer.awaitRepositories()!!
+        layer.device.setBackupFolder(layers.ownerFolder.path, "Backups")
+        val export = File(layers.ownerFolder, BackupNames.createExport(clock.now))
+        export.outputStream().use { assertNull(layer.backups.exportTo(it)) }
+        repeat(8) {
+            clock.advance(DAY)
+            assertNull(layer.backups.backupNow().problem)
+        }
+        assertTrue(export.exists())
+        assertEquals(7, layers.ownerFolder.list()!!.count { BackupNames.parse(it) != null })
+        // Still offered when the library is damaged and Settings can't be reached.
+        assertTrue(layer.backups.candidates().any { it.name == export.name })
         layer.close()
     }
 }

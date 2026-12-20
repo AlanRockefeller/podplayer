@@ -6,11 +6,14 @@
 
 package us.dikarya.podplayer.ui.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +42,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
+import java.io.OutputStream
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,13 +63,82 @@ import us.dikarya.podplayer.core.data.backup.FolderOutcome
 import us.dikarya.podplayer.core.data.backup.RestoreProblem
 import us.dikarya.podplayer.core.data.backup.SafBackupFolder
 import us.dikarya.podplayer.core.data.backup.StageResult
+import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.settings.BackupFailure
 import us.dikarya.podplayer.core.data.settings.BackupStatus
 import us.dikarya.podplayer.restartApp
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
 
 /** A short result shown under the buttons. */
-private class Notice(@param:StringRes val text: Int, val isError: Boolean)
+internal class Notice(@param:StringRes val text: Int, val isError: Boolean)
+
+/**
+ * One backup or restore action at a time, and its result, held for the whole process (audit UI1-3). The work runs in
+ * the app scope and outlives the screen, so its busy flag and notice must too: kept in composition, they were lost on
+ * a rotation or when leaving Settings, which enabled the buttons again mid-operation.
+ */
+internal class BackupWork(private val scope: CoroutineScope, private val log: AppLog) {
+    data class State(val busy: Boolean = false, val notice: Notice? = null)
+
+    private val _state = MutableStateFlow(State())
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    /**
+     * Runs [block] in the app scope unless an action is already running, and returns whether it started. What
+     * [block] returns becomes the notice; if it throws, [failed] does.
+     */
+    fun start(failed: Notice = Notice(R.string.backup_failed, true), block: suspend () -> Notice?): Boolean {
+        while (true) {
+            val current = _state.value
+            if (current.busy) return false
+            if (_state.compareAndSet(current, State(busy = true))) break
+        }
+        scope.launch(Dispatchers.IO) {
+            var result: Notice? = failed
+            try {
+                result = block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.w("Backup", "Backup action failed", e)
+            } finally {
+                _state.value = State(busy = false, notice = result)
+            }
+        }
+        return true
+    }
+
+    /** Shows [notice] when nothing is running, for problems found before any work starts. */
+    fun show(notice: Notice) {
+        _state.update { if (it.busy) it else State(notice = notice) }
+    }
+}
+
+/**
+ * Opens a system picker. False when the phone has no app for it (DocumentsUI disabled on some managed or stripped-down
+ * devices), which would otherwise crash the app (audit UI1-8).
+ */
+internal fun <I> ActivityResultLauncher<I>.launchIfPossible(input: I): Boolean = try {
+    launch(input)
+    true
+} catch (_: ActivityNotFoundException) {
+    false
+}
+
+/**
+ * Writes an export into the document the owner just created with the picker. When the export fails, or throws, the
+ * document is deleted with [discard], so no partial file is left behind (audit BAK-7). Returns the problem, or null
+ * when the export was written.
+ */
+internal suspend fun exportInto(open: () -> OutputStream?, export: suspend (OutputStream) -> BackupProblem?, discard: () -> Unit): BackupProblem? {
+    var problem: BackupProblem? = BackupProblem.WriteFailed
+    try {
+        problem = (open() ?: throw IOException("can't open the export file")).use { export(it) }
+    } finally {
+        if (problem != null) runCatching { discard() }
+    }
+    return problem
+}
 
 private fun BackupReport.notice(): Notice = when {
     problem == BackupProblem.DatabaseNotReady -> Notice(R.string.backup_not_ready, true)
@@ -78,6 +157,7 @@ internal fun RestoreProblem.text(): Int = when (this) {
     RestoreProblem.UnexpectedContent -> R.string.restore_unexpected
     RestoreProblem.Unreadable -> R.string.restore_unreadable
     RestoreProblem.SafetyBackupFailed -> R.string.restore_safety_failed
+    RestoreProblem.RestartPending -> R.string.restore_restart_pending
 }
 
 internal fun formatTime(context: Context, at: Long): String = DateUtils.formatDateTime(
@@ -131,23 +211,17 @@ fun BackupSection() {
     val status by data.device.backupStatus.collectAsStateWithLifecycle(BackupStatus())
     val state by data.state.collectAsStateWithLifecycle()
     val ready = state is DataState.Ready
-    var busy by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<Notice?>(null) }
+    val backupWork = graph.backupWork
+    val operation by backupWork.state.collectAsStateWithLifecycle()
+    val busy = operation.busy
     var restoreFrom by remember { mutableStateOf<Uri?>(null) }
 
     fun work(block: suspend () -> Notice?) {
-        busy = true
-        notice = null
-        graph.appScope.launch(Dispatchers.IO) {
-            val result = try {
-                block()
-            } catch (e: Exception) {
-                graph.log.w("Backup", "Backup action failed", e)
-                Notice(R.string.backup_failed, true)
-            }
-            notice = result
-            busy = false
-        }
+        backupWork.start(block = block)
+    }
+
+    fun <I> ActivityResultLauncher<I>.open(input: I) {
+        if (!launchIfPossible(input)) backupWork.show(Notice(R.string.backup_no_file_picker, true))
     }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -169,8 +243,12 @@ fun BackupSection() {
     val exportTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             work {
-                val out = context.contentResolver.openOutputStream(uri) ?: throw IOException("can't open the export file")
-                val problem = out.use { data.backups.exportTo(it) }
+                val resolver = context.contentResolver
+                val problem = exportInto(
+                    open = { resolver.openOutputStream(uri) },
+                    export = { data.backups.exportTo(it) },
+                    discard = { DocumentsContract.deleteDocument(resolver, uri) },
+                )
                 if (problem == null) Notice(R.string.backup_exported, false) else BackupReport(null, false, FolderOutcome.NotChosen, problem).notice()
             }
         }
@@ -214,16 +292,17 @@ fun BackupSection() {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val folderLabel = if (status.folderUri == null) R.string.backup_choose_folder else R.string.backup_change_folder
-            SettingsButton(folderLabel, enabled = !busy && ready) { pickFolder.launch(null) }
+            SettingsButton(folderLabel, enabled = !busy && ready) { pickFolder.open(null) }
             SettingsButton(R.string.backup_now, enabled = !busy && ready) { work { data.backups.backupNow().notice() } }
             SettingsButton(R.string.backup_export, enabled = !busy && ready) {
-                exportTo.launch(BackupNames.create(System.currentTimeMillis()))
+                // Not a backup's name: rotation must never delete an export saved into the backup folder (audit BAK-7).
+                exportTo.open(BackupNames.createExport(System.currentTimeMillis()))
             }
             SettingsButton(R.string.backup_restore, enabled = !busy) {
-                pickBackup.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
+                pickBackup.open(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
             }
         }
-        val shown = if (busy) Notice(R.string.backup_working, false) else notice
+        val shown = if (busy) Notice(R.string.backup_working, false) else operation.notice
         shown?.let {
             Text(
                 stringResource(it.text),

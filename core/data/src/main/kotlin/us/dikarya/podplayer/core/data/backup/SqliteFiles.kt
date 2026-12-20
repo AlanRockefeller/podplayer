@@ -8,6 +8,7 @@ package us.dikarya.podplayer.core.data.backup
 
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.os.CancellationSignal
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 import java.io.IOException
@@ -51,11 +52,12 @@ sealed interface Health {
 
 /** SPEC §7: integrity check on start (and on every backup before it is restored). */
 internal object IntegrityCheck {
-    fun check(file: File, wal: Boolean = true): Health {
+    /** [cancel] stops the check part-way (a restore's deadline); it then reports the file as damaged. */
+    fun check(file: File, wal: Boolean = true, cancel: CancellationSignal? = null): Health {
         if (!file.exists()) return Health.Missing
         return try {
             RawDatabase.use(file, wal) { db ->
-                val result = db.rawQuery("PRAGMA integrity_check(20)", null).use { c ->
+                val result = db.rawQuery("PRAGMA integrity_check(20)", null, cancel).use { c ->
                     buildList { while (c.moveToNext()) add(c.getString(0) ?: "") }
                 }
                 if (result == listOf("ok")) Health.Healthy(db.version) else Health.Damaged(result.joinToString("; ").take(500))
@@ -70,12 +72,21 @@ internal object IntegrityCheck {
 /**
  * Describes a database's structure the way Room's own validation sees it (tables, columns with type, not-null
  * and primary key, foreign keys, indexes) plus every view and trigger and Room's identity hash, so a restored
- * file can be compared with a fresh database made by this version of the app. Table names come from the file,
- * so they are only ever passed as bound arguments.
+ * file can be compared with a fresh database made by this version of the app. Also hidden and generated columns
+ * (where SQLite can list them) and partial indexes, which Room's view leaves out (audit BAK-4). CHECK constraints
+ * and defaults aren't compared: that needs the schema's SQL text, which differs between a migrated library and a
+ * fresh one. Table names come from the file, so they are only ever passed as bound arguments.
  */
 internal object SchemaCheck {
     fun describe(db: SQLiteDatabase): Set<String> {
         val out = sortedSetOf<String>()
+        // pragma_table_xinfo (with generated columns) needs SQLite 3.26; Android 10 has 3.22, which can't read a file
+        // with generated columns at all. The reference is described on the same phone, so both sides match.
+        val columnList = if (sqliteAtLeast(db, 3, 26)) {
+            "SELECT name, upper(type), \"notnull\", pk, hidden FROM pragma_table_xinfo(?)"
+        } else {
+            "SELECT name, upper(type), \"notnull\", pk, 0 FROM pragma_table_info(?)"
+        }
         val objects = db.rawQuery(
             "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name <> 'android_metadata'",
             null,
@@ -83,20 +94,22 @@ internal object SchemaCheck {
         for ((type, name, table) in objects) {
             out += "$type $name on $table"
             if (type != "table") continue
-            db.rawQuery("SELECT name, upper(type), \"notnull\", pk FROM pragma_table_info(?)", arrayOf(name)).use { c ->
-                while (c.moveToNext()) out += "column $name.${c.getString(0)} ${c.getString(1)} notnull=${c.getInt(2)} pk=${c.getInt(3)}"
+            db.rawQuery(columnList, arrayOf(name)).use { c ->
+                while (c.moveToNext()) {
+                    out += "column $name.${c.getString(0)} ${c.getString(1)} notnull=${c.getInt(2)} pk=${c.getInt(3)} hidden=${c.getInt(4)}"
+                }
             }
             db.rawQuery("SELECT \"table\", \"from\", \"to\", on_delete FROM pragma_foreign_key_list(?)", arrayOf(name)).use { c ->
                 while (c.moveToNext()) out += "fk $name.${c.getString(1)} -> ${c.getString(0)}.${c.getString(2)} ${c.getString(3)}"
             }
-            val indexes = db.rawQuery("SELECT name, \"unique\" FROM pragma_index_list(?)", arrayOf(name)).use { c ->
-                buildList { while (c.moveToNext()) add(c.getString(0) to c.getInt(1)) }
+            val indexes = db.rawQuery("SELECT name, \"unique\", partial FROM pragma_index_list(?)", arrayOf(name)).use { c ->
+                buildList { while (c.moveToNext()) add(Triple(c.getString(0), c.getInt(1), c.getInt(2))) }
             }
-            for ((index, unique) in indexes) {
+            for ((index, unique, partial) in indexes) {
                 val columns = db.rawQuery("SELECT name FROM pragma_index_info(?) ORDER BY seqno", arrayOf(index)).use { c ->
                     buildList { while (c.moveToNext()) add(c.getString(0)) }
                 }
-                out += "index $name.$index unique=$unique (${columns.joinToString()})"
+                out += "index $name.$index unique=$unique partial=$partial (${columns.joinToString()})"
             }
         }
         if (objects.any { it.second == "room_master_table" }) {
@@ -116,20 +129,61 @@ internal object SchemaCheck {
     )
 
     /**
-     * Values that pass SQLite's own checks but would crash the app when read: enum names this version doesn't
-     * know, and rows pointing at rows that don't exist. Run only after [describe] matched, so the tables and
-     * columns here exist.
+     * The biggest row Android can read back: a row must fit in one 2 MiB CursorWindow, with room for the window's
+     * own bookkeeping. A bigger one throws SQLiteBlobTooBigException on every read.
      */
-    fun valuesAreUsable(db: SQLiteDatabase): Boolean {
+    const val MAX_ROW_BYTES = 2L * 1024 * 1024 - 64 * 1024
+
+    /**
+     * Values that pass SQLite's own checks but would crash the app when read: enum names this version doesn't
+     * know, rows pointing at rows that don't exist, rows too big for a CursorWindow, and BLOBs where the app reads
+     * text or numbers (audit BAK-4). Run only after [describe] matched, so the tables and columns here exist.
+     * [cancel] stops the scans part-way (a restore's deadline) with an OperationCanceledException.
+     */
+    fun valuesAreUsable(db: SQLiteDatabase, cancel: CancellationSignal? = null): Boolean {
         for ((table, column, names) in enumColumns) {
             val placeholders = names.joinToString(",") { "?" }
-            val bad = db.rawQuery("SELECT COUNT(*) FROM $table WHERE $column NOT IN ($placeholders)", names.toTypedArray()).use { c ->
+            val bad = db.rawQuery("SELECT COUNT(*) FROM $table WHERE $column NOT IN ($placeholders)", names.toTypedArray(), cancel).use { c ->
                 c.moveToFirst()
                 c.getLong(0)
             }
             if (bad > 0) return false
         }
-        return db.rawQuery("PRAGMA foreign_key_check", null).use { !it.moveToFirst() }
+        if (!rowsAreReadable(db, cancel)) return false
+        return db.rawQuery("PRAGMA foreign_key_check", null, cancel).use { !it.moveToFirst() }
+    }
+
+    /** One scan per table: no row over [MAX_ROW_BYTES], and no BLOB in a column not declared BLOB. */
+    private fun rowsAreReadable(db: SQLiteDatabase, cancel: CancellationSignal?): Boolean {
+        val tables = db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+            null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        for (table in tables) {
+            val columns = db.rawQuery("SELECT name, upper(type) FROM pragma_table_info(?)", arrayOf(table)).use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
+            }
+            if (columns.isEmpty()) continue
+            // Lengths in bytes: a CAST to BLOB gives text's UTF-8 bytes, which is what the window stores.
+            val size = columns.joinToString(" + ") { (name, _) -> "COALESCE(length(CAST(${quote(name)} AS BLOB)), 0)" }
+            val blobs = columns.filter { (_, type) -> type != "BLOB" }.map { (name, _) -> "typeof(${quote(name)}) = 'blob'" }
+            val anyBlob = if (blobs.isEmpty()) "0" else "SUM(CASE WHEN ${blobs.joinToString(" OR ")} THEN 1 ELSE 0 END)"
+            val ok = db.rawQuery("SELECT COALESCE(MAX($size), 0), COALESCE($anyBlob, 0) FROM ${quote(table)}", null, cancel).use { c ->
+                c.moveToFirst()
+                c.getLong(0) <= MAX_ROW_BYTES && c.getLong(1) == 0L
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    private fun quote(identifier: String) = "\"" + identifier.replace("\"", "\"\"") + "\""
+
+    private fun sqliteAtLeast(db: SQLiteDatabase, major: Int, minor: Int): Boolean {
+        val version = db.rawQuery("SELECT sqlite_version()", null).use { if (it.moveToFirst()) it.getString(0) else "" }
+        val parts = version.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size < 2) return false
+        return parts[0] > major || parts[0] == major && parts[1] >= minor
     }
 }
 

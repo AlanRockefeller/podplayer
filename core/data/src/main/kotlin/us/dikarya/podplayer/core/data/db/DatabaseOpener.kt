@@ -88,7 +88,10 @@ internal object DatabaseOpener {
             throw e
         }
         marker.delete()
-        dir.listFiles { f -> f.name.endsWith(".db") }
+        // Each kind ("replaced-", "damaged-") is pruned on its own: restores must never push out the damaged library
+        // Start fresh kept, which may hold data newer than any backup (audit BAK-9).
+        val kind = name.substringBefore('-', missingDelimiterValue = "").let { if (it.isEmpty()) "" else "$it-" }
+        dir.listFiles { f -> f.name.endsWith(".db") && f.name.startsWith(kind) }
             ?.sortedByDescending { it.lastModified() }
             ?.drop(keep)
             // Side files first, so an interrupted prune never leaves a database without its log.
@@ -131,7 +134,11 @@ internal object DatabaseOpener {
 internal object PendingRestore {
     class Applied(val settingsJson: String?)
 
-    fun apply(files: DataFiles, now: Long): Applied? {
+    /**
+     * Applies a staged restore, or returns null when there is none. [onDropped] is told when a staged database
+     * isn't a usable library and was dropped, leaving the current library in place.
+     */
+    fun apply(files: DataFiles, now: Long, onDropped: (String) -> Unit = {}): Applied? {
         if (!files.pendingRestoreMarker.exists()) {
             // Leftovers of a staging that never finished.
             files.restoreDir.listFiles()?.forEach { it.delete() }
@@ -139,6 +146,16 @@ internal object PendingRestore {
         }
         val staged = files.stagedDatabase
         if (staged.exists()) {
+            // Staging validated this file completely, so anything else means it didn't reach the disk whole, e.g. a
+            // power loss kept the marker's rename but not the data (audit BAK-2). A 0-byte file would otherwise
+            // open as a fresh, empty library in place of the owner's. It can never become good, so it is dropped.
+            val health = IntegrityCheck.check(staged, wal = false)
+            if (health !is Health.Healthy || health.userVersion < 1) {
+                onDropped(if (health is Health.Damaged) health.reason else "no library in the staged file")
+                files.restoreDir.listFiles()?.filter { it != files.pendingRestoreMarker }?.forEach { it.delete() }
+                files.pendingRestoreMarker.delete()
+                return null
+            }
             val db = files.databaseFile
             db.parentFile?.mkdirs()
             // The library being replaced is kept (a safety backup was also written when staging).

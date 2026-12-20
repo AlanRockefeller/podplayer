@@ -23,6 +23,7 @@ only stored, never run. Python 3.8+, standard library only; needs `adb` on PATH 
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -173,11 +174,12 @@ def iso_utc(epoch_ms):
 
 
 def write_marks(db_path, out, history, favorites, stars):
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     by_title = {}
     query = "SELECT e.title, e.publishedAt, f.title, f.url FROM episodes e JOIN feeds f ON f.id = e.feedId"
-    for title, published, show, url in db.execute(query):
-        by_title.setdefault(norm(title), []).append((published, show, url))
+    # closing(): a connection's own "with" only ends a transaction; it never closes the connection.
+    with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
+        for title, published, show, url in db.execute(query):
+            by_title.setdefault(norm(title), []).append((published, show, url))
 
     rows = []
     if history:

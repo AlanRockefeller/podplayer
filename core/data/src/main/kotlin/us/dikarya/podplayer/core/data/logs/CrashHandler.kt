@@ -35,6 +35,9 @@ class CrashHandler(
         val policy = StrictMode.allowThreadDiskWrites()
         try {
             writeCrashFile(thread, error)
+            // The lines logged just before the crash are usually the useful ones: let the writer put them down first,
+            // briefly, since the platform handler ends the process (audit BAK-11).
+            log.flush(DRAIN_MS)
             log.logNow(AppLog.Level.Error, "Crash", "Uncaught exception on thread ${thread.name}", error)
         } catch (_: Throwable) {
             // Never let the crash handler crash.
@@ -78,6 +81,7 @@ class CrashHandler(
 
     companion object {
         const val KEEP = 10
+        private const val DRAIN_MS = 1_000L
         private const val MAX_BYTES = 256 * 1024
         private val stamp = DateTimeFormatter.ISO_INSTANT
         private val fileStamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)

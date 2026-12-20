@@ -439,4 +439,40 @@ class DatabaseOpenerTest {
         assertEquals(2, again.awaitRepositories()!!.feeds.feeds().first().size)
         again.close()
     }
+
+    @Test
+    fun anEmptyStagedDatabaseNeverReplacesTheLibrary() = runBlocking {
+        // Audit BAK-2: after a power loss the marker's rename can survive while the staged file's data doesn't. The
+        // 0-byte file passed as a fresh database and the library opened empty.
+        libraryWithABackup()
+        val f = layers.files
+        f.restoreDir.mkdirs()
+        f.stagedDatabase.writeBytes(ByteArray(0))
+        f.stagedSettings.writeText("{}")
+        f.pendingRestoreMarker.writeText("1")
+
+        val layer = layers.open()
+        assertEquals(1, layer.awaitRepositories()!!.feeds.feeds().first().size)
+        assertFalse("the useless restore is dropped", f.pendingRestoreMarker.exists())
+        assertFalse(f.stagedDatabase.exists())
+        layer.close()
+    }
+
+    @Test
+    fun restoresNeverPruneTheDamagedLibraryKeptByStartFresh() {
+        // Audit BAK-9: replaced and damaged libraries shared one keep-3 prune, so three restores deleted the damaged
+        // copy Start fresh kept, possibly the only one with data newer than the last backup.
+        val dir = File(tmp.root, "aside")
+        val db = File(tmp.root, "lib.db")
+        db.writeText("damaged")
+        DatabaseOpener.keepAside(db, dir, "damaged-1.db")
+        File(dir, "damaged-1.db").setLastModified(1_000L)
+        for (n in 2..5) {
+            db.writeText("replaced $n")
+            DatabaseOpener.keepAside(db, dir, "replaced-$n.db")
+            File(dir, "replaced-$n.db").setLastModified(n * 1_000_000L)
+        }
+        assertEquals("damaged", File(dir, "damaged-1.db").readText())
+        assertEquals(3, dir.list()!!.count { it.startsWith("replaced-") && it.endsWith(".db") })
+    }
 }

@@ -239,4 +239,19 @@ class BackupRoundTripTest {
         assertNull(second.device.currentEpisodeId())
         second.close()
     }
+
+    @Test
+    fun theNewBackupSurvivesRotationWhenOlderNamesCarryLaterTimes() = runBlocking {
+        // Audit BAK-3: with three local names stamped later than now (the clock ran ahead, then was corrected), each
+        // new backup was rotated out straight after it was written, while Settings said "Last backup: today".
+        val layer = layers.open()
+        layer.awaitRepositories()!!
+        val local = layers.files.localBackupsDir.apply { mkdirs() }
+        (1..3).forEach { File(local, BackupNames.create(clock.now + it * DAY)).writeText("from the future") }
+        val report = layer.backups.backupNow()
+        assertTrue(report.appStorage)
+        assertTrue(local.list()!!.toList().toString(), File(local, report.name!!).exists())
+        assertEquals(3, local.list()!!.count { BackupNames.parse(it) != null })
+        layer.close()
+    }
 }

@@ -295,11 +295,13 @@ class BackupManager internal constructor(
         var n = 2
         while (name in taken) name = BackupNames.create(now, tag, sequence = n++)
         folder.write(name) { out -> BackupArchive.write(out, manifest, dbFile, settingsJson) }
-        // Rotation: only our own names, oldest beyond [keep] deleted. Other files in the folder are never touched.
-        (existing + BackupEntry(name, name))
+        // Rotation: only our own names, oldest beyond [keep] deleted. Other files in the folder are never touched, and
+        // neither is the backup just written: older names stamped later than now (a clock that ran ahead) used to push
+        // it out straight away, safety copies included (audit BAK-3).
+        existing
             .mapNotNull { entry -> BackupNames.parse(entry.name)?.let { entry to it } }
             .sortedWith(compareByDescending<Pair<BackupEntry, Long>> { it.second }.thenByDescending { it.first.name })
-            .drop(keep)
+            .drop(keep - 1)
             .forEach { (entry, _) -> runCatching { folder.delete(entry) } }
         return name
     }

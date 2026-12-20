@@ -122,7 +122,17 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
 
     override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) = engine.ignorePlaylistEdit("moving items")
 
-    override fun getAvailableCommands(): Player.Commands = withSkips(exo.availableCommands)
+    // PLAY-7: SPEC §10, finishing an episode marks it played, removes it from the queue and advances. "Repeat one"
+    // looped it forever and "repeat all" went back to it, so both modes and shuffle stay off and aren't offered.
+    override fun setRepeatMode(repeatMode: Int) = Unit
+
+    override fun getRepeatMode(): Int = Player.REPEAT_MODE_OFF
+
+    override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) = Unit
+
+    override fun getShuffleModeEnabled(): Boolean = false
+
+    override fun getAvailableCommands(): Player.Commands = ours(exo.availableCommands)
 
     override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
 
@@ -137,11 +147,13 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
         super.removeListener(wrappers.remove(listener) ?: return)
     }
 
-    private fun withSkips(commands: Player.Commands): Player.Commands {
-        if (!commands.contains(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return commands
-        return commands.buildUpon()
-            .addAll(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS)
-            .build()
+    /** [commands] with our skips (where the episode can seek), and without repeat and shuffle (PLAY-7). */
+    private fun ours(commands: Player.Commands): Player.Commands {
+        val builder = commands.buildUpon().removeAll(Player.COMMAND_SET_REPEAT_MODE, Player.COMMAND_SET_SHUFFLE_MODE)
+        if (commands.contains(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            builder.addAll(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS)
+        }
+        return builder.build()
     }
 
     /**
@@ -157,7 +169,7 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
             "equals" -> proxy === args?.get(0)
             "hashCode" -> System.identityHashCode(proxy)
             "toString" -> "PodPlayer listener for $listener"
-            "onAvailableCommandsChanged" -> listener.onAvailableCommandsChanged(withSkips(args!![0] as Player.Commands))
+            "onAvailableCommandsChanged" -> listener.onAvailableCommandsChanged(ours(args!![0] as Player.Commands))
             else -> try {
                 method.invoke(listener, *(args ?: emptyArray()))
             } catch (e: InvocationTargetException) {

@@ -14,6 +14,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.withContext
 
@@ -168,22 +171,54 @@ object RowLimits {
      * failure is retried with a growing pause, instead of crashing the app (CLAUDE.md: bad input never crashes the
      * app). Nothing stands in for the failed read: collectors keep the last value they had rather than an empty
      * library, queue or a show that looks deleted. Only the exception's type is logged.
+     *
+     * Every row too big to read gets a repair, however long the Flow has run (a restore can bring one later). The
+     * query runs again at once after the first repair that cut something; a repair that failed (storage full,
+     * say) or found nothing to cut is tried again after a pause, which grows until a read succeeds.
      */
-    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = retryWhen { cause, attempt ->
-        when {
-            cause is CancellationException || cause !is SQLiteException -> false
-            cause is SQLiteBlobTooBigException && attempt == 0L -> {
-                val repaired = runCatching { repair(db) }
-                Log.w(TAG, "A library read met a row too big to read; repaired ${repaired.getOrNull() ?: 0} rows")
-                true
+    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = repairingReads { repair(db) }
+
+    internal fun <T> Flow<T>.repairingReads(repair: suspend () -> Int): Flow<T> {
+        val reads = this
+        return flow {
+            // For this collector, since its last value: failed tries, and whether a repair already cut rows.
+            var failures = 0L
+            var repaired = false
+            val retrying = reads.onEach {
+                failures = 0
+                repaired = false
+            }.retryWhen { cause, _ ->
+                when {
+                    cause is CancellationException || cause !is SQLiteException -> false
+                    cause is SQLiteBlobTooBigException -> {
+                        val rows = try {
+                            repair()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "A library read met a row too big to read, and the repair failed (${e.javaClass.simpleName})")
+                            null
+                        }
+                        if (rows != null) Log.w(TAG, "A library read met a row too big to read; repaired $rows rows")
+                        if (rows != null && rows > 0 && !repaired) {
+                            repaired = true
+                        } else {
+                            delay(pause(failures++))
+                        }
+                        true
+                    }
+                    else -> {
+                        Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); trying again")
+                        delay(pause(failures++))
+                        true
+                    }
+                }
             }
-            else -> {
-                Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); trying again")
-                delay(RETRY_MS * (1L shl attempt.coerceAtMost(MAX_BACKOFF_STEPS.toLong()).toInt()))
-                true
-            }
+            emitAll(retrying)
         }
     }
+
+    private fun pause(failures: Long): Long = RETRY_MS * (1L shl failures.coerceAtMost(MAX_BACKOFF_STEPS.toLong()).toInt())
 
     private const val RETRY_MS = 1_000L
     private const val MAX_BACKOFF_STEPS = 6

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -58,24 +59,30 @@ class EpisodeViewModel(private val deps: BrowseDeps, private val episodeId: Long
     val actions = EpisodeActions(deps, viewModelScope)
 
     val state: StateFlow<EpisodeUiState> = deps.withRepositories(EpisodeUiState(loading = false, gone = true)) { repos ->
-        repos.episodes.observe(episodeId).flatMapLatest { episode ->
-            if (episode == null) return@flatMapLatest flowOf(EpisodeUiState(loading = false, gone = true))
-            val notes = flowOf(episode.notes to episode.durationMs).distinctUntilChanged()
-                .mapLatest { (html, duration) -> sanitize(html, duration) }
-                .flowOn(Dispatchers.Default)
-                .onStart { emit(NotesState.Loading) }
-            val item = combine(
-                repos.feeds.feed(episode.feedId),
+        val episode = repos.episodes.observe(episodeId)
+        // Room re-emits the row on any write to the episodes table (any show's refresh, a star): the notes follow
+        // only their own fields, outside the per-row rebuild, so they don't flash to a spinner or get sanitized
+        // again while the owner reads them (UI2-6).
+        val notes = episode.filterNotNull().map { it.notes to it.durationMs }.distinctUntilChanged()
+            .mapLatest { (html, duration) -> sanitize(html, duration) }
+            .flowOn(Dispatchers.Default)
+            .onStart { emit(NotesState.Loading) }
+        val item = episode.flatMapLatest { e ->
+            if (e == null) return@flatMapLatest flowOf(null)
+            combine(
+                repos.feeds.feed(e.feedId),
                 repos.playback.record(episodeId),
                 repos.media.observe(episodeId),
                 repos.queue.entries().map { q -> q.any { it.episodeId == episodeId } }.distinctUntilChanged(),
                 deps.playback.state,
             ) { feed, record, media, queued, playback ->
-                EpisodeItem.of(episode, feed, record, media, queued, playback) to ShareLinks.episode(episode, feed)
+                EpisodeItem.of(e, feed, record, media, queued, playback) to ShareLinks.episode(e, feed)
             }
-            combine(item, notes, deps.online, deps.settings.downloadsWifiOnly) { (i, share), n, online, wifiOnly ->
-                EpisodeUiState(loading = false, item = i, notes = n, online = online, downloadsWifiOnly = wifiOnly, share = share)
-            }
+        }
+        combine(item, notes, deps.online, deps.settings.downloadsWifiOnly) { shown, n, online, wifiOnly ->
+            if (shown == null) return@combine EpisodeUiState(loading = false, gone = true)
+            val (i, share) = shown
+            EpisodeUiState(loading = false, item = i, notes = n, online = online, downloadsWifiOnly = wifiOnly, share = share)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), EpisodeUiState())
 

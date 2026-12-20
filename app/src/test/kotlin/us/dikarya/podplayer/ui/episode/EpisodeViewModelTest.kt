@@ -58,6 +58,26 @@ class EpisodeViewModelTest {
         assertEquals(listOf("play $id at 754000"), env.playback.commands)
     }
 
+    /**
+     * UI2-6: Room re-emits the episode on any write to its table (another show's refresh, a star). The notes the
+     * owner is reading stay as they are: no spinner, no new sanitizing, so the scroll position isn't lost.
+     */
+    @Test
+    fun notesStayPutWhenTheEpisodeRowIsWrittenAgain() = runBlocking {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val vm = EpisodeViewModel(env.deps, id)
+        val first = awaitState(vm.state) { it.notes is NotesState.Ready }.notes
+        val seen = mutableListOf<NotesState>()
+        val screen = CoroutineScope(Dispatchers.Main.immediate).launch { vm.state.collect { seen += it.notes } }
+        env.show("Beta", episodes = 2)
+        env.repos.starred.setStarred(id, true)
+        val after = awaitState(vm.state) { it.item?.starred == true && it.notes is NotesState.Ready }
+        screen.cancel()
+        assertTrue("the same notes, not sanitized again", after.notes === first)
+        assertTrue("no spinner in between", seen.none { it is NotesState.Loading })
+    }
+
     @Test
     fun hostileNotesNeverReachTheScreen() = runBlocking {
         val feed = env.show("Alpha", episodes = 1)

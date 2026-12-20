@@ -45,6 +45,7 @@ import us.dikarya.podplayer.ui.browse.Subscriptions
 import us.dikarya.podplayer.ui.discover.AppleSearch
 import us.dikarya.podplayer.ui.discover.FeedPreviewer
 import us.dikarya.podplayer.ui.discover.GateFetch
+import us.dikarya.podplayer.ui.settings.BackupWork
 import us.dikarya.podplayer.ui.settings.SettingsDeps
 
 /**
@@ -170,6 +171,15 @@ class AppGraph(context: Context) {
             log = log,
         )
     }
+
+    /**
+     * Settings' backup and restore actions and their results, kept for the process rather than in composition, so a
+     * rotation or leaving the screen can't re-enable the buttons mid-operation (audit UI1-3).
+     */
+    internal val backupWork = BackupWork(appScope, log)
+
+    /** The same for the damaged-library dialog's restore and Start fresh. */
+    internal val recoveryWork = BackupWork(appScope, log)
 
     /** What the settings and logs screens need (M1-S9). Built on first use. */
     val settingsDeps: SettingsDeps by lazy {

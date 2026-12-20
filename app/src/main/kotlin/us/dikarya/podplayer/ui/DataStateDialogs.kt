@@ -17,9 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.appGraph
 import us.dikarya.podplayer.core.data.DataState
@@ -27,6 +24,7 @@ import us.dikarya.podplayer.core.data.OpenProblem
 import us.dikarya.podplayer.core.data.backup.RestoreProblem
 import us.dikarya.podplayer.core.data.backup.StageResult
 import us.dikarya.podplayer.restartApp
+import us.dikarya.podplayer.ui.settings.Notice
 import us.dikarya.podplayer.ui.settings.formatTime
 import us.dikarya.podplayer.ui.settings.text
 
@@ -39,9 +37,10 @@ fun DataStateDialogs() {
     val context = LocalContext.current
     val graph = context.appGraph
     val state by graph.data.state.collectAsStateWithLifecycle()
-    var busy by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<RestoreProblem?>(null) }
-    var startFreshFailed by remember { mutableStateOf(false) }
+    // In the process, not in composition: a rotation mid-restore must not enable the buttons again (audit UI1-3).
+    val recovery = graph.recoveryWork
+    val operation by recovery.state.collectAsStateWithLifecycle()
+    val busy = operation.busy
     var dismissedFailure by remember { mutableStateOf(false) }
 
     when (val current = state) {
@@ -56,38 +55,27 @@ fun DataStateDialogs() {
                     } else {
                         stringResource(R.string.db_damaged_body_backup, formatTime(context, newest.createdAt))
                     }
-                    val failed = if (startFreshFailed) stringResource(R.string.db_damaged_start_fresh_failed) + "\n\n" else ""
-                    Text(failed + (problem?.let { stringResource(it.text()) + "\n\n" + body } ?: body))
+                    Text((operation.notice?.let { stringResource(it.text) + "\n\n" } ?: "") + body)
                 },
                 confirmButton = {
                     if (newest != null) {
                         TextButton(
                             enabled = !busy,
                             onClick = {
-                                busy = true
-                                graph.appScope.launch(Dispatchers.IO) {
+                                // Staging refuses rather than throws; a throw is the last guard and shows as unreadable.
+                                recovery.start(failed = Notice(RestoreProblem.Unreadable.text(), true)) {
                                     // Newest first; a backup that fails validation falls through to the next.
                                     var last: RestoreProblem? = null
-                                    try {
-                                        for (candidate in current.backups) {
-                                            when (val result = graph.data.restore(candidate)) {
-                                                is StageResult.Staged -> {
-                                                    context.restartApp()
-                                                    return@launch
-                                                }
-                                                is StageResult.Refused -> last = result.problem
+                                    for (candidate in current.backups) {
+                                        when (val result = graph.data.restore(candidate)) {
+                                            is StageResult.Staged -> {
+                                                context.restartApp()
+                                                return@start null
                                             }
+                                            is StageResult.Refused -> last = result.problem
                                         }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        // Staging refuses rather than throws; this is the last guard (no handler here).
-                                        graph.log.e("Data", "Restoring a backup failed", e)
-                                        last = RestoreProblem.Unreadable
-                                    } finally {
-                                        problem = last
-                                        busy = false
                                     }
+                                    last?.let { Notice(it.text(), true) }
                                 }
                             },
                         ) { Text(stringResource(R.string.db_damaged_restore)) }
@@ -97,20 +85,9 @@ fun DataStateDialogs() {
                     TextButton(
                         enabled = !busy,
                         onClick = {
-                            busy = true
-                            graph.appScope.launch(Dispatchers.IO) {
-                                try {
-                                    // False: the damaged file couldn't be kept, so nothing was emptied.
-                                    startFreshFailed = !graph.data.startFresh()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    graph.log.e("Data", "Starting with an empty library failed", e)
-                                    startFreshFailed = true
-                                } finally {
-                                    busy = false
-                                }
-                            }
+                            val failed = Notice(R.string.db_damaged_start_fresh_failed, true)
+                            // False: the damaged file couldn't be kept, so nothing was emptied.
+                            recovery.start(failed = failed) { if (graph.data.startFresh()) null else failed }
                         },
                     ) { Text(stringResource(R.string.db_damaged_start_fresh)) }
                 },

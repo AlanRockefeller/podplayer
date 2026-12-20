@@ -450,7 +450,15 @@ class DownloadRunner(
                 repos.logs.addDownload(id, DownloadEvent.Started, null)
             }
 
-            val request = DownloadRequest(url, policy, validators, maxBytes = budget.coerceAtMost(NetLimits.MEDIA_MAX_BYTES))
+            // The size on record came from the engine's own Content-Length or Content-Range for the bytes on disk,
+            // never from the feed. A resumed 206 naming another size is from a changed file (NET-1).
+            val request = DownloadRequest(
+                url,
+                policy,
+                validators,
+                maxBytes = budget.coerceAtMost(NetLimits.MEDIA_MAX_BYTES),
+                expectedTotal = record.totalBytes.takeIf { partial > 0 },
+            )
             bytesOnDisk.set(partial)
             // The validators of the bytes on disk, saved when the download is stopped so the next one resumes.
             val checkpoint = AtomicReference<Validators?>(null)
@@ -464,7 +472,13 @@ class DownloadRunner(
                         }
                     }
                     try {
-                        engine.download(request, sinkFactory(file), onCheckpoint = { checkpoint.set(it) }) { bytes, total ->
+                        val onCheckpoint: (Validators) -> Unit = {
+                            checkpoint.set(it)
+                            // A new file started (from zero): the old size was the bytes thrown away. A new file sent
+                            // without a length must not keep it, or the next resume would refuse its pieces (NET-1).
+                            totalBytes.set(null)
+                        }
+                        engine.download(request, sinkFactory(file), onCheckpoint) { bytes, total ->
                             bytesOnDisk.set(bytes)
                             if (total != null) totalBytes.set(total)
                             onProgress(bytes, total)

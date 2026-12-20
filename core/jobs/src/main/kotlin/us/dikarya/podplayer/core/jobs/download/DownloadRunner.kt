@@ -278,7 +278,9 @@ class DownloadRunner(
             }
         }
         val kept = if (bytes > 0) " ${Messages.mib(bytes)} kept." else ""
-        repos.logs.addDownload(episodeId, DownloadEvent.Interrupted, "The app was closed while this downloaded.$kept")
+        // Cancelled, like any stop: Interrupted rows count as failures towards giving up (failuresSinceQueued), and
+        // a process killed mid-transfer is not one (JOBS-4).
+        repos.logs.addDownload(episodeId, DownloadEvent.Cancelled, "The app was closed while this downloaded.$kept")
         true
     } ?: false
 
@@ -534,8 +536,9 @@ class DownloadRunner(
         /**
          * The real transfer failures since the download was last queued: its Interrupted rows in the download log
          * after its last Queued row. WorkManager's run count also counts every restart after Android stopped the
-         * work (the 10-minute background limit, constraint changes, process kills), which aren't failures (JOBS-4).
-         * The log keeps [LogRepository.KEEP_ROWS] rows in all, so reading that many sees every row there is.
+         * work (the 10-minute background limit, constraint changes, process kills), which aren't failures (JOBS-4):
+         * stops are logged as Cancelled. An unexpected error that stopped an attempt (endedEarly) is logged as
+         * Interrupted too, deliberately: it is a failure, and it will be retried. The log keeps [LogRepository.KEEP_ROWS] rows in all, so reading that many sees every row there is.
          */
         private suspend fun failuresSinceQueued(): Int =
             repos.logs.downloadLog(id, LogRepository.KEEP_ROWS).first()

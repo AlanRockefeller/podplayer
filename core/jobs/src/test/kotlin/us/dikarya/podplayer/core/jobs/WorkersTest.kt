@@ -608,6 +608,9 @@ class WorkersTest {
         val media = { id: Long -> runBlocking { env.repos().media.get(id) } }
         assertEquals(DownloadState.Paused, media(orphan)!!.state)
         assertEquals(3_000L, media(orphan)!!.bytesDownloaded)
+        // A repaired process kill is a stop, not a failure: it doesn't use up a retry (JOBS-4).
+        env.routes["/ep-$feedA.mp3"] = { mockwebserver3.MockResponse.Builder().code(503).build() }
+        assertEquals(1, (runBlocking { env.runner.run(orphan) } as DownloadOutcome.Retry).failures)
         assertEquals("nothing on disk and its work still waits: back to waiting", DownloadState.Queued, media(waiting)!!.state)
         assertEquals(DownloadState.Downloading, media(running)!!.state)
     }

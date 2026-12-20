@@ -404,6 +404,17 @@ class PlaybackEngine(
         store.log("Ignored a playlist edit from ${currentController()?.packageName ?: "a controller"}: $what")
     }
 
+    /**
+     * A controller moved to item [index] of the playlist without a position (PLAY-2): the next episode starts at
+     * its saved position. The loaded episode (index 0) stays where it is: a car's queue list asks for its default
+     * position when the playing episode is tapped, and that must not start it over.
+     */
+    internal fun requestSeekToItem(index: Int) {
+        if (index == player.currentMediaItemIndex || index !in 0 until player.mediaItemCount) return
+        val id = player.getMediaItemAt(index).mediaId.toLongOrNull()
+        player.seekTo(index, nextSaved?.takeIf { it.first == id }?.second ?: 0)
+    }
+
     internal fun requestSeek(positionMs: Long) {
         if (player.mediaItemCount == 0) return
         seekWithCause(positionMs.coerceAtLeast(0), PositionCause.Seek)
@@ -666,6 +677,8 @@ class PlaybackEngine(
         } else if (previous != null && !chosenByController) {
             // A controller skipped to the next item: the episode it left stays unplayed, out of the queue.
             scope.launch { store.removeFromQueue(previous) }
+            // It starts at its saved position (requestSeekToItem); a controller's set items log their own.
+            if (player.currentPosition > 0) logPosition(newId, 0, player.currentPosition, PositionCause.Restore)
         }
         scope.launch {
             store.setCurrentEpisodeId(newId)

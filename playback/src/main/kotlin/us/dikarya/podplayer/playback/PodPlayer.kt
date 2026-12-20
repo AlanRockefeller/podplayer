@@ -10,6 +10,7 @@ package us.dikarya.podplayer.playback
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -64,6 +65,16 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
     override fun seekToPrevious() = engine.skipBack()
 
     override fun seekTo(positionMs: Long) = engine.requestSeek(positionMs)
+
+    // PLAY-2: moving to another item (a watch's or another app's "next item", a car's queue list through Media3's
+    // legacy skip-to-queue-item) starts that episode at its saved position, like every other way into an episode.
+    override fun seekToDefaultPosition(mediaItemIndex: Int) = engine.requestSeekToItem(mediaItemIndex)
+
+    override fun seekToNextMediaItem() = engine.requestSeekToItem(exo.currentMediaItemIndex + 1)
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (positionMs == C.TIME_UNSET) engine.requestSeekToItem(mediaItemIndex) else super.seekTo(mediaItemIndex, positionMs)
+    }
 
     // A controller's additions go to the database queue, the source of truth for Up Next (CLAUDE.md); the player
     // holds what the queue says, so they are not added here too. The index is ignored: they go to the end.

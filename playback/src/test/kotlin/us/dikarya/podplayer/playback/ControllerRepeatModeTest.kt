@@ -7,7 +7,6 @@
 package us.dikarya.podplayer.playback
 
 import androidx.media3.common.Player
-import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -51,7 +50,7 @@ class ControllerRepeatModeTest {
 
     @Test
     fun anEpisodeEndsAndTheNextOneStartsWhateverRepeatModeAControllerAskedFor() {
-        c.h.store.add(1, durationMs = 8_000)
+        c.h.store.add(1, durationMs = 3_000)
         c.h.store.queue.value = listOf(1L, 2L)
         idle()
         c.h.engine.playEpisode(1)
@@ -61,7 +60,7 @@ class ControllerRepeatModeTest {
         c.sync()
         // Not until it is played: that happens at 98%, before the end.
         try {
-            runMainLooperUntil { c.h.player.currentMediaItem?.mediaId == "2" || c.h.player.currentPosition < 1_000 && 1L in c.h.store.played }
+            waitUntil { c.h.player.currentMediaItem?.mediaId == "2" || c.h.player.currentPosition < 1_000 && 1L in c.h.store.played }
         } catch (e: Exception) {
             throw AssertionError("ids=${c.ids()} state=${c.h.player.playbackState} pwr=${c.h.player.playWhenReady} pos=${c.h.player.currentPosition} played=${c.h.store.played} queue=${c.h.store.queue.value} log=${c.h.store.logLines}", e)
         }

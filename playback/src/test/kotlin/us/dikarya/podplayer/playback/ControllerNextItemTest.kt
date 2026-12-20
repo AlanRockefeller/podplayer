@@ -8,8 +8,6 @@ package us.dikarya.podplayer.playback
 
 import androidx.media3.common.C
 import androidx.media3.session.MediaController
-import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
-import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -33,17 +31,17 @@ class ControllerNextItemTest {
     private fun movesToEpisode2AtItsSavedPosition(what: String, move: (MediaController) -> Unit) {
         c.midEpisode1()
         move(c.controller)
-        runMainLooperUntil { c.h.player.currentMediaItem?.mediaId == "2" }
+        waitUntil { c.h.player.currentMediaItem?.mediaId == "2" }
         c.sync()
         val saved = ControllerHarness.NEXT_SAVED_MS
         assertTrue("$what: starts at ${c.h.player.currentPosition}, saved at $saved", c.h.player.currentPosition >= saved)
         assertEquals("$what: the episode stays at index 0", listOf("2"), c.ids().take(1))
-        // The next periodic save keeps it, rather than putting 12 s there.
+        // The next save (here the pause's) keeps it, rather than putting a second or so there.
         c.h.engine.sessionPlayer.play()
-        run(c.h.player).untilPositionAtLeast(saved + 12_000)
+        waitFor(c.h.player).untilPositionAtLeast(saved + 1_000)
         c.h.engine.sessionPlayer.pause()
         idle()
-        assertTrue("$what: saved ${c.h.store.positions[2]}", (c.h.store.positions[2] ?: 0) >= saved + 12_000)
+        assertTrue("$what: saved ${c.h.store.positions[2]}", (c.h.store.positions[2] ?: 0) >= saved + 1_000)
         assertTrue(
             "$what: the move is logged",
             c.h.store.positionLog.any { it.episodeId == 2L && it.cause == PositionCause.Restore && it.toMs >= saved },

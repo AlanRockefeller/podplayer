@@ -7,7 +7,6 @@
 package us.dikarya.podplayer.playback
 
 import androidx.media3.session.MediaController
-import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,7 +29,7 @@ class ControllerPlaylistOrderTest {
 
     private fun check(what: String, move: (MediaController) -> Unit) {
         c.h.engine.playEpisode(1)
-        run(c.h.player).untilPositionAtLeast(5_000)
+        waitFor(c.h.player).untilPositionAtLeast(5_000)
         move(c.controller)
         c.sync()
         assertEquals("$what: the playing episode stays at index 0", listOf("1", "2"), c.ids())

@@ -7,8 +7,6 @@
 package us.dikarya.podplayer.playback
 
 import androidx.media3.session.MediaSession
-import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
-import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +45,7 @@ class PlaybackClientTest {
 
     private fun connect() {
         client.connect()
-        runMainLooperUntil { client.state.value.connected }
+        waitUntil { client.state.value.connected }
         idle()
     }
 
@@ -66,25 +64,21 @@ class PlaybackClientTest {
     fun aPlayingEpisodeIsPolledOnlyWhileAScreenWatches() {
         connect()
         client.play()
-        run(h.player).untilPositionAtLeast(1_000)
+        waitFor(h.player).untilPositionAtLeast(1_000)
         idle()
         assertFalse("playing, but nobody watching", client.polling)
         val screen = screens.launch { client.state.collect {} }
-        idle()
-        assertTrue("playing and watched", client.polling)
+        waitUntil { client.polling }
         // The screen sees the position move without any event.
         val shown = client.state.value.positionMs
-        run(h.player).untilPositionAtLeast(h.player.currentPosition + 2_000)
-        idle()
-        assertTrue("shown ${client.state.value.positionMs}, was $shown", client.state.value.positionMs > shown)
+        waitUntil { client.state.value.positionMs >= shown + 1_000 }
         client.pause()
-        runMainLooperUntil { !client.state.value.playWhenReady }
-        idle()
-        assertFalse("paused", client.polling)
+        // Without events to stop it the poll would go on; it stops once the player is paused and done loading.
+        waitUntil { !client.polling }
         screen.cancel()
         idle()
         client.play()
-        runMainLooperUntil { client.state.value.isPlaying }
+        waitUntil { client.state.value.isPlaying }
         idle()
         assertFalse("the screen went away", client.polling)
     }

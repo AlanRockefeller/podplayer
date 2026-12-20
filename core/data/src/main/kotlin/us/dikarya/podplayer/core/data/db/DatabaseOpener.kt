@@ -88,7 +88,10 @@ internal object DatabaseOpener {
             throw e
         }
         marker.delete()
-        dir.listFiles { f -> f.name.endsWith(".db") }
+        // Each kind ("replaced-", "damaged-") is pruned on its own: restores must never push out the damaged library
+        // Start fresh kept, which may hold data newer than any backup (audit BAK-9).
+        val kind = name.substringBefore('-', missingDelimiterValue = "").let { if (it.isEmpty()) "" else "$it-" }
+        dir.listFiles { f -> f.name.endsWith(".db") && f.name.startsWith(kind) }
             ?.sortedByDescending { it.lastModified() }
             ?.drop(keep)
             // Side files first, so an interrupted prune never leaves a database without its log.

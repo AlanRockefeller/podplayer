@@ -439,4 +439,22 @@ class DatabaseOpenerTest {
         assertEquals(2, again.awaitRepositories()!!.feeds.feeds().first().size)
         again.close()
     }
+
+    @Test
+    fun restoresNeverPruneTheDamagedLibraryKeptByStartFresh() {
+        // Audit BAK-9: replaced and damaged libraries shared one keep-3 prune, so three restores deleted the damaged
+        // copy Start fresh kept, possibly the only one with data newer than the last backup.
+        val dir = File(tmp.root, "aside")
+        val db = File(tmp.root, "lib.db")
+        db.writeText("damaged")
+        DatabaseOpener.keepAside(db, dir, "damaged-1.db")
+        File(dir, "damaged-1.db").setLastModified(1_000L)
+        for (n in 2..5) {
+            db.writeText("replaced $n")
+            DatabaseOpener.keepAside(db, dir, "replaced-$n.db")
+            File(dir, "replaced-$n.db").setLastModified(n * 1_000_000L)
+        }
+        assertEquals("damaged", File(dir, "damaged-1.db").readText())
+        assertEquals(3, dir.list()!!.count { it.startsWith("replaced-") && it.endsWith(".db") })
+    }
 }

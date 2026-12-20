@@ -147,24 +147,24 @@ object EpisodeMerge {
             taken += candidates.single().id
         }
 
-        // 3. Normalized title plus day; undated items by a unique title.
-        val storedByTitle = stored.groupBy { normalizeTitle(it.title) }
+        // 3. Normalized title plus day; undated items by a unique title. Indexed (FEED-8): per title, the rows a
+        // fallback may claim, ordered by date, so an item looks only at the nearest rows on either side of its date,
+        // and a row leaves the index once taken. Same matches as checking every same-title row, in n log n.
+        val byTitle = HashMap<String, TitleGroup>()
+        for ((order, row) in stored.withIndex()) {
+            if (row.id in taken) continue
+            val title = normalizeTitle(row.title) ?: continue
+            byTitle.getOrPut(title) { TitleGroup() }.add(Indexed(row, order), guidsInFeed)
+        }
         for ((index, item) in items.withIndex()) {
             if (index in matched) continue
-            val title = normalizeTitle(item.title) ?: continue
-            val candidates = storedByTitle[title].orEmpty().filter { claimable(it, item) }
-            val itemDay = day(item.publishedAt)
-            if (itemDay != null) {
-                val pick = candidates
-                    .filter { row -> day(row.publishedAt)?.let { kotlin.math.abs(it - itemDay) <= 1 } == true }
-                    .minByOrNull { kotlin.math.abs((it.publishedAt ?: 0) - item.publishedAt!!) }
-                    ?: continue
-                matched[index] = pick to MatchedBy.TitleAndDay
-                taken += pick.id
-            } else if (candidates.size == 1) {
-                matched[index] = candidates.single() to MatchedBy.Title
-                taken += candidates.single().id
-            }
+            val group = byTitle[normalizeTitle(item.title) ?: continue] ?: continue
+            val published = item.publishedAt
+            val pick = if (published != null) group.nearest(item, published) else group.onlyOne(item)
+            if (pick == null) continue
+            matched[index] = pick.row to if (published != null) MatchedBy.TitleAndDay else MatchedBy.Title
+            taken += pick.row.id
+            group.remove(pick)
         }
 
         val inserts = ArrayList<NewEpisode>()
@@ -260,4 +260,59 @@ object EpisodeMerge {
 
     /** The UTC day an item's date falls on, as the duplicate rule compares them. Public for `storedIdOf`. */
     fun day(millis: Long?): Long? = millis?.let { Math.floorDiv(it, DAY_MS) }
+}
+
+/** A stored row and its place in the stored list, which breaks ties as the list order did. */
+private class Indexed(val row: StoredEpisode, val order: Int, val key: Long = row.publishedAt ?: Long.MIN_VALUE)
+
+private val BY_DATE: Comparator<Indexed> = compareBy<Indexed>({ it.key }, { it.order })
+
+private val PROBE_ROW = StoredEpisode(0, null, null, null, null, null, false)
+
+/**
+ * The unclaimed stored rows with one normalized title, as EpisodeMerge's title fallback may claim them: rows any item
+ * may take (no GUID, or a GUID that has left the feed), and rows sharing a GUID still in the feed, which only an item
+ * with that GUID may take. Each kept in date order, then stored order.
+ */
+private class TitleGroup {
+    private val free = java.util.TreeSet(BY_DATE)
+    private val sharingGuid = HashMap<String, java.util.TreeSet<Indexed>>()
+
+    fun add(row: Indexed, guidsInFeed: Set<String>) {
+        val guid = row.row.guid
+        if (guid == null || guid !in guidsInFeed) free += row else sharingGuid.getOrPut(guid) { java.util.TreeSet(BY_DATE) } += row
+    }
+
+    fun remove(row: Indexed) {
+        if (!free.remove(row)) row.row.guid?.let { sharingGuid[it]?.remove(row) }
+    }
+
+    /** The row dated nearest [published] within a day either way, first in stored order on a tie. */
+    fun nearest(item: ParsedEpisode, published: Long): Indexed? {
+        val itemDay = EpisodeMerge.day(published)!!
+        val inWindow = { row: Indexed ->
+            row.row.publishedAt?.let { kotlin.math.abs(EpisodeMerge.day(it)!! - itemDay) <= 1 } == true
+        }
+        val candidates = nearestIn(free, published, inWindow) +
+            item.guid?.let { sharingGuid[it] }?.let { nearestIn(it, published, inWindow) }.orEmpty()
+        return candidates.minWithOrNull(compareBy<Indexed>({ kotlin.math.abs(it.row.publishedAt!! - published) }, { it.order }))
+    }
+
+    /** An undated item: the one row it may take, or null when there are none or several. */
+    fun onlyOne(item: ParsedEpisode): Indexed? {
+        val sharing = item.guid?.let { sharingGuid[it] }
+        if (free.size + (sharing?.size ?: 0) != 1) return null
+        return free.firstOrNull() ?: sharing!!.first()
+    }
+
+    /**
+     * The first row (in stored order) at the nearest date on each side of [published] that passes [valid]. The day
+     * window only gets stricter further away on either side, so no row behind those can pass.
+     */
+    private fun nearestIn(rows: java.util.TreeSet<Indexed>, published: Long, valid: (Indexed) -> Boolean): List<Indexed> {
+        if (rows.isEmpty()) return emptyList()
+        val below = rows.floor(Indexed(PROBE_ROW, Int.MAX_VALUE, published))?.let { rows.ceiling(Indexed(PROBE_ROW, Int.MIN_VALUE, it.key)) }
+        val above = rows.ceiling(Indexed(PROBE_ROW, Int.MIN_VALUE, published))
+        return listOfNotNull(below?.takeIf(valid), above?.takeIf { it !== below && valid(it) })
+    }
 }

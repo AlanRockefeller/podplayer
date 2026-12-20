@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -65,7 +64,7 @@ data class DiscoverUiState(
     val search: SearchState = SearchState.Idle,
     val preview: PreviewState = PreviewState.None,
     val opml: OpmlState = OpmlState.None,
-    /** Subscribed feed URLs (canonical form) and their ids, so results show "Subscribed". */
+    /** Subscribed feed URLs (canonical form, previous addresses included) and their ids, so results show "Subscribed". */
     val subscribedUrls: Map<String, Long> = emptyMap(),
     val subscribing: Set<String> = emptySet(),
     /** A subscribe that didn't work, shown once. */
@@ -85,7 +84,8 @@ class DiscoverViewModel(private val deps: BrowseDeps) : ViewModel() {
     val state: StateFlow<DiscoverUiState> = combine(
         local,
         deps.online,
-        deps.withRepositories<Map<String, Long>>(emptyMap()) { repos -> repos.feeds.feeds().map { feeds -> feeds.associate { it.url to it.id } } },
+        // UI1-4: a show's previous addresses too, since Apple keeps listing a feed after a 301/308 moved it.
+        deps.withRepositories<Map<String, Long>>(emptyMap()) { repos -> repos.feeds.subscribedUrls() },
     ) { state, online, subscribed -> state.copy(online = online, subscribedUrls = subscribed) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), DiscoverUiState())
 

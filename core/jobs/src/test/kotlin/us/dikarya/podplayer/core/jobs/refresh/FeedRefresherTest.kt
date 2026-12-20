@@ -6,8 +6,10 @@
 
 package us.dikarya.podplayer.core.jobs.refresh
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -18,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -29,12 +32,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.annotation.SQLiteMode
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.jobs.FEED_HOST
 import us.dikarya.podplayer.core.jobs.HOUR
 import us.dikarya.podplayer.core.jobs.Item
 import us.dikarya.podplayer.core.jobs.MINUTE
+import us.dikarya.podplayer.core.jobs.Routes
 import us.dikarya.podplayer.core.jobs.TestEnv
 import us.dikarya.podplayer.core.jobs.feedXml
 import us.dikarya.podplayer.core.jobs.xmlResponse
@@ -134,6 +139,30 @@ class FeedRefresherTest {
         assertEquals(1, episodeCount(bad))
     }
 
+    /** DATA-1: a feed row the database can't read (over the 2 MiB CursorWindow) fails alone; the rest refresh. */
+    @Test
+    @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun aFeedWhoseRowCannotBeReadDoesNotStopTheOthers() {
+        val broken = env.subscribe("/broken.xml")
+        val good = env.subscribe("/good.xml")
+        env.routes["/broken.xml"] = { xmlResponse(feedXml(items(1, "x"))) }
+        env.routes["/good.xml"] = { xmlResponse(feedXml(items(2))) }
+        SQLiteDatabase.openDatabase(env.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            raw.execSQL("UPDATE feeds SET etag = replace(hex(zeroblob(1500000)), '00', 'xyz') WHERE id = $broken")
+        }
+
+        val summary = refresh(RefreshRequest.All)
+
+        assertEquals(1, summary.updated)
+        assertEquals(1, summary.failed)
+        assertEquals(2, episodeCount(good))
+        val failures = SQLiteDatabase.openDatabase(env.files.databaseFile.path, null, SQLiteDatabase.OPEN_READONLY).use { raw ->
+            raw.rawQuery("SELECT consecutiveFailures FROM feeds WHERE id = $broken", null).use { it.moveToFirst(); it.getInt(0) }
+        }
+        assertEquals("the failure counts against that feed's backoff", 1, failures)
+        assertEquals(RefreshOutcome.Failed, refreshLog(broken).first().outcome)
+    }
+
     @Test
     fun theOwnerCanRefreshABackedOffFeedAtOnce() {
         val bad = env.subscribe("/bad.xml")
@@ -224,6 +253,48 @@ class FeedRefresherTest {
         assertEquals("/moved.xml", moved.encodedPath)
         assertEquals("me", moved.username)
         assertEquals("pw", moved.password)
+    }
+
+    /** NET-2: an https feed's password is never stored in an http URL, nor carried to another port or host. */
+    @Test
+    fun aMovedUrlKeepsTheCredentialsOnlyOnTheSameOrigin() {
+        val requested = "https://me:pw@feeds.example.com/private.xml".toHttpUrl()
+        fun moved(to: String) = FeedRefresher.movedUrl(requested, to.toHttpUrl())
+        assertEquals("https://me:pw@feeds.example.com/moved.xml", moved("https://feeds.example.com/moved.xml").toString())
+        assertEquals("http://feeds.example.com/private.xml", moved("http://feeds.example.com/private.xml").toString())
+        assertEquals("https://feeds.example.com:8443/private.xml", moved("https://feeds.example.com:8443/private.xml").toString())
+        assertEquals("https://cdn.example.com/private.xml", moved("https://cdn.example.com/private.xml").toString())
+        // Userinfo the server itself put in the new address is the server's, as before.
+        assertEquals("https://other:x@feeds.example.com/a.xml", moved("https://other:x@feeds.example.com/a.xml").toString())
+    }
+
+    /** NET-2: credentials stay on the same origin; a permanent move to another port on the same host drops them. */
+    @Test
+    fun aMoveToAnotherPortOnTheSameHostDoesNotCarryTheCredentials() {
+        val otherRoutes = Routes()
+        otherRoutes["/moved.xml"] = { xmlResponse(feedXml(items(1))) }
+        val otherServer = MockWebServer().apply {
+            dispatcher = otherRoutes
+            start(InetAddress.getByName("127.0.0.1"), 0)
+        }
+        try {
+            val id = runBlocking {
+                val url = env.url("/private.xml").newBuilder().username("me").password("pw").build().toString()
+                (env.repos().feeds.subscribe(url, ownerTyped = true) as SubscribeResult.Subscribed).feedId
+            }
+            val target = otherServer.url("/moved.xml").newBuilder().host(FEED_HOST).build()
+            env.routes["/private.xml"] = { MockResponse.Builder().code(301).addHeader("Location", target.toString()).build() }
+
+            refresh(RefreshRequest.Feed(id))
+
+            assertNull("the gate sent nothing to the other origin", otherRoutes.requestsTo("/moved.xml").single().headers["Authorization"])
+            val moved = feed(id).url.toHttpUrl()
+            assertEquals(target.port, moved.port)
+            assertEquals("", moved.username)
+            assertEquals("", moved.password)
+        } finally {
+            otherServer.close()
+        }
     }
 
     @Test

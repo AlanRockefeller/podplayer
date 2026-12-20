@@ -645,6 +645,52 @@ class WorkersTest {
     }
 
     @Test
+    fun nothingOfAShowBeingUnsubscribedCanBeQueued() = withEnv { env, downloads ->
+        // JOBS-8: while removeFeed deletes a show's downloads, neither the owner nor an auto-download pass that read
+        // the show before it went may queue another of its episodes: its file would be written into a folder that is
+        // about to be deleted, for a record about to vanish with the show.
+        val feedId = env.subscribe("/two.xml")
+        env.routes["/two.xml"] = {
+            xmlResponse(
+                feedXml(
+                    listOf(
+                        Item("g-1", "One", env.url("/one.mp3").toString(), pubDate = "Sat, 07 Nov 2026 10:00:00 GMT"),
+                        Item("g-2", "Two", env.url("/two.mp3").toString(), pubDate = "Sun, 08 Nov 2026 10:00:00 GMT"),
+                    ),
+                ),
+            )
+        }
+        runBlocking { env.refresher.refresh(RefreshRequest.Feed(feedId)) }
+        val (first, second) = runBlocking { env.repos().episodes.forFeed(feedId).first().map { it.id }.sorted() }
+        runBlocking {
+            assertTrue(downloads.enqueue(first))
+            // The first download's transfer holds its episode's lock, so removeFeed waits there to delete it.
+            val transferRunning = CompletableDeferred<Unit>()
+            val transferEnds = CompletableDeferred<Unit>()
+            val transfer = launch(Dispatchers.Default) {
+                env.locks.withLock(first) {
+                    transferRunning.complete(Unit)
+                    transferEnds.await()
+                }
+            }
+            transferRunning.await()
+            val removal = launch(Dispatchers.Default) { downloads.removeFeed(feedId) }
+            delay(500)
+            assertTrue("removeFeed is still running", removal.isActive)
+
+            assertFalse("the owner's tap", downloads.enqueue(second))
+            assertFalse("an auto-download pass", downloads.enqueue(second, auto = true))
+            assertNull(env.repos().media.get(second))
+            assertTrue(infos(Downloads.workName(second)).isEmpty())
+
+            transferEnds.complete(Unit)
+            transfer.join()
+            removal.join()
+        }
+        assertNull(runBlocking { env.repos().feeds.get(feedId) })
+    }
+
+    @Test
     fun removingAFeedDeletesItsFilesAndLeavesOtherFeedsAlone() = withEnv { env, downloads ->
         val (feedA, episodeA) = env.oneEpisode("/a.xml")
         val (feedB, episodeB) = env.oneEpisode("/b.xml")

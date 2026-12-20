@@ -10,6 +10,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.Clock
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
@@ -21,16 +22,20 @@ import androidx.media3.test.utils.FakeAudioRenderer
 import androidx.media3.test.utils.FakeClock
 import androidx.media3.test.utils.FakeMediaSource
 import androidx.media3.test.utils.FakeTimeline
+import androidx.media3.test.utils.robolectric.RobolectricUtil
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.robolectric.Shadows.shadowOf
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -56,9 +61,24 @@ internal fun idle() {
     }
 }
 
+/**
+ * How long, in real time, a test may wait for something the fake clock makes happen. Media3's helpers allow 10 s,
+ * which a loaded machine (other builds at once) can use up before a few seconds of fake playback have run.
+ */
+internal const val WAIT_MS = 60_000L
+
+/** Media3's run helper for [player], with [WAIT_MS] to wait. */
+internal fun waitFor(player: ExoPlayer) = TestPlayerRunHelper.run(player).withTimeoutMs(WAIT_MS)
+
+/** Runs the main looper until [condition] holds, waiting up to [WAIT_MS] in real time. */
+internal fun waitUntil(condition: () -> Boolean) = RobolectricUtil.runMainLooperUntil(WAIT_MS) { condition() }
+
 /** An in-memory [PlaybackStore]. Every write is recorded so tests can check when positions were saved. */
 internal class FakePlaybackStore : PlaybackStore {
     val episodes = mutableMapOf<Long, PlayableEpisode>()
+
+    /** Changes whenever [add] or [removeEpisode] changes [episodes], for [episodeExists]. */
+    private val library = MutableStateFlow(0)
     val positions = mutableMapOf<Long, Long>()
     val played = mutableSetOf<Long>()
     val queue = MutableStateFlow<List<Long>>(emptyList())
@@ -83,6 +103,7 @@ internal class FakePlaybackStore : PlaybackStore {
     var beforeSetCurrent: suspend (Long?) -> Unit = {}
     var beforeShowSpeed: suspend (Long) -> Unit = {}
     var beforeSave: suspend (Long, Long) -> Unit = { _, _ -> }
+    var beforeMarkPlayed: suspend (Long) -> Unit = {}
 
     /** Adds an episode; [file] makes it a completed download. [artworkUri] is artwork already cached. */
     fun add(
@@ -107,7 +128,16 @@ internal class FakePlaybackStore : PlaybackStore {
             partial = partial,
         )
         if (file != null) downloaded.value = downloaded.value + id
+        library.value++
     }
+
+    /** The episode leaves the library (its show was unsubscribed): its queue entry, if any, is the test's to drop. */
+    fun removeEpisode(id: Long) {
+        episodes.remove(id)
+        library.value++
+    }
+
+    override fun episodeExists(id: Long): Flow<Boolean> = library.map { id in episodes }.distinctUntilChanged()
 
     override suspend fun fetchArtwork(id: Long): Uri? {
         artworkFetches += id
@@ -129,6 +159,7 @@ internal class FakePlaybackStore : PlaybackStore {
     }
 
     override suspend fun markPlayed(id: Long) {
+        beforeMarkPlayed(id)
         played += id
     }
 
@@ -206,13 +237,19 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
     /** Episode ids whose part-download can't be joined to the stream (the file changed on the server). */
     val brokenSplices = mutableSetOf<Long>()
 
+    /**
+     * What the player takes an episode's length to be, when it differs from the library's (a stream whose length
+     * Media3 estimated from the first frame's bitrate).
+     */
+    val playerDurations = mutableMapOf<Long, Long>()
+
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val source = ItemSource.of(mediaItem) ?: error("an item without our tag reached the player")
         val id = source.episodeId
         val fromFile = source.file != null
         created += id to fromFile
         if (source.partial != null) spliced += id
-        val durationMs = store.episodes[id]?.durationMs ?: 600_000
+        val durationMs = playerDurations[id] ?: store.episodes[id]?.durationMs ?: 600_000
         val timeline = FakeTimeline(
             FakeTimeline.TimelineWindowDefinition.Builder()
                 .setUid(mediaItem.mediaId + "/" + fromFile)
@@ -244,14 +281,32 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
     override fun getSupportedTypes(): IntArray = intArrayOf(androidx.media3.common.C.CONTENT_TYPE_OTHER)
 }
 
+/** Output failures a test makes the renderer report (an audio route that changed, a decoder that won't start). */
+internal class RendererFaults {
+    /** How many of the next renders fail. Read on the player's playback thread. */
+    val pending = AtomicInteger(0)
+
+    @Volatile
+    var errorCode: Int = PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+}
+
 /** Renderers that consume samples without a codec, so playback runs under Robolectric. */
-internal fun fakeRenderers(clock: Clock) = RenderersFactory { handler, _, audioListener, _, _ ->
-    arrayOf(FakeAudioRenderer(clock.createHandler(handler.looper, null), audioListener))
+internal fun fakeRenderers(clock: Clock, faults: RendererFaults = RendererFaults()) = RenderersFactory { handler, _, audioListener, _, _ ->
+    arrayOf(
+        object : FakeAudioRenderer(clock.createHandler(handler.looper, null), audioListener) {
+            override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+                if (faults.pending.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                    throw createRendererException(IllegalStateException("test output failure"), null, false, faults.errorCode)
+                }
+                super.render(positionUs, elapsedRealtimeUs)
+            }
+        },
+    )
 }
 
 /** A player built by the production [PlayerFactory], with fake media, renderers and clock. */
-internal fun testPlayer(sources: MediaSource.Factory, clock: FakeClock = FakeClock(true)): ExoPlayer =
-    PlayerFactory.create(appContext(), sources, clock, fakeRenderers(clock))
+internal fun testPlayer(sources: MediaSource.Factory, clock: FakeClock = FakeClock(true), faults: RendererFaults = RendererFaults()): ExoPlayer =
+    PlayerFactory.create(appContext(), sources, clock, fakeRenderers(clock, faults))
 
 /** One engine over a fresh player, the way the service builds it. [release] simulates the service ending. */
 internal class Harness(
@@ -263,7 +318,8 @@ internal class Harness(
     persistScope: CoroutineScope? = null,
 ) {
     val sources = TestSources(store)
-    val player: ExoPlayer = testPlayer(sources, clock)
+    val faults = RendererFaults()
+    val player: ExoPlayer = testPlayer(sources, clock, faults)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /**

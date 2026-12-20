@@ -56,6 +56,7 @@ import us.dikarya.podplayer.ui.browse.CenteredMessage
 import us.dikarya.podplayer.ui.browse.MIN_TITLE_EMS
 import us.dikarya.podplayer.ui.browse.textRoom
 import us.dikarya.podplayer.ui.browse.EpisodeItem
+import us.dikarya.podplayer.ui.browse.LibraryClosed
 import us.dikarya.podplayer.ui.browse.Loading
 import us.dikarya.podplayer.ui.browse.OfflineBanner
 import us.dikarya.podplayer.ui.browse.StarButton
@@ -72,6 +73,7 @@ fun EpisodeScreen(viewModel: EpisodeViewModel, onOpenShow: (Long) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     StarUndoBar(viewModel.actions)
     if (state.loading) return Loading()
+    if (state.libraryClosed) return LibraryClosed()
     val item = state.item ?: return CenteredMessage(stringResource(R.string.episode_gone))
     var link by remember { mutableStateOf<RichStyle.Link?>(null) }
     val colors = PodplayerTheme.colors

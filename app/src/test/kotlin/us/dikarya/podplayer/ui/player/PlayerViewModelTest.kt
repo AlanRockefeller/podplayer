@@ -56,6 +56,21 @@ class PlayerViewModelTest {
         assertNull(state.episodeId)
     }
 
+    /**
+     * UI2-9: playback state comes from the session, so a closed library (damaged, or closed for a restore) doesn't
+     * turn a playing episode into "Nothing is playing"; only the library's extras are missing.
+     */
+    @Test
+    fun theSessionIsStillShownWhileTheLibraryIsClosed() {
+        val (episode, vm) = playing()
+        env.libraryOpen.value = false
+        val closed = awaitState(vm.state, timeoutMs = 2_000) { it.item == null }
+        assertEquals(episode, closed.episodeId)
+        assertEquals("Episode $episode", closed.title)
+        assertTrue(closed.playing)
+        assertFalse(closed.loading)
+    }
+
     @Test
     fun theScreenShowsTheSessionsEpisodePositionAndLength() {
         val (episode, vm) = playing()

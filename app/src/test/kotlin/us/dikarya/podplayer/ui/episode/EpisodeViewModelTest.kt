@@ -150,6 +150,21 @@ class EpisodeViewModelTest {
         assertTrue("the screen is told, to say so", reported.isNotEmpty())
     }
 
+    /** UI2-9: while the library is closed the page says so; it doesn't claim the episode was removed. */
+    @Test
+    fun aClosedLibraryIsNotAGoneEpisode() {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val vm = EpisodeViewModel(env.deps, id)
+        awaitState(vm.state) { it.item != null }
+        env.libraryOpen.value = false
+        val closed = awaitState(vm.state, timeoutMs = 2_000) { it.item == null }
+        assertTrue(closed.libraryClosed)
+        assertFalse(closed.gone)
+        env.libraryOpen.value = true
+        awaitState(vm.state) { it.item != null && !it.libraryClosed }
+    }
+
     @Test
     fun anEpisodeThatIsGoneSaysSo() {
         val vm = EpisodeViewModel(env.deps, 9_999)

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -91,8 +92,17 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
     }
 
-    val state: StateFlow<PlayerUiState> = deps.withRepositories(PlayerUiState(loading = false)) { repos ->
-        val lib = deps.playback.state.map { it.episodeId }.distinctUntilChanged().flatMapLatest { library(repos, it) }
+    /**
+     * Playback comes from the session whether or not the library is open; a closed library (damaged, or closed for a
+     * restore) only leaves out its extras, never turns a playing episode into "Nothing is playing" (UI2-9). The
+     * same holds while the library is still opening at a cold start.
+     */
+    val state: StateFlow<PlayerUiState> = deps.library.onStart { emit(null) }.flatMapLatest { repos ->
+        val lib = if (repos == null) {
+            flowOf(Library(null, null))
+        } else {
+            deps.playback.state.map { it.episodeId }.distinctUntilChanged().flatMapLatest { library(repos, it) }
+        }
         combine(deps.playback.state, lib, deps.settings.playback) { playback, library, settings -> build(playback, library, settings) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), PlayerUiState())
 

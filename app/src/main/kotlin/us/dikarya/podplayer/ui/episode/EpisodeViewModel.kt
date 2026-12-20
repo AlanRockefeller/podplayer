@@ -44,6 +44,8 @@ sealed interface NotesState {
 data class EpisodeUiState(
     val loading: Boolean = true,
     val gone: Boolean = false,
+    /** The library isn't open (damaged, or closed for a restore): not the same as the episode being gone (UI2-9). */
+    val libraryClosed: Boolean = false,
     val item: EpisodeItem? = null,
     val notes: NotesState = NotesState.Loading,
     val online: Boolean = true,
@@ -58,7 +60,7 @@ data class EpisodeUiState(
 class EpisodeViewModel(private val deps: BrowseDeps, private val episodeId: Long) : ViewModel() {
     val actions = EpisodeActions(deps, viewModelScope)
 
-    val state: StateFlow<EpisodeUiState> = deps.withRepositories(EpisodeUiState(loading = false, gone = true)) { repos ->
+    val state: StateFlow<EpisodeUiState> = deps.withRepositories(EpisodeUiState(loading = false, libraryClosed = true)) { repos ->
         val episode = repos.episodes.observe(episodeId)
         // Room re-emits the row on any write to the episodes table (any show's refresh, a star): the notes follow
         // only their own fields, outside the per-row rebuild, so they don't flash to a spinner or get sanitized

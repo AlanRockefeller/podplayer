@@ -24,7 +24,8 @@ A private translation server arrives in Milestone 3; the app must always work fu
   (checked after DNS and after every redirect) unless the owner typed that exact feed URL.
 - Every parser has byte, item-count and time limits. On breach: reject, keep the last good data, log why.
 - Feed URLs are secrets (private feeds carry tokens). Never log them unredacted
-  (strip query, fragment and userinfo); never send them anywhere except their own host.
+  (strip query, fragment and userinfo); never send them anywhere except their own host and the owner's own
+  sync server (from M2), which stores them as received so other devices can subscribe (owner, 2026-12-20).
 - No native code of our own and no FFmpeg. Decoding uses platform codecs through Media3.
 - Never use `android.media.MediaExtractor` or `MediaMetadataRetriever` on untrusted files in the app process;
   use Media3's JVM extractors (e.g. `MetadataRetriever`) for probing.

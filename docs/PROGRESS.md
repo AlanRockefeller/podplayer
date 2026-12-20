@@ -5,7 +5,7 @@ a reviewer reads it to see what was really done.
 
 ## Current state
 - Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
-  `docs/milestones/M2.md`; one owner question left (feed URLs to the sync server), which blocks only S8–S10.
+  `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - Next: merge the bug-audit PRs #23–#28 (CI green; CodeRabbit and Codex have commented), answer the M2 questions,
   then `/session M2-S1`.
 - Build status: `main` green in CI at `d2d5420` (2026-12-02).
@@ -2353,12 +2353,11 @@ Result:
   `podplayer-server`, stack left to Claude (Flask + gunicorn, pytest). Sync client in a new plain-Kotlin
   `:core:sync` (CLAUDE.md row added; "wherever makes sense"). No separate Inbox: Home's New episodes gets dismiss
   and swipe actions. Android Auto stays deferred. The second device for the sync gate is the emulator.
+  Feed URLs may go to the owner's own sync server, stored there as received (owner: the host's other users are
+  trusted); CLAUDE.md's feed-URL rule now says so.
 
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
-- M2 planning (2026-12-20), blocks M2-S8 to S10: feed URLs to the owner's sync server. The owner asked why they
-  shouldn't go there. Only because of CLAUDE.md's rule, written against third parties; the one real cost is that
-  anyone with root on the server could read the tokens. CLAUDE.md needs the owner's word to add the exception.
 - From the CodeRabbit/Codex review (2026-12-01); none blocks anything, the code stays as it is until answered:
   - Home: with only kept-aside episodes, should the "find a show" message stay below Continue and Starred?
   - Bluetooth: until settings load after a cold start, a Play from any device is ignored (fail closed). Accept, or

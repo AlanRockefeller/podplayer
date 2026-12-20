@@ -90,13 +90,13 @@ class BackupManager internal constructor(
 
     suspend fun backupNow(tag: String? = null): BackupReport = withContext(io) {
         val db = database()
-        mutex.withLock { backupLocked(db, tag) }
+        locked { backupLocked(db, tag) }
     }
 
     /** The daily automatic backup: runs when the last one is [DUE_AFTER_MS] old (or there is none). */
     suspend fun backupIfDue(): BackupReport? = withContext(io) {
         val db = database()
-        mutex.withLock {
+        locked {
             val last = device.backupStatusNow().lastBackupAt
             if (last != null && clock() - last in 0 until DUE_AFTER_MS) null else backupLocked(db, null)
         }
@@ -105,7 +105,7 @@ class BackupManager internal constructor(
     /** Manual export to a file the owner picked. Returns null on success. The caller closes [out]. */
     suspend fun exportTo(out: OutputStream): BackupProblem? = withContext(io) {
         val db = database() ?: return@withContext BackupProblem.DatabaseNotReady
-        mutex.withLock {
+        locked {
             val snapshot = tempFile("export")
             try {
                 DatabaseSnapshot.take(db.openHelper.writableDatabase, snapshot)
@@ -152,7 +152,7 @@ class BackupManager internal constructor(
      */
     private suspend fun stageWith(readInto: (File) -> BackupArchive.ReadResult): StageResult = withContext(io) {
         database() // Waits out Opening here, outside the mutex; looked up again below for the safety backup.
-        mutex.withLock {
+        locked {
             val f = files()
             clearStaging(f)
             f.restoreDir.mkdirs()
@@ -168,16 +168,16 @@ class BackupManager internal constructor(
                     BackupArchive.ReadResult.Refused(RestoreProblem.Unreadable)
                 }
                 val ok = when (read) {
-                    is BackupArchive.ReadResult.Refused -> return@withLock refuse(f, read.problem)
+                    is BackupArchive.ReadResult.Refused -> return@locked refuse(f, read.problem)
                     is BackupArchive.ReadResult.Ok -> read
                 }
-                validate(incoming, ok.manifest, ok.settingsJson)?.let { return@withLock refuse(f, it) }
+                validate(incoming, ok.manifest, ok.settingsJson)?.let { return@locked refuse(f, it) }
                 // Looked up again: Start fresh may have opened a library while the backup was read. This can't wait
                 // under the mutex: the state already left Opening above and never returns to it.
                 val current = database()
                 if (current != null) {
                     val safety = backupLocked(current, "before-restore")
-                    if (!safety.appStorage) return@withLock refuse(f, RestoreProblem.SafetyBackupFailed)
+                    if (!safety.appStorage) return@locked refuse(f, RestoreProblem.SafetyBackupFailed)
                 }
                 Files.move(incoming.toPath(), f.stagedDatabase.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 f.stagedSettings.writeText(ok.settingsJson)
@@ -208,7 +208,7 @@ class BackupManager internal constructor(
      * before a migration). Returns true when at least one copy was written.
      */
     internal suspend fun backupClosedDatabase(dbFile: File, schemaVersion: Int, tag: String): Boolean = withContext(io) {
-        mutex.withLock {
+        locked {
             val copy = tempFile("premigration")
             try {
                 RawDatabase.use(dbFile, wal = true) { db -> db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() } }
@@ -374,6 +374,23 @@ class BackupManager internal constructor(
         return StageResult.Refused(problem)
     }
 
+    /** Takes [mutex], first clearing what a backup cut short by process death left behind. */
+    private suspend inline fun <T> locked(block: () -> T): T = mutex.withLock {
+        sweepLeftovers()
+        block()
+    }
+
+    /**
+     * The clean-ups after a backup run only if the process survives it. Without this, every backup cut short left a
+     * hidden partial zip (which rotation never sees) and a full-size snapshot in the cache (audit BAK-6). Run under
+     * [mutex], so none of these files is in use.
+     */
+    private fun sweepLeftovers() {
+        val f = files()
+        runCatching { FileBackupFolder(f.localBackupsDir).deletePartials() }
+        f.tempDir.listFiles()?.filter { file -> TEMP_KINDS.any { file.name.startsWith("$it-") } }?.forEach { it.delete() }
+    }
+
     private fun clearStaging(f: DataFiles) {
         if (f.pendingRestoreMarker.exists()) f.pendingRestoreMarker.delete()
         f.restoreDir.listFiles()?.forEach { it.delete() }
@@ -382,6 +399,7 @@ class BackupManager internal constructor(
     private fun manifest(schemaVersion: Int, at: Long) = BackupManifest(BackupArchive.FORMAT, appVersion = appVersion, schemaVersion = schemaVersion, createdAt = at)
 
     private fun tempFile(kind: String): File {
+        check(kind in TEMP_KINDS) { "unknown temporary file kind" }
         val dir = files().tempDir
         dir.mkdirs()
         return File.createTempFile("$kind-", ".db", dir).also { it.delete() }
@@ -394,5 +412,8 @@ class BackupManager internal constructor(
         /** Slightly under a day, so a worker scheduled every 24 h always finds the backup due. */
         const val DUE_AFTER_MS = 20L * 3600 * 1000
         private const val TAG = "Backup"
+
+        /** Every kind of file [tempFile] makes; only these are ever swept from the temporary folder. */
+        private val TEMP_KINDS = listOf("export", "snapshot", "premigration", "reference")
     }
 }

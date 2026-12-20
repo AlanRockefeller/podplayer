@@ -84,7 +84,7 @@ class FileBackupFolder(private val dir: File) : BackupFolder {
 
     override fun write(name: String, writer: (OutputStream) -> Unit) {
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("can't create the folder")
-        val partial = File(dir, ".$name.partial")
+        val partial = File(dir, ".$name$PARTIAL")
         try {
             partial.outputStream().use { out ->
                 writer(out)
@@ -99,6 +99,11 @@ class FileBackupFolder(private val dir: File) : BackupFolder {
 
     override fun <T> read(entry: BackupEntry, reader: (InputStream) -> T): T = file(entry).inputStream().use(reader)
 
+    /** Deletes the hidden partial files of writes that never finished, because the process died (audit BAK-6). */
+    fun deletePartials() {
+        dir.listFiles { f -> f.isFile && f.name.startsWith(".") && f.name.endsWith(PARTIAL) }?.forEach { it.delete() }
+    }
+
     override fun delete(entry: BackupEntry) {
         file(entry).delete()
     }
@@ -106,6 +111,10 @@ class FileBackupFolder(private val dir: File) : BackupFolder {
     private fun file(entry: BackupEntry): File {
         if ('/' in entry.id || '\\' in entry.id || entry.id.startsWith(".")) throw IOException("not a backup in this folder")
         return File(dir, entry.id)
+    }
+
+    private companion object {
+        const val PARTIAL = ".partial"
     }
 }
 

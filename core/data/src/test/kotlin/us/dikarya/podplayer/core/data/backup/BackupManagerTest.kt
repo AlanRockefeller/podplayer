@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -129,5 +130,20 @@ class BackupManagerTest {
         assertEquals(null, second.problem)
         assertNotEquals(first.name, second.name)
         assertEquals(2, files.localBackupsDir.list()!!.count { BackupNames.parse(it) != null })
+    }
+
+    @Test
+    fun leftoversOfABackupCutShortByProcessDeathAreSweptBeforeTheNext() = runBlocking {
+        // Audit BAK-6: the clean-ups ran only if the process survived. A hidden partial zip (invisible to rotation)
+        // and a full-size snapshot in the cache stayed behind each time, outside the downloads storage cap.
+        val manager = manager(AppSettings.create(scope) { files.settingsFile })
+        val local = files.localBackupsDir.apply { mkdirs() }
+        val partial = File(local, ".podplayer-backup-20261220-100000.zip.partial").apply { writeText("half a backup") }
+        val snapshot = File(files.tempDir.apply { mkdirs() }, "snapshot-123.db").apply { writeText("a full copy") }
+        val unrelated = File(local, "notes.txt").apply { writeText("not ours") }
+        assertEquals(null, manager.backupNow().problem)
+        assertFalse(partial.exists())
+        assertFalse(snapshot.exists())
+        assertTrue(unrelated.exists())
     }
 }

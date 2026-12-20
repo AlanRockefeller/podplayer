@@ -76,6 +76,9 @@ data class FeedRefreshRow(
     val nextRefreshAt: Long?,
 )
 
+/** A subscribed feed's address, current or previous (UI1-4). */
+data class FeedAddress(val url: String, val feedId: Long, val isCurrent: Boolean)
+
 /** A feed's newest episode date (Library's sort). */
 data class FeedNewest(val feedId: Long, val newest: Long)
 
@@ -116,6 +119,31 @@ interface FeedDao {
 
     @Query("SELECT consecutiveFailures FROM feeds WHERE id = :id")
     suspend fun consecutiveFailures(id: Long): Int?
+
+    /** The feed that had [url] before a 301/308 moved it (UI1-4), if any. */
+    @Query("SELECT feedId FROM feed_previous_urls WHERE url = :url")
+    suspend fun movedFrom(url: String): Long?
+
+    @Upsert
+    suspend fun upsertPreviousUrl(previous: FeedPreviousUrlEntity)
+
+    @Query("DELETE FROM feed_previous_urls WHERE url = :url")
+    suspend fun deletePreviousUrl(url: String): Int
+
+    /** Keeps the [keep] most recent previous addresses of [feedId]. */
+    @Query(
+        """DELETE FROM feed_previous_urls WHERE feedId = :feedId AND url NOT IN
+           (SELECT url FROM feed_previous_urls WHERE feedId = :feedId ORDER BY movedAt DESC, rowid DESC LIMIT :keep)""",
+    )
+    suspend fun trimPreviousUrls(feedId: Long, keep: Int): Int
+
+    /** Every address of every subscribed show: its current one and the ones it moved from. */
+    @Query(
+        """SELECT url, id AS feedId, 1 AS isCurrent FROM feeds WHERE subscribed = 1
+           UNION ALL
+           SELECT p.url, p.feedId, 0 AS isCurrent FROM feed_previous_urls p JOIN feeds f ON f.id = p.feedId WHERE f.subscribed = 1""",
+    )
+    fun observeSubscribedAddresses(): Flow<List<FeedAddress>>
 
     /** Whether the feed exists, without reading its row (which might be too big to read, DATA-1). */
     @Query("SELECT EXISTS(SELECT 1 FROM feeds WHERE id = :id)")

@@ -243,6 +243,20 @@ internal object MigrationSeeds {
                 // Version 6 only cut down rows too big to read (DATA-1); ordinary rows keep everything.
                 assertEquals("About the show", repos.feeds.get(1)!!.description)
                 assertEquals("<p>Notes</p>", repos.episodes.get(10)!!.notes)
+                // Version 7 added previous feed addresses; a migrated show has none until it moves.
+                assertEquals(mapOf("https://f.example.com/rss" to 1L), repos.feeds.subscribedUrls().first())
+            },
+        ),
+        7 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://new.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO feed_previous_urls (url, feedId, movedAt) VALUES ('http://old.example.com/rss', 1, 5)",
+            ),
+            check = { repos ->
+                assertEquals(
+                    mapOf("https://new.example.com/rss" to 1L, "http://old.example.com/rss" to 1L),
+                    repos.feeds.subscribedUrls().first(),
+                )
             },
         ),
     )

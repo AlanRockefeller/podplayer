@@ -13,6 +13,7 @@ import us.dikarya.podplayer.core.data.db.EpisodeEntity
 import us.dikarya.podplayer.core.data.db.EpisodeFeedFields
 import us.dikarya.podplayer.core.data.db.FeedChannelFields
 import us.dikarya.podplayer.core.data.db.FeedEntity
+import us.dikarya.podplayer.core.data.db.FeedPreviousUrlEntity
 import us.dikarya.podplayer.core.data.db.FeedSettingsEntity
 import us.dikarya.podplayer.core.data.db.PodDatabase
 import us.dikarya.podplayer.core.data.db.RowLimits
@@ -113,6 +114,19 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
 
     suspend fun get(id: Long): Feed? = db.feeds().get(id)?.toModel()
 
+    /**
+     * Every address that names a subscribed show, by feed id: its current URL and the ones a 301/308 moved it from
+     * (UI1-4), so "already subscribed" checks find a show at the address Apple, an OPML file or a list still gives.
+     */
+    fun subscribedUrls(): Flow<Map<String, Long>> = db.feeds().observeSubscribedAddresses().map { rows ->
+        // A current address wins over another show's previous one (moveUrl drops those, but a restore might not).
+        rows.sortedBy { it.isCurrent }.associate { it.url to it.feedId }
+    }.repairingReads(db, emptyMap())
+
+    /** The stored show at [canonical]: its current address, or one it moved from (UI1-4). */
+    private suspend fun findByUrl(canonical: String): FeedEntity? =
+        db.feeds().getByUrl(canonical) ?: db.feeds().movedFrom(canonical)?.let { db.feeds().get(it) }
+
     /** Each feed's newest episode date, by feed id; feeds without episodes are absent. */
     fun newestEpisodeDates(): Flow<Map<Long, Long>> =
         db.episodes().observeNewestPerFeed().map { rows -> rows.associate { it.feedId to it.newest } }.repairingReads(db, emptyMap())
@@ -131,7 +145,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         val canonical = allowed.toString()
         val host = allowed.host.takeIf { ownerTyped }
         return db.withTransaction {
-            val existing = db.feeds().getByUrl(canonical)
+            val existing = findByUrl(canonical)
             if (existing != null) {
                 if (host != null && existing.ownerApprovedHost == null) {
                     db.feeds().setOwnerApprovedHost(existing.id, host)
@@ -178,7 +192,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         }
         return db.withTransaction {
             val now = clock()
-            val existing = db.feeds().getByUrl(canonical)
+            val existing = findByUrl(canonical)
             val id = if (existing != null) {
                 db.feeds().touchKeptAside(existing.id, now)
                 existing.id
@@ -246,7 +260,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
             is UrlCheck.Rejected -> return MoveResult.Refused
         }
         return db.withTransaction {
-            val feed = db.feeds().get(id) ?: return@withTransaction MoveResult.FeedGone
+            val feed = db.feeds().refreshRow(id) ?: return@withTransaction MoveResult.FeedGone
             if (feed.url == allowed) return@withTransaction MoveResult.Unchanged
             val other = db.feeds().getByUrl(allowed)
             if (other != null) {
@@ -259,6 +273,10 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
                 db.feeds().delete(other.id)
             }
             db.feeds().setUrl(id, allowed)
+            // UI1-4: the old address still names this show; the new one is nobody's previous address any more.
+            db.feeds().deletePreviousUrl(allowed)
+            db.feeds().upsertPreviousUrl(FeedPreviousUrlEntity(feed.url, id, clock()))
+            db.feeds().trimPreviousUrls(id, FeedPreviousUrlEntity.MAX_PER_FEED)
             MoveResult.Moved
         }
     }

@@ -63,6 +63,32 @@ data class FeedEntity(
         "FeedEntity(id=$id, url=${redact(url)}, title=$title, ownerApprovedHost=$ownerApprovedHost, subscribed=$subscribed)"
 }
 
+/**
+ * An address a feed had before a 301/308 moved it (UI1-4, v7). Apple's directory, old OPML files and old lists keep
+ * the old address, so subscribing there finds the same show instead of adding it twice. Filled by
+ * FeedRepository.moveUrl, at most [MAX_PER_FEED] per feed (redirect targets are the feed host's to choose); gone with
+ * the feed. [url] is a secret like every feed URL.
+ */
+@Entity(
+    tableName = "feed_previous_urls",
+    foreignKeys = [
+        ForeignKey(entity = FeedEntity::class, parentColumns = ["id"], childColumns = ["feedId"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index(value = ["feedId"])],
+)
+data class FeedPreviousUrlEntity(
+    /** Canonical form, as FeedEntity.url was. */
+    @PrimaryKey val url: String,
+    val feedId: Long,
+    val movedAt: Long,
+) {
+    override fun toString() = "FeedPreviousUrlEntity(url=${redact(url)}, feedId=$feedId, movedAt=$movedAt)"
+
+    companion object {
+        const val MAX_PER_FEED = 10
+    }
+}
+
 @Entity(
     tableName = "episodes",
     foreignKeys = [

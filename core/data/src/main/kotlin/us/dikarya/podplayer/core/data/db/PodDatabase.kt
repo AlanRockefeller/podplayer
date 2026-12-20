@@ -23,6 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadLogEntity::class,
         RefreshLogEntity::class,
         PositionLogEntity::class,
+        FeedPreviousUrlEntity::class,
     ],
     version = PodDatabase.VERSION,
     exportSchema = true,
@@ -51,7 +52,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 6
+        const val VERSION = 7
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -108,5 +109,17 @@ object Migrations {
         }
     }
 
-    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6)
+    /** UI1-4: the addresses a feed had before a 301/308 moved it. Moves made before v7 weren't recorded. */
+    val V6_TO_V7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `feed_previous_urls` (`url` TEXT NOT NULL, `feedId` INTEGER NOT NULL, " +
+                    "`movedAt` INTEGER NOT NULL, PRIMARY KEY(`url`), FOREIGN KEY(`feedId`) REFERENCES `feeds`(`id`) " +
+                    "ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_feed_previous_urls_feedId` ON `feed_previous_urls` (`feedId`)")
+        }
+    }
+
+    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7)
 }

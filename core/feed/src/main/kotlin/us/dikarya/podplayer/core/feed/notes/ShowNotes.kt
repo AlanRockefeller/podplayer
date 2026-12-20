@@ -62,6 +62,16 @@ object ShowNotes {
     private val italic = setOf("i", "em")
     private val htmlTag = Regex("""<(?:[a-zA-Z][a-zA-Z0-9]*[\s/>]|/[a-zA-Z]|!--)""")
 
+    /** mailto fields that add no recipient (RFC 6068); any other field drops the link. */
+    private val mailFields = setOf("subject", "body")
+    private const val MAX_MAIL_ADDRESS = 254
+
+    /** An RFC 5322 dot-atom, minus the characters that mean something else in a URI (`%`, `/`, `?`, `#`). */
+    private val mailLocalPart = Regex("""^[A-Za-z0-9!$&'*+=^_`{|}~-]+(?:\.[A-Za-z0-9!$&'*+=^_`{|}~-]+)*$""")
+
+    /** A host name with at least two labels, ASCII only (IDNs arrive as xn-- punycode). */
+    private val mailDomain = Regex("""^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$""")
+
     fun sanitize(
         html: String?,
         durationMs: Long? = null,
@@ -139,11 +149,51 @@ object ShowNotes {
 
     /** The host a link goes to, from the parsed URL, or null when it isn't a usable link. */
     internal fun destination(url: String): String? {
-        if (url.startsWith("mailto:", ignoreCase = true)) {
-            val address = url.substring(7).substringBefore('?')
-            return address.substringAfterLast('@', "").lowercase().takeIf { it.isNotEmpty() && '/' !in it }
-        }
+        if (url.startsWith("mailto:", ignoreCase = true)) return mailtoDomain(url.substring(7))
         return url.toHttpUrlOrNull()?.host
+    }
+
+    /**
+     * The domain of a mailto link's one recipient, or null when the link could send mail anywhere else (FEED-3).
+     * The text after the last `@` is not enough: `a@evil#@bank`, `a@evil,@bank` and `a@evil%2C@bank` would show
+     * "bank", and RFC 6068 `to`, `cc` and `bcc` fields add recipients the dialog never shows. So the link must
+     * name exactly one plain address (percent-decoded first), carry no fragment, and set only a subject or a body.
+     */
+    private fun mailtoDomain(rest: String): String? {
+        if ('#' in rest) return null
+        val address = percentDecode(rest.substringBefore('?')) ?: return null
+        if ('?' in rest) {
+            for (field in rest.substringAfter('?').split('&')) {
+                if (field.isEmpty()) continue
+                val name = percentDecode(field.substringBefore('='))?.lowercase() ?: return null
+                if (name !in mailFields) return null
+            }
+        }
+        if (address.length > MAX_MAIL_ADDRESS || address.count { it == '@' } != 1) return null
+        val local = address.substringBefore('@')
+        val domain = address.substringAfter('@')
+        if (!mailLocalPart.matches(local) || !mailDomain.matches(domain)) return null
+        return domain.lowercase()
+    }
+
+    /** %XX escapes decoded one byte to one character (addresses must be ASCII anyway); null when malformed. */
+    private fun percentDecode(text: String): String? {
+        if ('%' !in text) return text
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c != '%') {
+                out.append(c)
+                i++
+                continue
+            }
+            if (i + 2 > text.lastIndex) return null
+            val code = text.substring(i + 1, i + 3).toIntOrNull(16) ?: return null
+            out.append(code.toChar())
+            i += 3
+        }
+        return out.toString()
     }
 
     /** A cleaned, allowed link URL, or null. http(s) URLs come back in canonical form. */

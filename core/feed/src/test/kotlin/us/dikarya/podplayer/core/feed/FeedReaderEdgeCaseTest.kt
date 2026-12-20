@@ -31,6 +31,41 @@ class FeedReaderEdgeCaseTest {
     }
 
     @Test
+    fun `an RSS root with a default namespace is read in that namespace`() {
+        // FEED-1: the old UserLand RSS 2.0 namespace puts channel and item in a namespace of their own.
+        val xml = "<rss version='2.0' xmlns='http://backend.userland.com/rss2' " +
+            "xmlns:itunes='http://www.itunes.com/dtds/podcast-1.0.dtd'><channel><title>T</title>" +
+            "<itunes:author>A</itunes:author><item><title>One</title><guid>g1</guid>" +
+            "<enclosure url='https://m.example.com/a.mp3' type='audio/mpeg'/></item></channel></rss>"
+        val feed = parseFeed(xml).feed()
+        assertEquals("T", feed.title)
+        assertEquals("A", feed.author)
+        val episode = feed.episodes.single()
+        assertEquals("One", episode.title)
+        assertEquals("g1", episode.guid)
+        assertEquals("https://m.example.com/a.mp3", episode.enclosure!!.url)
+    }
+
+    @Test
+    fun `an RSS document with no channel is refused, not read as a feed with no episodes`() {
+        // FEED-1: a host's error stub must not mark every stored episode "no longer in the feed".
+        for (xml in listOf(
+            "<rss/>",
+            "<rss version='2.0'></rss>",
+            "<rss version='2.0'><title>Maintenance</title></rss>",
+            "<rss version='2.0'><x:channel xmlns:x='urn:example:other'><item/></x:channel></rss>",
+        )) {
+            assertEquals(xml, ParseProblem.NoChannel, parseFeed(xml).problem())
+        }
+    }
+
+    @Test
+    fun `an empty channel is still a feed that really has no episodes`() {
+        val feed = parseFeed("<rss version='2.0'><channel/></rss>").feed()
+        assertTrue(feed.episodes.isEmpty())
+    }
+
+    @Test
     fun `a repeated channel image is consumed whole, so its title is not the channel's`() {
         val channel = "<image><url>https://img.example/a.jpg</url></image>" +
             "<image><url>https://img.example/b.jpg</url><title>Planted</title><link>https://evil.example/</link></image>" +

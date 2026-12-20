@@ -101,6 +101,30 @@ class AddressClassifierTest {
     }
 
     @Test
+    fun ipv4TranslatedFormsAreJudgedByTheEmbeddedAddress() {
+        // NET-3: ::ffff:0:0/96 (SIIT, RFC 6145) carries an IPv4 address in its last 32 bits.
+        assertEquals(BlockReason.Loopback, reason("::ffff:0:7f00:1"))
+        assertEquals(BlockReason.Private, reason("::ffff:0:a00:1"))
+        assertEquals(BlockReason.LinkLocal, reason("::ffff:0:169.254.169.254"))
+        assertEquals(BlockReason.Loopback, AddressClassifier.blockReason(AddressClassifier.parseLiteral("::ffff:0:7f00:1")!!))
+        assertNull(reason("::ffff:0:808:808"))
+    }
+
+    @Test
+    fun localUseNat64FormsAreJudgedByTheEmbeddedAddress() {
+        // NET-3: 64:ff9b:1::/48 (RFC 8215) is a fixed local-use NAT64 prefix; /96 prefixes inside it embed the
+        // IPv4 address in the last 32 bits, as 64:ff9b::/96 does.
+        assertEquals(BlockReason.Private, reason("64:ff9b:1::a00:1"))
+        assertEquals(BlockReason.Loopback, reason("64:ff9b:1::7f00:1"))
+        assertEquals(BlockReason.Private, reason("64:ff9b:1:abcd::10.0.0.1"))
+        assertEquals(BlockReason.LinkLocal, reason("64:ff9b:1:ffff:ffff:ffff:a9fe:a9fe"))
+        assertEquals(BlockReason.Private, AddressClassifier.blockReason(AddressClassifier.parseLiteral("64:ff9b:1::a00:1")!!))
+        assertNull(reason("64:ff9b:1::93.184.215.14"))
+        // Just outside the /48: an ordinary address.
+        assertNull(reason("64:ff9b:2::a00:1"))
+    }
+
+    @Test
     fun sixToFourFormsAreJudgedByTheEmbeddedAddress() {
         // 2002:AABB:CCDD::/48 embeds AA.BB.CC.DD.
         assertEquals(BlockReason.Loopback, reason("2002:7f00:1::1"))

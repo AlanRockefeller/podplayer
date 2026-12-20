@@ -49,6 +49,14 @@ sealed interface ParseProblem {
         override val logReason get() = "unexpected root element <$rootElement>"
     }
 
+    /**
+     * An `rss` document with no `channel` (a host's error stub, for one). Refused, so the last good copy is kept
+     * rather than every stored episode being marked "no longer in the feed" (FEED-1).
+     */
+    data object NoChannel : ParseProblem {
+        override val logReason get() = "an RSS document with no channel"
+    }
+
     /** Not well-formed XML even after the repairs. Position only; parser messages may quote content. */
     data class Malformed(val line: Int, val column: Int) : ParseProblem {
         override val logReason get() = "not well-formed XML at line $line, column $column"

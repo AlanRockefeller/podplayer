@@ -23,18 +23,21 @@ object FeedDates {
     private const val MIN_YEAR = 1970
     private const val MAX_YEAR = 2200
 
+    /** "AM", "pm", "p.m." after the time (FEED-4); not the start of a zone name such as "AMT". */
+    private const val MERIDIEM = """(?:\s*([AaPp])\.?[Mm]\.?(?![A-Za-z]))?"""
+
     private val iso = Regex(
         """^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?\s*([Zz]|[+-]\d{2}(?::?\d{2})?)?)?$""",
     )
 
-    // [Day,] DD Mon YYYY [HH:MM[:SS[.fff]]] [zone]
+    // [Day,] DD Mon YYYY [HH:MM[:SS[.fff]] [AM|PM]] [zone]
     private val dayFirst = Regex(
-        """^(?:[A-Za-z]+\.?,?\s+)?(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4}|\d{2})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?)?\s*(.*)$""",
+        """^(?:[A-Za-z]+\.?,?\s+)?(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4}|\d{2})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?$MERIDIEM)?\s*(.*)$""",
     )
 
-    // [Day,] Mon DD[,] YYYY [HH:MM[:SS]] [zone]
+    // [Day,] Mon DD[,] YYYY [HH:MM[:SS] [AM|PM]] [zone]
     private val monthFirst = Regex(
-        """^(?:[A-Za-z]+\.?,?\s+)?([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?)?\s*(.*)$""",
+        """^(?:[A-Za-z]+\.?,?\s+)?([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?$MERIDIEM)?\s*(.*)$""",
     )
 
     private val months = mapOf(
@@ -46,13 +49,19 @@ object FeedDates {
         "october", "november", "december",
     )
 
+    /**
+     * Offsets in minutes. IST is India's UTC+5:30 (FEED-5), the usual meaning in podcast feeds; Irish and Israel
+     * Standard Time share the name.
+     */
     private val zones = mapOf(
         "gmt" to 0, "ut" to 0, "utc" to 0, "z" to 0,
-        "edt" to -4, "est" to -5, "cdt" to -5, "cst" to -6, "mdt" to -6, "mst" to -7, "pdt" to -7, "pst" to -8,
-        "akdt" to -8, "akst" to -9, "hst" to -10, "bst" to 1, "cet" to 1, "cest" to 2, "eet" to 2, "eest" to 3,
-        "ist" to 5, "jst" to 9, "aest" to 10, "aedt" to 11,
+        "edt" to -4 * 60, "est" to -5 * 60, "cdt" to -5 * 60, "cst" to -6 * 60, "mdt" to -6 * 60, "mst" to -7 * 60,
+        "pdt" to -7 * 60, "pst" to -8 * 60, "akdt" to -8 * 60, "akst" to -9 * 60, "hst" to -10 * 60,
+        "bst" to 1 * 60, "cet" to 1 * 60, "cest" to 2 * 60, "eet" to 2 * 60, "eest" to 3 * 60,
+        "ist" to 5 * 60 + 30, "jst" to 9 * 60, "aest" to 10 * 60, "aedt" to 11 * 60,
     )
-    private val numericZone = Regex("""^(?:gmt|utc)?([+-])(\d{2}):?(\d{2})?$""")
+    /** +hh[mm], +hh:mm, or a one-digit hour: +h or +h:mm (FEED-6). "+053" or "+530" split more than one way. */
+    private val numericZone = Regex("""^(?:gmt|utc)?([+-])(?:(\d{2}):?(\d{2})?|(\d)(?::(\d{2}))?)$""")
     private val alphaZone = Regex("""^[a-z]{1,5}$""")
 
     fun parse(raw: String?): Long? {
@@ -80,20 +89,29 @@ object FeedDates {
     private fun parseRfc(text: String): Long? {
         dayFirst.matchEntire(text)?.let { m ->
             val g = m.groupValues
-            return assemble(day = g[1], month = g[2], year = g[3], hour = g[4], minute = g[5], second = g[6], zone = g[7])
+            return assemble(day = g[1], month = g[2], year = g[3], hour = g[4], minute = g[5], second = g[6], meridiem = g[7], zone = g[8])
         }
         monthFirst.matchEntire(text)?.let { m ->
             val g = m.groupValues
-            return assemble(day = g[2], month = g[1], year = g[3], hour = g[4], minute = g[5], second = g[6], zone = g[7])
+            return assemble(day = g[2], month = g[1], year = g[3], hour = g[4], minute = g[5], second = g[6], meridiem = g[7], zone = g[8])
         }
         return null
     }
 
-    private fun assemble(day: String, month: String, year: String, hour: String, minute: String, second: String, zone: String): Long? {
+    private fun assemble(
+        day: String,
+        month: String,
+        year: String,
+        hour: String,
+        minute: String,
+        second: String,
+        meridiem: String,
+        zone: String,
+    ): Long? {
         val monthNumber = month(month) ?: return null
         val yearNumber = year.toInt().let { if (year.length == 2) (if (it < 50) 2000 + it else 1900 + it) else it }
         val date = LocalDate.of(yearNumber, monthNumber, day.toInt())
-        val time = if (hour.isEmpty()) LocalTime.MIDNIGHT else time(hour, minute, second) ?: return null
+        val time = if (hour.isEmpty()) LocalTime.MIDNIGHT else time(twentyFourHour(hour, meridiem) ?: return null, minute, second) ?: return null
         val offset = zoneSeconds(zone.removeParenthesized().trim().lowercase()) ?: return null
         return toMillis(date, time, offset)
     }
@@ -102,6 +120,22 @@ object FeedDates {
         val lower = name.lowercase()
         if (lower.length > 3 && lower !in fullMonths) return null
         return months[lower.take(3)]
+    }
+
+    /**
+     * [hour] on a 24-hour clock. With a [meridiem], 1 to 12 is a 12-hour time; a 24-hour time with a marker that
+     * agrees ("13:30 PM", "0:30 AM") keeps its reading; one that contradicts it ("13:30 AM", "0:30 PM") is null.
+     */
+    private fun twentyFourHour(hour: String, meridiem: String): String? {
+        if (meridiem.isEmpty()) return hour
+        val h = hour.toInt()
+        val pm = meridiem.equals("p", ignoreCase = true)
+        return when {
+            h in 1..12 -> ((h % 12) + if (pm) 12 else 0).toString()
+            h == 0 && !pm -> hour
+            h in 13..23 && pm -> hour
+            else -> null
+        }
     }
 
     private fun time(hour: String, minute: String, second: String): LocalTime? {
@@ -116,11 +150,12 @@ object FeedDates {
     /** Offset in seconds for a zone token, or null when it is a malformed number. Unknown names are UTC. */
     private fun zoneSeconds(zone: String): Int? {
         if (zone.isEmpty()) return 0
-        zones[zone]?.let { return it * 3600 }
+        zones[zone]?.let { return it * 60 }
         numericZone.matchEntire(zone)?.let { m ->
             val sign = if (m.groupValues[1] == "-") -1 else 1
-            val hours = m.groupValues[2].toInt()
-            val minutes = m.groupValues[3].ifEmpty { "0" }.toInt()
+            val g = m.groupValues
+            val hours = g[2].ifEmpty { g[4] }.toInt()
+            val minutes = g[3].ifEmpty { g[5] }.ifEmpty { "0" }.toInt()
             if (hours > 14 || minutes > 59) return null
             return sign * (hours * 3600 + minutes * 60)
         }

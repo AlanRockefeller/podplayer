@@ -116,6 +116,25 @@ class FeedDatesTest {
     }
 
     @Test
+    fun `offsets with a one-digit hour keep the date`() {
+        // FEED-6: "GMT+5" or "UTC-4" threw the whole date away.
+        for (case in listOf(
+            "Mon, 05 Oct 2026 18:00:00 GMT+5",
+            "Mon, 05 Oct 2026 09:00:00 UTC-4",
+            "Mon, 05 Oct 2026 18:00:00 +5",
+            "Mon, 05 Oct 2026 18:30:00 GMT+5:30",
+            "Mon, 05 Oct 2026 18:30:00 +05:30",
+            "Mon, 05 Oct 2026 18:00:00 UTC+05",
+        )) {
+            assertEquals(case, expected, FeedDates.parse(case))
+        }
+        // Digits that can't be split into hours and minutes one way only are still not believed.
+        for (case in listOf("Mon, 05 Oct 2026 13:00:00 +053", "Mon, 05 Oct 2026 13:00:00 +530", "Mon, 05 Oct 2026 13:00:00 GMT+15")) {
+            assertNull(case, FeedDates.parse(case))
+        }
+    }
+
+    @Test
     fun `unknown alphabetic zones are read as UTC`() {
         assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 13:00:00 XYZ"))
     }

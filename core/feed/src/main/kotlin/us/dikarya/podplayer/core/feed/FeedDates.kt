@@ -60,7 +60,8 @@ object FeedDates {
         "bst" to 1 * 60, "cet" to 1 * 60, "cest" to 2 * 60, "eet" to 2 * 60, "eest" to 3 * 60,
         "ist" to 5 * 60 + 30, "jst" to 9 * 60, "aest" to 10 * 60, "aedt" to 11 * 60,
     )
-    private val numericZone = Regex("""^(?:gmt|utc)?([+-])(\d{2}):?(\d{2})?$""")
+    /** +hh[mm], +hh:mm, or a one-digit hour: +h or +h:mm (FEED-6). "+053" or "+530" split more than one way. */
+    private val numericZone = Regex("""^(?:gmt|utc)?([+-])(?:(\d{2}):?(\d{2})?|(\d)(?::(\d{2}))?)$""")
     private val alphaZone = Regex("""^[a-z]{1,5}$""")
 
     fun parse(raw: String?): Long? {
@@ -145,8 +146,9 @@ object FeedDates {
         zones[zone]?.let { return it * 60 }
         numericZone.matchEntire(zone)?.let { m ->
             val sign = if (m.groupValues[1] == "-") -1 else 1
-            val hours = m.groupValues[2].toInt()
-            val minutes = m.groupValues[3].ifEmpty { "0" }.toInt()
+            val g = m.groupValues
+            val hours = g[2].ifEmpty { g[4] }.toInt()
+            val minutes = g[3].ifEmpty { g[5] }.ifEmpty { "0" }.toInt()
             if (hours > 14 || minutes > 59) return null
             return sign * (hours * 3600 + minutes * 60)
         }

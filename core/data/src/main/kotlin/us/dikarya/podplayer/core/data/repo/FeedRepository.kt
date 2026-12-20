@@ -365,12 +365,12 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
     /**
      * The channel fields under [RowLimits.MAX_ROW_BYTES] together with the row's other columns: the extras (kept
      * for later milestones) go first, then the categories, then the description is cut. Returns [fields] itself when
-     * nothing had to go.
+     * nothing had to go. The URL, validators and last error are written after this (by the refresh, a later failure
+     * or a move), so they count at their largest, [LATER_WRITES_BYTES], not at what is stored now.
      */
     private fun fitChannel(fields: FeedChannelFields, stored: FeedEntity): FeedChannelFields? {
-        val small = listOf(
-            stored.url, stored.ownerApprovedHost, stored.etag, stored.lastModified, stored.lastRefreshError,
-            fields.title, fields.link, fields.author, fields.imageUrl, fields.podcastGuid,
+        val small = LATER_WRITES_BYTES + listOf(
+            stored.ownerApprovedHost, fields.title, fields.link, fields.author, fields.imageUrl, fields.podcastGuid,
         ).sumOf { RowLimits.utf8Bytes(it) }
         val max = RowLimits.MAX_ROW_BYTES.toLong()
         val description = RowLimits.utf8Bytes(fields.description)
@@ -395,6 +395,14 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         /** Keeps every statement under SQLite's 999-variable limit on old Android versions. */
         private const val CHUNK = 500
         private const val MAX_ERROR = 2_000
+
+        /**
+         * DATA-1: the most bytes a show's url, etag, lastModified and lastRefreshError can take, all written after a
+         * refresh is stored: validators are printable ASCII up to [Validators.MAX_LENGTH], the error is [MAX_ERROR]
+         * characters of up to three bytes, and a moved URL is [UrlPolicy.MAX_URL_LENGTH] characters, each up to nine
+         * bytes once percent-encoded. About 78 KiB.
+         */
+        internal const val LATER_WRITES_BYTES = 2L * Validators.MAX_LENGTH + 3L * MAX_ERROR + 9L * UrlPolicy.MAX_URL_LENGTH
         private const val MAX_COUNTED_FAILURES = 1_000
     }
 }

@@ -34,6 +34,8 @@ import us.dikarya.podplayer.core.feed.Funding
 import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.core.feed.Person
 import us.dikarya.podplayer.core.feed.Transcript
+import us.dikarya.podplayer.core.net.UrlPolicy
+import us.dikarya.podplayer.core.net.Validators
 
 /**
  * DATA-1: Android reads every query result through a 2 MiB CursorWindow, and a row that doesn't fit an empty
@@ -126,6 +128,28 @@ class OversizedRowTest {
         val again = repos.feeds.applyRefresh(id, hostileFeed()) as RefreshApplied.Applied
         assertEquals(1, again.unchanged)
         assertEquals(0, again.updated)
+    }
+
+    /**
+     * CodeRabbit on PR 23: the refresh writes the response's validators after the feed is stored, and a later one
+     * may write an error message or move the URL. A show fitted to the limit must stay within it after all of them.
+     */
+    @Test
+    fun aShowFittedToTheLimitStaysWithinItAfterValidatorsAnErrorAndAMove() = runBlocking {
+        val id = subscribe()
+        repos.feeds.applyRefresh(id, hostileFeed())
+        // The largest of each that can reach the row: validators are printable ASCII up to their cap, the error is
+        // capped in characters, and a moved URL is percent-encoded, up to nine bytes for each character typed.
+        val etag = "\"" + "e".repeat(Validators.MAX_LENGTH - 2) + "\""
+        repos.feeds.recordRefreshSuccess(id, Validators.of(etag, "L".repeat(Validators.MAX_LENGTH)), clock.now)
+        assertEquals(etag, repos.feeds.refreshTarget(id)!!.validators.etag)
+        repos.feeds.recordRefreshFailure(id, wide(10_000), clock.now) { clock.now }
+        val moved = "https://moved.example.com/" + wide(UrlPolicy.MAX_URL_LENGTH - 26)
+        assertEquals(MoveResult.Moved, repos.feeds.moveUrl(id, moved))
+
+        val limit = 1024L * 1024
+        assertTrue("feed row ${bytes("feeds", feedText, id)} bytes", bytes("feeds", feedText, id) <= limit)
+        assertNotNull(repos.feeds.get(id))
     }
 
     @Test

@@ -279,11 +279,20 @@ class HostileBackupTest {
     @Test
     fun valuesThatCantBeReadBackAreRefused() {
         // Audit BAK-4: these passed validation, then crashed every screen that read them, with no Damaged dialog.
-        // A row bigger than Android's 2 MiB CursorWindow (SQLiteBlobTooBigException on SELECT *); a backup taken
-        // while a feed had stored one would carry it.
+        // A row bigger than Android's 2 MiB CursorWindow (SQLiteBlobTooBigException on SELECT *) that the restore
+        // can't cut down: a feed's address is never cut (it is unique), and only feed and episode rows are repaired.
+        // A feed description or episode notes that big are cut down instead (DATA-1, OversizedRowRestoreTest).
         refused(
             RestoreProblem.UnexpectedContent,
-            with(BackupArchive.DATABASE, tamperedDatabase("UPDATE feeds SET description = hex(zeroblob(1500000))")),
+            with(BackupArchive.DATABASE, tamperedDatabase("UPDATE feeds SET url = hex(zeroblob(1500000))")),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO refresh_log (feedId, at, outcome, message, newEpisodes, updatedEpisodes) " +
+                    "VALUES (1, 0, 'Failed', hex(zeroblob(1500000)), 0, 0)"),
+            ),
         )
         // A BLOB where the app reads text ("Unable to convert BLOB to string").
         refused(RestoreProblem.UnexpectedContent, with(BackupArchive.DATABASE, tamperedDatabase("UPDATE feeds SET title = x'00ff'")))

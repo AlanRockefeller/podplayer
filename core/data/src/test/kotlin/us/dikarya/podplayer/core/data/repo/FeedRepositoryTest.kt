@@ -272,4 +272,22 @@ class FeedRepositoryTest {
         assertFalse(text, "SECRET" in text)
         assertNotNull(text)
     }
+
+    /**
+     * FEED-2, SPEC §9 "no flood on the first refresh": an item without a readable date takes the first-seen time
+     * (SPEC §4), which is after the moment auto-download was turned on by subscribing. The back catalogue the first
+     * refresh brings is still not new; an undated episode that turns up later is.
+     */
+    @Test
+    fun anUndatedBackCatalogueIsNotNewForAutoDownloadOnTheFirstRefresh() = runBlocking {
+        val id = (repos.feeds.subscribe(FEED_URL, ownerTyped = false, autoDownload = true) as SubscribeResult.Subscribed).feedId
+        clock.advance(5_000)
+        val catalogue = (1..3).map { episode(it, publishedAt = null) } + episode(4, publishedAt = clock.now - DAY)
+        repos.feeds.applyRefresh(id, parsedFeed(catalogue))
+        assertEquals(emptyList<String>(), repos.downloadRules.autoDownloadCandidates(10).map { it.title })
+
+        clock.advance(3_600_000)
+        repos.feeds.applyRefresh(id, parsedFeed(catalogue + episode(5, publishedAt = null)))
+        assertEquals(listOf("Episode 5"), repos.downloadRules.autoDownloadCandidates(10).map { it.title })
+    }
 }

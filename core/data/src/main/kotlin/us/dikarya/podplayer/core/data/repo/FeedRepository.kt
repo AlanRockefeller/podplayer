@@ -21,6 +21,7 @@ import us.dikarya.podplayer.core.data.db.RowLimits.repairingReads
 import us.dikarya.podplayer.core.feed.ParsedEpisode
 import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.core.feed.identity.EpisodeMerge
+import us.dikarya.podplayer.core.feed.identity.NewEpisode
 import us.dikarya.podplayer.core.feed.identity.StoredEpisode
 import us.dikarya.podplayer.core.model.Feed
 import us.dikarya.podplayer.core.model.assertInvariant
@@ -309,6 +310,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         }
         inserts.chunked(CHUNK).forEach { db.episodes().insertAll(it) }
         faultAfterInserts?.invoke()
+        if (rows.isEmpty()) keepFirstRefreshFromAutoDownload(feedId, changes.inserts, now)
 
         val byId = rows.associateBy { it.id }
         val updates = changes.updates.mapNotNull { update ->
@@ -360,6 +362,20 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
             cutToFit = cutToFit,
             tooLarge = tooLarge,
         )
+    }
+
+    /**
+     * FEED-2, SPEC §9 "no flood on the first refresh". An item with no readable date is stored at the first-seen time
+     * ([now], SPEC §4), which is after auto-download was turned on when the owner subscribed, so the whole undated
+     * back catalogue would count as published since. On a show's first refresh with such items, "Download new
+     * episodes" counts from this refresh instead; undated episodes that turn up later are new. Dated ones keep
+     * their own dates.
+     */
+    private suspend fun keepFirstRefreshFromAutoDownload(feedId: Long, inserts: List<NewEpisode>, now: Long) {
+        if (inserts.none { it.episode.publishedAt == null }) return
+        val settings = db.feedSettings().get(feedId) ?: return
+        val since = settings.autoDownloadSince ?: return
+        if (since < now) db.feedSettings().upsert(settings.copy(autoDownloadSince = now))
     }
 
     /**

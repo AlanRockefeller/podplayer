@@ -83,11 +83,16 @@ class DownloadWorker(
         return when (outcome) {
             DownloadOutcome.Completed, DownloadOutcome.AlreadyComplete, DownloadOutcome.Gone -> Result.success()
             is DownloadOutcome.Failed -> Result.failure()
-            is DownloadOutcome.Retry -> if (runAttemptCount + 1 >= MAX_ATTEMPTS) {
-                task.gaveUp(id, runAttemptCount + 1)
-                Result.failure()
-            } else {
-                Result.retry()
+            is DownloadOutcome.Retry -> {
+                // Real transfer failures as the runner counts them; WorkManager's run count also counts restarts after
+                // Android stopped the work (JOBS-4), so it is only the fallback for errors the runner didn't count.
+                val attempts = outcome.failures ?: (runAttemptCount + 1)
+                if (attempts >= MAX_ATTEMPTS) {
+                    task.gaveUp(id, attempts)
+                    Result.failure()
+                } else {
+                    Result.retry()
+                }
             }
         }
     }
@@ -125,7 +130,8 @@ class DownloadWorker(
          * A dropped transfer is tried again, resuming from the bytes on disk, for about a day before it gives up:
          * backoff starts at [Downloads.BACKOFF_SECONDS] and doubles up to WorkManager's 5-hour ceiling (1, 2, 4 …
          * 256 minutes, then 5 hours), about 23 hours over 12 retries. Waiting for a network doesn't count as an
-         * attempt. Owner, 2026-12-01: "rather than telling the user that it failed, we should retry" (was 5,
+         * attempt, and neither does a restart after Android stopped the work: only real transfer failures count,
+         * as the runner reports them in [DownloadOutcome.Retry.failures] (JOBS-4). Owner, 2026-12-01: "rather than telling the user that it failed, we should retry" (was 5,
          * about 15 minutes).
          */
         const val MAX_ATTEMPTS = 13

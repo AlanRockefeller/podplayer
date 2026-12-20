@@ -216,6 +216,23 @@ class WorkersTest {
     }
 
     @Test
+    fun interruptionsDoNotUseUpTheDownloadAttempts() = runBlocking {
+        // JOBS-4: WorkManager counts every start, including restarts after Android stopped the work (10-minute
+        // background limit, constraint changes, process kills). Only real transfer failures count.
+        val oneFailure = FakeDownload(DownloadOutcome.Retry("later", failures = 1))
+        assertEquals(
+            "12 interrupted runs and one failure still retry",
+            ListenableWorker.Result.retry(),
+            downloadWorker(DownloadOutcome.Completed, attempt = 12, task = oneFailure).doWork(),
+        )
+        assertNull(oneFailure.gaveUpAfter)
+
+        val last = FakeDownload(DownloadOutcome.Retry("later", failures = DownloadWorker.MAX_ATTEMPTS))
+        assertEquals(ListenableWorker.Result.failure(), downloadWorker(DownloadOutcome.Completed, attempt = 0, task = last).doWork())
+        assertEquals(DownloadWorker.MAX_ATTEMPTS, last.gaveUpAfter)
+    }
+
+    @Test
     fun workersLogUnexpectedErrors() = runBlocking {
         // JOBS-5: all three workers dropped unexpected exceptions without a log line.
         val refresher = FakeRefresher().apply { fail = true }

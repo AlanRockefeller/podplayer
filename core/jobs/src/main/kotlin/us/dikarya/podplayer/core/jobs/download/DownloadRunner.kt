@@ -26,6 +26,7 @@ import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.media.MediaPaths
 import us.dikarya.podplayer.core.data.repo.CleanUpCandidate
+import us.dikarya.podplayer.core.data.repo.LogRepository
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.jobs.Messages
 import us.dikarya.podplayer.core.model.DownloadState
@@ -52,8 +53,12 @@ sealed interface DownloadOutcome {
     /** The episode, or its queued download, no longer exists. Nothing to do. */
     data object Gone : DownloadOutcome
 
-    /** Worth trying again later (network, server trouble); the partial file is kept. */
-    data class Retry(val message: String) : DownloadOutcome
+    /**
+     * Worth trying again later (network, server trouble); the partial file is kept. [failures] counts the real
+     * transfer failures since the download was last queued, this one included; null when this one isn't a transfer
+     * failure (an unexpected error), and the worker then counts its runs instead.
+     */
+    data class Retry(val message: String, val failures: Int? = null) : DownloadOutcome
 
     /** Trying again won't help without a change (refused address, not audio, storage limit, disk full). */
     data class Failed(val message: String) : DownloadOutcome
@@ -523,9 +528,19 @@ class DownloadRunner(
             // for downloads that were only going to be retried).
             repos.logs.addDownload(id, DownloadEvent.Interrupted, "$message It will be tried again from ${Messages.mib(result.bytesOnDisk)}.")
             log.w(TAG, "Episode $id download interrupted: $message")
-            return DownloadOutcome.Retry(message)
+            return DownloadOutcome.Retry(message, failuresSinceQueued())
         }
 
+        /**
+         * The real transfer failures since the download was last queued: its Interrupted rows in the download log
+         * after its last Queued row. WorkManager's run count also counts every restart after Android stopped the
+         * work (the 10-minute background limit, constraint changes, process kills), which aren't failures (JOBS-4).
+         * The log keeps [LogRepository.KEEP_ROWS] rows in all, so reading that many sees every row there is.
+         */
+        private suspend fun failuresSinceQueued(): Int =
+            repos.logs.downloadLog(id, LogRepository.KEEP_ROWS).first()
+                .takeWhile { it.event != DownloadEvent.Queued }
+                .count { it.event == DownloadEvent.Interrupted }
 
         private suspend fun stopped() {
             val bytes = if (file.isFile) file.length() else 0L

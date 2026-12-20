@@ -50,10 +50,13 @@ class ImageCache internal constructor(
     private var resolved: File? = null
     private val lock = Any()
 
-    /** The folder, created on first use. */
+    /** The folder, created on first use; temporary files a killed process left there are swept then. */
     internal val dir: File
         get() = resolved ?: synchronized(lock) {
-            resolved ?: dirProvider().absoluteFile.also { it.mkdirs() }.also { resolved = it }
+            resolved ?: dirProvider().absoluteFile.also { it.mkdirs() }.also {
+                sweepTemps(it)
+                resolved = it
+            }
         }
 
     private val failuresDir: File get() = File(dir, FAILURES_DIR)
@@ -176,8 +179,9 @@ class ImageCache internal constructor(
 
     fun fileCount(): Int = images().size
 
-    /** Deletes every image and every remembered failure. */
+    /** Deletes every image and every remembered failure, and stale temporary files. */
     fun clear() {
+        sweepTemps(dir)
         images().forEach { it.delete() }
         failuresDir.listFiles()?.forEach { it.delete() }
     }
@@ -186,6 +190,7 @@ class ImageCache internal constructor(
 
     /** Least recently used first, down to 90 % of the cap; [keep] (just written) is never removed. */
     private fun trim(keep: File) {
+        sweepTemps(dir)
         val files = images()
         var total = files.sumOf { it.length() }
         if (total <= maxBytes) return
@@ -195,6 +200,18 @@ class ImageCache internal constructor(
             if (file.path == keep.path) continue
             val size = file.length()
             if (file.delete()) total -= size
+        }
+    }
+
+    /**
+     * [store] removes its temporary file in `finally`, but a process killed between write and rename leaves it,
+     * up to 6 MiB each, out of [images] and so out of the cap, the reported size and [clear] (SBX-3). One older than
+     * [STALE_TEMP_MS] is no write in progress and is deleted.
+     */
+    private fun sweepTemps(folder: File) {
+        val staleBefore = clock() - STALE_TEMP_MS
+        folder.listFiles()?.forEach { file ->
+            if (TEMP_NAME.matches(file.name) && isPlainFile(file) && file.lastModified() < staleBefore) file.delete()
         }
     }
 
@@ -215,6 +232,10 @@ class ImageCache internal constructor(
         private const val MAX_RECORD_BYTES = 1_024L
         private val KEY = Regex("[0-9a-f]{64}")
         private val FILE_NAME = Regex("[0-9a-f]{64}\\.(png|jpg)")
+        private val TEMP_NAME = Regex("[0-9a-f]{64}\\.(png|jpg)\\.tmp")
+
+        /** A write takes well under a second; a temporary file a minute old was left by a killed process. */
+        private const val STALE_TEMP_MS = 60_000L
 
         /** The cache key: SHA-256 of the URL, so file names say nothing about the feed or its tokens. */
         fun keyFor(url: String): String =

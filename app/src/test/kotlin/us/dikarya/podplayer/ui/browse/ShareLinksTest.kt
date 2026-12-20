@@ -94,6 +94,28 @@ class ShareLinksTest {
         assertEquals("https://feeds.example.com/private/", ShareLinks.show(feed("https://feeds.example.com/private/"))?.url)
     }
 
+    /**
+     * UI2-3: a link to another page on the feed's host can repeat the feed's token in its query. That parameter
+     * is left out; the rest of the link, and links on a site whose feed carries no token, stay as they are.
+     */
+    @Test
+    fun aTokenFromTheFeedOrTheAudioIsNeverShared() {
+        val members = Feed(
+            id = 1, url = "https://members.example.com/feed.xml?auth=SECRETTOKEN1", title = "Members", link = null,
+            description = null, author = null, imageUrl = null, categories = emptyList(), ownerApprovedHost = null,
+            subscribedAt = 0, lastRefreshSuccessAt = null, lastRefreshError = null, lastRefreshErrorAt = null,
+        )
+        fun member(link: String) = ep(link).copy(enclosure = Enclosure("https://cdn.example.com/42.mp3?sig=AUDIOSECRET2", "audio/mpeg", null))
+        assertEquals("https://members.example.com/episodes/42", ShareLinks.episode(member("https://members.example.com/episodes/42?auth=SECRETTOKEN1"), members)?.url)
+        assertEquals("https://members.example.com/episodes?id=42", ShareLinks.episode(member("https://members.example.com/episodes?id=42&auth=SECRETTOKEN1"), members)?.url)
+        assertEquals("https://members.example.com/ep/42", ShareLinks.episode(member("https://members.example.com/ep/42#auth=SECRETTOKEN1"), members)?.url)
+        assertEquals("https://members.example.com/ep/42", ShareLinks.episode(member("https://members.example.com/ep/42?s=AUDIOSECRET2"), members)?.url)
+        assertEquals("https://www.example.com/ep/42", ShareLinks.episode(member("https://www.example.com/ep/42?back=https%3A%2F%2Fmembers.example.com%2Ffeed.xml%3Fauth%3DSECRETTOKEN1"), members)?.url)
+        // A site whose feed carries no token keeps its own query links (WordPress: /?p=123).
+        val site = feed("https://show.example.com/").copy(url = "https://show.example.com/feed/")
+        assertEquals("https://show.example.com/?p=123", ShareLinks.episode(ep("https://show.example.com/?p=123"), site)?.url)
+    }
+
     @Test
     fun titlesAreCleanedOfControlCharacters() {
         val link = ShareLinks.show(feed("https://show.example.com/"))!!

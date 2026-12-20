@@ -9,13 +9,16 @@ package us.dikarya.podplayer.ui.discover.importlist
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -27,6 +30,8 @@ import us.dikarya.podplayer.core.net.FetchResult
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.crashesDuring
+import us.dikarya.podplayer.ui.browse.eventually
 import us.dikarya.podplayer.ui.discover.DiscoverProblem
 import us.dikarya.podplayer.ui.discover.rss
 import us.dikarya.podplayer.ui.discover.success
@@ -127,6 +132,130 @@ class ListImportViewModelTest {
         val feeds = env.repos.feeds.feeds().first()
         assertEquals(2, feeds.size)
         assertTrue(feeds.all { it.ownerApprovedHost == null })
+    }
+
+    /** UI1-1: an OPML file pasted or picked here is refused as a whole; none of its lines is searched. */
+    @Test
+    fun anOpmlFileIsRefusedAndNothingIsSent() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <opml version="2.0"><body>
+            <outline text="My Show" type="rss" xmlUrl="https://feeds.example.com/p/abc?token=SECRET"/>
+            </body></opml>
+            """.trimIndent(),
+        )
+        vm.findShows()
+        assertEquals(ListImportProblem.Opml, awaitState(vm.state) { it.problem != null }.problem)
+        assertTrue(env.requests.isEmpty())
+    }
+
+    /** UI1-1: a pasted line holding a feed address among other text never reaches Apple's search. */
+    @Test
+    fun noTokenFromAPastedListReachesApple() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("Your RSS link: https://www.example.com/rss/show?auth=SECRET\n[Show](https://host.example.com/feed?token=SECRET)\nScience Hour")
+        vm.findShows()
+        val state = vm.matched()
+        assertEquals(listOf("Science Hour"), state.rows.map { it.label })
+        assertTrue(env.requests.none { "SECRET" in it.toString() })
+    }
+
+    /** UI1-6: leaving the screen while subscribing no longer cuts the import short; it finishes and logs. */
+    @Test
+    fun leavingWhileSubscribingLetsTheImportFinish() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("Science Hour\nGardening\nThe Daily")
+        vm.findShows()
+        vm.matched()
+        val held = CompletableDeferred<Unit>()
+        env.beforeSubscribe = { held.await() }
+        vm.confirm()
+        awaitState(vm.state) { it.subscribing }
+        // The screen was left: its view model is cleared, which cancels its scope.
+        vm.viewModelScope.cancel()
+        held.complete(Unit)
+        // Waits for the import's own last step, its summary line, so nothing still runs when the library closes.
+        eventually {
+            env.log.flush()
+            env.log.snapshot(1_000_000).joinToString("\n").contains("Import: 3 added, 0 already there, 0 refused")
+        }
+        assertEquals(3, env.repos.feeds.feeds().first().size)
+    }
+
+    /**
+     * UI1-7 follow-up: an import file now parses off the main thread; starting over (or a share, or another file)
+     * meanwhile drops that parse, so it can't put the old file's rows over what the owner did since.
+     */
+    @Test
+    fun aParseOvertakenByTheOwnerIsDropped() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("""{"format":"podplayer-import","version":1,"shows":[{"title":"Science Hour","feedUrl":"https://feeds.example.com/s.xml"}]}""")
+        val gate = java.util.concurrent.CountDownLatch(1)
+        env.parsing.gate = gate
+        val before = env.parsing.finished.get()
+        vm.findShows()
+        vm.startOver()
+        vm.onTextChange("Gardening")
+        env.parsing.gate = null
+        vm.findShows()
+        assertEquals(listOf("Gardening"), awaitState(vm.state) { it.rows.isNotEmpty() }.rows.map { it.label })
+        gate.countDown()
+        eventually { env.parsing.finished.get() > before }
+        eventually { true } // lets the main thread run what the parse resumed
+        assertEquals("the old file's rows never replace the new list", listOf("Gardening"), vm.state.value.rows.map { it.label })
+    }
+
+    /** UI1-5: a share arriving while an import subscribes waits for it; it is taken when the owner is done. */
+    @Test
+    fun aShareWhileSubscribingWaitsUntilTheImportEnds() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("Science Hour\nGardening\nThe Daily")
+        vm.findShows()
+        vm.matched()
+        val held = CompletableDeferred<Unit>()
+        env.beforeSubscribe = { held.await() }
+        vm.confirm()
+        awaitState(vm.state) { it.subscribing }
+        env.deps.sharedText.value = "New Show"
+        vm.takeSharedText()
+        assertTrue("the import is still shown", vm.state.value.subscribing && vm.state.value.rows.size == 3)
+        held.complete(Unit)
+        val done = awaitState(vm.state) { it.summary != null }
+        assertEquals(3, done.summary?.added)
+        assertTrue("OK takes the waiting share instead of leaving", vm.finish())
+        val next = awaitState(vm.state) { it.summary == null }
+        assertEquals("New Show", next.text)
+        assertTrue(next.rows.isEmpty())
+        assertNull(env.deps.sharedText.value)
+        assertFalse("with nothing waiting, OK leaves", vm.finish())
+    }
+
+    /** UI1-7: an import file (up to 4 MiB of JSON) is parsed off the main thread. */
+    @Test
+    fun anImportFileIsParsedOffTheMainThread() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("""{"format":"podplayer-import","version":1,"shows":[{"title":"Science Hour","feedUrl":"https://feeds.example.com/s.xml"}]}""")
+        val before = env.parsing.dispatches.get()
+        vm.findShows()
+        vm.matched()
+        assertTrue(env.parsing.dispatches.get() > before)
+    }
+
+    /** UI1-8: a documents provider that throws something other than an IOException is a plain failure. */
+    @Test
+    fun aFileFromABrokenProviderIsUnreadableNotACrash() {
+        val vm = ListImportViewModel(env.deps)
+        val crashes = crashesDuring { vm.filePicked { throw IllegalStateException("provider") } }
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertEquals(ListImportProblem.FileUnreadable, awaitState(vm.state) { it.problem != null }.problem)
     }
 
     @Test

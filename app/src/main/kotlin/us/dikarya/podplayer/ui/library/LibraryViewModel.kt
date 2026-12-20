@@ -8,15 +8,16 @@ package us.dikarya.podplayer.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import us.dikarya.podplayer.core.data.settings.LibraryLayout
 import us.dikarya.podplayer.core.data.settings.LibrarySort
 import us.dikarya.podplayer.core.model.Feed
 import us.dikarya.podplayer.ui.browse.BrowseDeps
+import us.dikarya.podplayer.ui.browse.WriteGuard
 
 data class ShowItem(val feed: Feed, val newestEpisodeAt: Long?)
 
@@ -44,12 +45,17 @@ class LibraryViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), LibraryUiState())
 
+    private val writes = WriteGuard(deps.log, TAG)
+
+    /** Each setting that couldn't be saved (UI2-1); the screen says so. */
+    val writeFailures: SharedFlow<Unit> get() = writes.failures
+
     fun setLayout(layout: LibraryLayout) {
-        viewModelScope.launch { deps.settings.setLibraryLayout(layout) }
+        writes.launch(viewModelScope, "Library layout") { deps.settings.setLibraryLayout(layout) }
     }
 
     fun setSort(sort: LibrarySort) {
-        viewModelScope.launch { deps.settings.setLibrarySort(sort) }
+        writes.launch(viewModelScope, "Library sort") { deps.settings.setLibrarySort(sort) }
     }
 
     fun refreshAll() = deps.refresh(null)
@@ -65,5 +71,6 @@ class LibraryViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
 
         private const val STOP_AFTER_MS = 5_000L
+        private const val TAG = "Library"
     }
 }

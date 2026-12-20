@@ -24,10 +24,12 @@ class AppleSearchTest {
 
     private val calls = mutableListOf<Call>()
 
-    private fun search(answer: FetchResult): AppleSearch = AppleSearch { url, limit, policy ->
-        calls += Call(url, limit, policy)
-        answer
-    }
+    private fun search(answer: FetchResult): AppleSearch = AppleSearch(
+        GateFetch { url, limit, policy ->
+            calls += Call(url, limit, policy)
+            answer
+        },
+    )
 
     private fun json(body: String) = success(body.toByteArray(), "application/json")
 
@@ -44,6 +46,40 @@ class AppleSearchTest {
         assertEquals("the daily & more", call.url.queryParameter("term"))
         assertEquals("no private address is ever approved for search", AddressPolicy.Default, call.policy)
         assertEquals(AppleSearch.LIMIT.maxBytes, call.limit.maxBytes)
+    }
+
+    /** UI1-1: a term holding a feed address is refused before anything is sent: its token would reach Apple. */
+    @Test
+    fun aTermHoldingAnAddressIsNeverSent() = runBlocking {
+        val apple = search(json("""{"results":[]}"""))
+        val terms = listOf(
+            "My feed https://private.example.com/feed?token=SECRET",
+            "feed:https://private.example.com/feed.xml?token=SECRET",
+            "<outline text=\"My Show\" type=\"rss\" xmlUrl=\"https://feeds.example.com/p/abc?token=SECRET\"/>",
+            "Show feeds.example.com/private/SECRET.rss",
+            "Show ?auth=SECRET",
+            "Show alice:SECRET@feeds.example.com",
+            // Past the 200-character cap: the address is looked for in the whole term, not only what would be sent.
+            "x ".repeat(98) + "https://private.example.com/feed?token=SECRET",
+        )
+        for (term in terms) {
+            assertEquals(term, SearchOutcome.Failed(DiscoverProblem.TextWithAddress), apple.search(term))
+        }
+        assertTrue("nothing was sent", calls.isEmpty())
+        // Plain words with colons, dots and slashes are still searched.
+        for (term in listOf("re:Invent", "99.9", "AC/DC live", "javascript:alert(1)", "radiolab.org podcast", "Q&A hour")) {
+            assertTrue(term, apple.search(term) is SearchOutcome.Results)
+        }
+        assertEquals(6, calls.size)
+    }
+
+    /** UI1-7: up to 2 MiB of JSON is parsed on the parse dispatcher, not on the caller's (Main) thread. */
+    @Test
+    fun theAnswerIsParsedOffTheCallersThread() = runBlocking {
+        val parsing = us.dikarya.podplayer.ui.browse.CountingDispatcher()
+        val apple = AppleSearch(GateFetch { _, _, _ -> json("""{"results":[]}""") }, parsing)
+        apple.search("show")
+        assertTrue(parsing.dispatches.get() > 0)
     }
 
     @Test

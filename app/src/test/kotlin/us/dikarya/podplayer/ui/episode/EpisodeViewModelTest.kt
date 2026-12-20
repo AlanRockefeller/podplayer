@@ -7,8 +7,13 @@
 package us.dikarya.podplayer.ui.episode
 
 import android.app.Application
+import android.database.sqlite.SQLiteFullException
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -20,8 +25,11 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.feed.notes.RichStyle
+import us.dikarya.podplayer.core.model.DownloadState
+import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.crashesDuring
 import us.dikarya.podplayer.ui.browse.eventually
 
 /** SPEC §12 episode page: sanitized notes with timestamp links, play, queue, download, mark played. */
@@ -50,6 +58,61 @@ class EpisodeViewModelTest {
 
         vm.playAt(stamp.positionMs)
         assertEquals(listOf("play $id at 754000"), env.playback.commands)
+    }
+
+    /**
+     * UI2-6: Room re-emits the episode on any write to its table (another show's refresh, a star). The notes the
+     * owner is reading stay as they are: no spinner, no new sanitizing, so the scroll position isn't lost.
+     */
+    @Test
+    fun notesStayPutWhenTheEpisodeRowIsWrittenAgain() = runBlocking {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val vm = EpisodeViewModel(env.deps, id)
+        val first = awaitState(vm.state) { it.notes is NotesState.Ready }.notes
+        val seen = mutableListOf<NotesState>()
+        val screen = CoroutineScope(Dispatchers.Main.immediate).launch { vm.state.collect { seen += it.notes } }
+        env.show("Beta", episodes = 2)
+        env.repos.starred.setStarred(id, true)
+        val after = awaitState(vm.state) { it.item?.starred == true && it.notes is NotesState.Ready }
+        screen.cancel()
+        assertTrue("the same notes, not sanitized again", after.notes === first)
+        assertTrue("no spinner in between", seen.none { it is NotesState.Loading })
+    }
+
+    /**
+     * FEED-7: timestamps past the episode's length aren't links, and the feed's length can be wrong (or 0). Once
+     * the episode is downloaded, the length probed from the file decides; without one, the feed's still does.
+     */
+    @Test
+    fun aDownloadsProbedLengthDecidesWhichTimestampsAreLinks() = runBlocking {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val parsed = us.dikarya.podplayer.core.feed.ParsedFeed(
+            us.dikarya.podplayer.core.feed.FeedFormat.Rss,
+            title = "Alpha",
+            episodes = listOf(
+                us.dikarya.podplayer.core.feed.ParsedEpisode(
+                    guid = "Alpha-1",
+                    title = "Alpha 1",
+                    publishedAt = 1_790_000_000_000L - BrowseTestEnv.DAY,
+                    enclosure = us.dikarya.podplayer.core.feed.ParsedEnclosure("https://cdn.example.com/${feed}_1.mp3", "audio/mpeg", 1000),
+                    notes = "<p>Intro at 1:00. Interview at 40:00.</p>",
+                    // The feed says ten minutes; the file runs an hour.
+                    durationMs = 600_000,
+                ),
+            ),
+        )
+        env.repos.feeds.applyRefresh(feed, parsed)
+        val vm = EpisodeViewModel(env.deps, id)
+        fun stamps(state: EpisodeUiState) = (state.notes as? NotesState.Ready)?.text?.spans.orEmpty()
+            .mapNotNull { (it.style as? RichStyle.Timestamp)?.positionMs }
+        val before = awaitState(vm.state) { s -> (s.notes as? NotesState.Ready)?.text?.text?.contains("Interview") == true }
+        assertEquals("the feed's length, while nothing better is known", listOf(60_000L), stamps(before))
+
+        env.repos.media.upsert(MediaFile(id, "media/$id.mp3", DownloadState.Complete, 1_000, 1_000, 3_600_000, 1L))
+        val after = awaitState(vm.state) { stamps(it).size == 2 }
+        assertEquals(listOf(60_000L, 2_400_000L), stamps(after))
     }
 
     @Test
@@ -98,6 +161,45 @@ class EpisodeViewModelTest {
 
         vm.actions.togglePlay(item)
         assertEquals(listOf("play $id"), env.playback.commands)
+    }
+
+    /** UI2-1: a row action whose write throws (storage full, say) is reported, never a crash. */
+    @Test
+    fun aFailedRowActionSaysSoInsteadOfCrashing() {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val vm = EpisodeViewModel(env.deps, id)
+        val item = awaitState(vm.state) { it.item != null }.item!!
+        env.beforeRepositories = { throw SQLiteFullException("disk full") }
+        env.downloads.failure = SQLiteFullException("disk full")
+        val reported = mutableListOf<Unit>()
+        val screen = CoroutineScope(Dispatchers.Main.immediate).launch { vm.actions.writeFailures.collect { reported += it } }
+        val crashes = crashesDuring {
+            vm.actions.toggleStar(item)
+            vm.actions.setPlayed(id, true)
+            vm.actions.toggleQueue(item)
+            vm.actions.download(id)
+            vm.actions.cancelDownload(id)
+            vm.actions.deleteDownload(id)
+        }
+        screen.cancel()
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertTrue("the screen is told, to say so", reported.isNotEmpty())
+    }
+
+    /** UI2-9: while the library is closed the page says so; it doesn't claim the episode was removed. */
+    @Test
+    fun aClosedLibraryIsNotAGoneEpisode() {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val vm = EpisodeViewModel(env.deps, id)
+        awaitState(vm.state) { it.item != null }
+        env.libraryOpen.value = false
+        val closed = awaitState(vm.state, timeoutMs = 2_000) { it.item == null }
+        assertTrue(closed.libraryClosed)
+        assertFalse(closed.gone)
+        env.libraryOpen.value = true
+        awaitState(vm.state) { it.item != null && !it.libraryClosed }
     }
 
     @Test

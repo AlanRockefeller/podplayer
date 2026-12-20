@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!--
+          SBX-1: ui-tooling (debug only, for Android Studio's inspectors) adds this activity exported with no
+          permission. It runs any composable named in an extra, so any app could open the Developer screen in
+          Podplayer's window. The app has no @Preview to run on a device, so it is removed; ExportedActivitiesTest
+          checks that only MainActivity is open to other apps.
+        -->
+        <activity
+            android:name="androidx.compose.ui.tooling.PreviewActivity"
+            tools:node="remove" />
+    </application>
+</manifest>

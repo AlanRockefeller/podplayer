@@ -34,7 +34,6 @@ import us.dikarya.podplayer.core.data.settings.ThemeMode
 import us.dikarya.podplayer.settings.applicationNightMode
 import us.dikarya.podplayer.settings.isDark
 import us.dikarya.podplayer.ui.artwork.LocalImageSandbox
-import us.dikarya.podplayer.ui.discover.importlist.ImportLines
 import us.dikarya.podplayer.ui.shell.AppShell
 import us.dikarya.podplayer.ui.theme.DarkTokens
 import us.dikarya.podplayer.ui.theme.LightTokens
@@ -95,19 +94,8 @@ class MainActivity : ComponentActivity() {
         takeSharedText(intent)
     }
 
-    /**
-     * A list of shows shared in from another app (SPEC §12). Untrusted text: only plain text is taken, cut just past
-     * the importer's limit so it can still say "too much", and nothing happens until the owner confirms.
-     */
     private fun takeSharedText(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) return
-        val text = try {
-            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { it.subSequence(0, minOf(it.length, ImportLines.MAX_CHARS + 1)).toString() }
-        } catch (_: RuntimeException) {
-            // A malformed extra from the sending app (BadParcelableException and friends).
-            null
-        }
-        if (!text.isNullOrBlank()) appGraph.browse.sharedText.value = text
+        sharedTextOf(intent)?.let { appGraph.browse.sharedText.value = it }
     }
 
     private fun holdFirstFrameUntil(ready: () -> Boolean) {

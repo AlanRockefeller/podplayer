@@ -8,6 +8,7 @@
 
 package us.dikarya.podplayer.ui.discover.importlist
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -65,14 +66,25 @@ fun ListImportScreen(viewModel: ListImportViewModel, onOpenShow: (Long) -> Unit,
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.filePicked { context.contentResolver.openInputStream(uri) }
     }
+    // No documents UI on the phone (UI1-8): say so rather than crash.
+    var noPicker by remember { mutableStateOf(false) }
+    val openFile = {
+        noPicker = try {
+            pickFile.launch(arrayOf("text/*", "application/json", "*/*"))
+            false
+        } catch (_: ActivityNotFoundException) {
+            true
+        }
+    }
     val summary = state.summary
     // Matching a long list takes minutes; the screen stays on so it isn't stopped when it would turn off.
     KeepScreenOn(state.matching)
     Column(Modifier.fillMaxSize()) {
         OfflineBanner(state.online)
         when {
-            summary != null -> Summary(summary, onDone)
-            state.rows.isEmpty() -> Input(state, viewModel, onPickFile = { pickFile.launch(arrayOf("text/*", "application/json", "*/*")) })
+            // A share that arrived while subscribing waited; OK shows it rather than leaving (UI1-5).
+            summary != null -> Summary(summary, onDone = { if (!viewModel.finish()) onDone() })
+            state.rows.isEmpty() -> Input(state, viewModel, noPicker, onPickFile = openFile)
             else -> Review(state, viewModel, onOpenShow)
         }
     }
@@ -89,7 +101,7 @@ internal fun KeepScreenOn(on: Boolean) {
 }
 
 @Composable
-private fun Input(state: ListImportUiState, viewModel: ListImportViewModel, onPickFile: () -> Unit) {
+private fun Input(state: ListImportUiState, viewModel: ListImportViewModel, noPicker: Boolean, onPickFile: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.import_list_intro), style = MaterialTheme.typography.bodyMedium, color = PodplayerTheme.colors.textSecondary)
         OutlinedTextField(
@@ -101,6 +113,7 @@ private fun Input(state: ListImportUiState, viewModel: ListImportViewModel, onPi
             modifier = Modifier.fillMaxWidth().testTag(TAG_IMPORT_FIELD),
         )
         state.problem?.let { Text(stringResource(problemText(it)), color = PodplayerTheme.colors.error) }
+        if (noPicker) Text(stringResource(R.string.no_file_picker), color = PodplayerTheme.colors.error)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = viewModel::findShows, enabled = state.text.isNotBlank()) { Text(stringResource(R.string.import_list_find)) }
             OutlinedButton(onClick = onPickFile) { Text(stringResource(R.string.import_list_file)) }
@@ -249,6 +262,7 @@ private fun problemText(problem: ListImportProblem): Int = when (problem) {
     ListImportProblem.NotAnImportFile -> R.string.import_list_problem_not_import_file
     ListImportProblem.NewerFile -> R.string.import_list_problem_newer
     ListImportProblem.Offline -> R.string.import_list_problem_offline
+    ListImportProblem.Opml -> R.string.import_list_problem_opml
 }
 
 const val TAG_IMPORT_FIELD = "import-field"

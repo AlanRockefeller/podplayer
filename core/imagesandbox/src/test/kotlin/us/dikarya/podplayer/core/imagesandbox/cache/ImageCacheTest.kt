@@ -52,6 +52,46 @@ class ImageCacheTest {
         assertEquals(listOf("$key.png"), dir.list()!!.filter { it != ImageCache.FAILURES_DIR })
     }
 
+    /**
+     * SBX-3: a temporary file left by a process killed mid-write is swept once it is stale (on first use, when
+     * clearing and when trimming); one being written right now is spared.
+     */
+    @Test
+    fun staleTemporaryFilesAreSweptAndFreshOnesSpared() {
+        dir.mkdirs()
+        fun temp(name: String, ageMs: Long) = File(dir, name).apply {
+            writeBytes(ByteArray(10))
+            setLastModified(now - ageMs)
+        }
+        val other = ImageCache.keyFor("https://img.example.test/other.png")
+        val orphan = temp("$key.png.tmp", ageMs = 10 * 60_000L)
+        val writing = temp("$other.jpg.tmp", ageMs = 1_000L)
+        val notOurs = temp("notes.tmp", ageMs = 10 * 60_000L)
+
+        val cache = cache()
+        assertNull(cache.find(ImageCache.keyFor("https://img.example.test/third.png")))
+        assertFalse("swept on first use", orphan.exists())
+        assertTrue("a write in progress is spared", writing.exists())
+        assertTrue("only the cache's own names are touched", notOurs.exists())
+
+        now += 10 * 60_000L
+        cache.clear()
+        assertFalse("swept when clearing once stale", writing.exists())
+    }
+
+    @Test
+    fun staleTemporaryFilesAreSweptWhenTrimming() {
+        val cache = cache(maxBytes = 25)
+        cache.store(key, OutputFormat.Png, ByteArray(10))
+        val orphan = File(dir, "${ImageCache.keyFor("https://img.example.test/gone.png")}.jpg.tmp").apply {
+            writeBytes(ByteArray(10))
+            setLastModified(now - 10 * 60_000L)
+        }
+        cache.store(ImageCache.keyFor("https://img.example.test/a.png"), OutputFormat.Png, ByteArray(10))
+        cache.store(ImageCache.keyFor("https://img.example.test/b.png"), OutputFormat.Png, ByteArray(10))
+        assertFalse(orphan.exists())
+    }
+
     @Test
     fun storingAnotherFormatReplacesTheOldFile() {
         val cache = cache()

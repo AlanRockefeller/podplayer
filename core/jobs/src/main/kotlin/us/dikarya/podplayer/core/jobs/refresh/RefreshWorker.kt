@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.settings.RefreshSchedule
 
 /**
@@ -28,7 +29,12 @@ import us.dikarya.podplayer.core.data.settings.RefreshSchedule
  * one-time refreshes the owner asks for. All of it is unique work with KEEP, so a second request while one is
  * waiting or running adds nothing; the refresher itself collapses requests that overlap across workers.
  */
-class RefreshWorker(context: Context, params: WorkerParameters, private val refresher: Refresher) : CoroutineWorker(context, params) {
+class RefreshWorker(
+    context: Context,
+    params: WorkerParameters,
+    private val refresher: Refresher,
+    private val log: AppLog? = null,
+) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val request = when {
             inputData.getBoolean(KEY_ALL, false) -> RefreshRequest.All
@@ -41,12 +47,15 @@ class RefreshWorker(context: Context, params: WorkerParameters, private val refr
             Result.success()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            log?.e(TAG, "The refresh stopped on an unexpected error; it will be tried again", e)
             Result.retry()
         }
     }
 
     companion object {
+        private const val TAG = "RefreshWorker"
+
         /** The single 4-hour schedule from before the setting (SPEC §8); cancelled when the new ones are set. */
         const val OLD_PERIODIC_NAME = "feed-refresh-periodic"
         const val PERIODIC_WIFI_NAME = "feed-refresh-periodic-wifi"

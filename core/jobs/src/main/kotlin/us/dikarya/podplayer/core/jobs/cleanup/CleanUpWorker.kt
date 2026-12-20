@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
+import us.dikarya.podplayer.core.data.logs.AppLog
 
 /** What the worker runs: clean-up, then an auto-download pass for "keep starred downloaded". */
 fun interface Housekeeping {
@@ -26,18 +27,25 @@ fun interface Housekeeping {
  * SPEC §9: clean-up runs once a day and soon after playback marks an episode played. Both are unique work with
  * KEEP, so repeated requests add nothing. No network needed.
  */
-class CleanUpWorker(context: Context, params: WorkerParameters, private val housekeeping: Housekeeping) : CoroutineWorker(context, params) {
+class CleanUpWorker(
+    context: Context,
+    params: WorkerParameters,
+    private val housekeeping: Housekeeping,
+    private val log: AppLog? = null,
+) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
         housekeeping.run()
         Result.success()
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
-        // Clean-up logs its own failures; the daily run tries again.
+    } catch (e: Exception) {
+        // Clean-up logs its failures per episode; anything else is logged here. The daily run tries again.
+        log?.e(TAG, "Clean-up stopped on an unexpected error; the next run tries again", e)
         Result.success()
     }
 
     companion object {
+        private const val TAG = "CleanUpWorker"
         const val PERIODIC_NAME = "clean-up-daily"
         const val SOON_NAME = "clean-up-soon"
 

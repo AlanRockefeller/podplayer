@@ -35,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.settings.RefreshSchedule
 import us.dikarya.podplayer.core.jobs.cleanup.CleanUpWorker
 import us.dikarya.podplayer.core.jobs.cleanup.Housekeeping
@@ -85,22 +86,40 @@ class WorkersTest {
         }
     }
 
-    private class FakeDownload(private val outcome: DownloadOutcome) : DownloadTask {
+    private class FakeDownload(private val outcome: DownloadOutcome, private val error: Throwable? = null) : DownloadTask {
         var ran: Long? = null
+        var gaveUpAfter: Int? = null
 
         override suspend fun run(episodeId: Long, onProgress: (Long, Long?) -> Unit, stopCause: () -> StopCause): DownloadOutcome {
             ran = episodeId
+            error?.let { throw it }
             return outcome
+        }
+
+        override suspend fun gaveUp(episodeId: Long, attempts: Int) {
+            gaveUpAfter = attempts
         }
     }
 
-    private fun factory(refresher: Refresher = FakeRefresher(), download: DownloadTask = FakeDownload(DownloadOutcome.Completed)) =
-        PodplayerWorkerFactory(
-            backups = { DailyBackup { DailyBackupOutcome.NotDue } },
-            refresher = { refresher },
-            downloads = { download },
-            notifications = { DownloadNotifications(context) },
-        )
+    private val appLog by lazy { AppLog({ File(tmp.root, "logs") }, echo = false) }
+
+    private fun appLogText(): String {
+        appLog.flush()
+        return appLog.snapshot(1_000_000).joinToString("\n")
+    }
+
+    private fun factory(
+        refresher: Refresher = FakeRefresher(),
+        download: DownloadTask = FakeDownload(DownloadOutcome.Completed),
+        housekeeping: Housekeeping = Housekeeping {},
+    ) = PodplayerWorkerFactory(
+        backups = { DailyBackup { DailyBackupOutcome.NotDue } },
+        refresher = { refresher },
+        downloads = { download },
+        notifications = { DownloadNotifications(context) },
+        housekeeping = { housekeeping },
+        log = appLog,
+    )
 
     @Test
     fun thePeriodicRefreshIsEvery15MinutesOnWifiAndHourlyOnAnyNetworkByDefault() {
@@ -170,9 +189,9 @@ class WorkersTest {
         assertEquals("an unexpected error never crashes the worker", ListenableWorker.Result.retry(), worker(androidx.work.Data.EMPTY).doWork())
     }
 
-    private fun downloadWorker(outcome: DownloadOutcome, attempt: Int = 0, id: Long? = 5) =
+    private fun downloadWorker(outcome: DownloadOutcome, attempt: Int = 0, id: Long? = 5, task: DownloadTask = FakeDownload(outcome)) =
         TestListenableWorkerBuilder<DownloadWorker>(context)
-            .setWorkerFactory(factory(download = FakeDownload(outcome)))
+            .setWorkerFactory(factory(download = task))
             .setInputData(if (id == null) androidx.work.Data.EMPTY else workDataOf(DownloadWorker.KEY_EPISODE to id))
             .setRunAttemptCount(attempt)
             .build()
@@ -194,6 +213,57 @@ class WorkersTest {
             downloadWorker(DownloadOutcome.Retry("later"), attempt = DownloadWorker.MAX_ATTEMPTS).doWork(),
         )
         assertEquals(ListenableWorker.Result.failure(), downloadWorker(DownloadOutcome.Completed, id = null).doWork())
+    }
+
+    @Test
+    fun workersLogUnexpectedErrors() = runBlocking {
+        // JOBS-5: all three workers dropped unexpected exceptions without a log line.
+        val refresher = FakeRefresher().apply { fail = true }
+        val refresh = TestListenableWorkerBuilder<RefreshWorker>(context).setWorkerFactory(factory(refresher = refresher)).build()
+        assertEquals(ListenableWorker.Result.retry(), refresh.doWork())
+
+        val download = downloadWorker(DownloadOutcome.Completed, task = FakeDownload(DownloadOutcome.Completed, IllegalStateException("disk full")))
+        assertEquals(ListenableWorker.Result.retry(), download.doWork())
+
+        val cleanUp = TestListenableWorkerBuilder<CleanUpWorker>(context)
+            .setWorkerFactory(factory(housekeeping = Housekeeping { throw IllegalStateException("candidates query broke") })).build()
+        assertEquals(ListenableWorker.Result.success(), cleanUp.doWork())
+
+        val text = appLogText()
+        assertTrue(text, "boom" in text)
+        assertTrue(text, "disk full" in text)
+        assertTrue(text, "candidates query broke" in text)
+    }
+
+    @Test
+    fun aDownloadThatRunsOutOfMemoryIsRetriedNotCrashed() = runBlocking {
+        // JOBS-2: an OutOfMemoryError escaped the worker, so WorkManager failed the work with no retry, no give-up
+        // handling and no log line.
+        val worker = downloadWorker(DownloadOutcome.Completed, task = FakeDownload(DownloadOutcome.Completed, OutOfMemoryError("2 GB atom")))
+        assertEquals(ListenableWorker.Result.retry(), worker.doWork())
+        val text = appLogText()
+        assertTrue(text, "2 GB atom" in text)
+    }
+
+    @Test
+    fun anOwnerCancelIsToldApartOnAndroid10And11() = runBlocking {
+        // JOBS-6: below API 31 every stop counted as a system stop, though WorkManager 2.12 sets the reason on
+        // every API level. The owner's Cancel was logged as "Android stopped the download for now".
+        val seen = CompletableDeferred<() -> StopCause>()
+        val task = DownloadTask { _, _, stopCause ->
+            seen.complete(stopCause)
+            DownloadOutcome.Completed
+        }
+        val worker = downloadWorker(DownloadOutcome.Completed, task = task)
+        worker.doWork()
+        val sdk = android.os.Build.VERSION.SDK_INT
+        org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", 30)
+        try {
+            worker.stop(WorkInfo.STOP_REASON_CANCELLED_BY_APP)
+            assertEquals(StopCause.Owner, seen.await()())
+        } finally {
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", sdk)
+        }
     }
 
     @Test

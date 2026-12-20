@@ -130,6 +130,7 @@ class Jobs(
                 autoDownloader.run()
             }
         },
+        log = log,
     )
 
     /**

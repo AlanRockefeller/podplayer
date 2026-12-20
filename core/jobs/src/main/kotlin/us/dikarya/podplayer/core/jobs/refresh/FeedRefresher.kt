@@ -39,6 +39,7 @@ import us.dikarya.podplayer.core.net.RedirectChain
 import us.dikarya.podplayer.core.net.UrlCheck
 import us.dikarya.podplayer.core.net.UrlPolicy
 import us.dikarya.podplayer.core.net.redact
+import us.dikarya.podplayer.core.net.sameOrigin
 
 /**
  * Feed refresh (SPEC §8, LESSONS "Refresh").
@@ -208,18 +209,18 @@ class FeedRefresher(
     }
 
     /**
-     * SPEC §3: a 301/308 moves the stored URL. Credentials written into the URL stay with it while the feed
-     * stays on the same host (the gate dropped them for any other host anyway). Returns a sentence for the log.
+     * SPEC §3: a 301/308 moves the stored URL. Credentials written into the URL stay with it only on the same origin
+     * ([movedUrl]). Returns a sentence for the log.
      */
     private suspend fun applyMove(repos: Repositories, feedId: Long, requested: HttpUrl, chain: RedirectChain): String? {
-        var moved = chain.permanentUrl ?: return null
-        if (moved.host == requested.host && moved.username.isEmpty() && requested.username.isNotEmpty()) {
-            moved = moved.newBuilder().username(requested.username).password(requested.password).build()
-        }
+        val permanent = chain.permanentUrl ?: return null
+        val moved = movedUrl(requested, permanent)
+        val leftBehind = requested.username.isNotEmpty() && moved.username.isEmpty()
         return when (val result = repos.feeds.moveUrl(feedId, moved.toString())) {
             MoveResult.Moved -> {
                 log.i(TAG, "Feed $feedId moved permanently to ${redact(moved)}")
-                "The feed moved permanently to ${redact(moved)}; the subscription now uses that address."
+                val kept = if (leftBehind) " $CREDENTIALS_LEFT_BEHIND" else ""
+                "The feed moved permanently to ${redact(moved)}; the subscription now uses that address.$kept"
             }
             is MoveResult.AlreadySubscribed ->
                 "The feed says it moved to an address you're already subscribed to, so this subscription keeps its old address."
@@ -230,7 +231,21 @@ class FeedRefresher(
 
     private fun sentence(first: String, second: String?) = if (second == null) first else "$first $second"
 
-    private companion object {
-        const val TAG = "Refresh"
+    internal companion object {
+        private const val TAG = "Refresh"
+        private const val CREDENTIALS_LEFT_BEHIND =
+            "The user name and password stayed with the old address, which used another scheme, host or port."
+
+        /**
+         * Where a feed that moved permanently to [moved] is stored. The owner's userinfo is carried over only on the
+         * same scheme, host and port ([sameOrigin], the gate's own rule), so a move from https to http, or to another
+         * port, never stores the password in a URL that would send it in the clear or to another server (NET-2).
+         */
+        internal fun movedUrl(requested: HttpUrl, moved: HttpUrl): HttpUrl =
+            if (moved.username.isEmpty() && requested.username.isNotEmpty() && sameOrigin(requested, moved)) {
+                moved.newBuilder().username(requested.username).password(requested.password).build()
+            } else {
+                moved
+            }
     }
 }

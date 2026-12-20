@@ -484,6 +484,71 @@ class DownloadRunnerTest {
         for (text in texts) assertFalse(text, "SECRETTOKEN" in text)
     }
 
+    /**
+     * The first attempt's bytes of [audio] are on disk, Paused with the ETag "v1", and the record holds the size the
+     * server announced for them, as a progress report during that attempt saves it.
+     */
+    private fun TestEnv.partOfVersionOne(id: Long) {
+        assertTrue(download(id) is DownloadOutcome.Retry)
+        val part = media(id)!!
+        assertTrue(part.bytesDownloaded in 1 until audio.size.toLong())
+        runBlocking { repos().media.upsert(part.copy(totalBytes = audio.size.toLong())) }
+    }
+
+    @Test
+    fun aResumeAnsweredWithAnotherFilesSizeStartsOverInsteadOfSplicing() {
+        // NET-1: a server that honours Range but ignores If-Range answers a resume with 206 even after the file
+        // changed, and some servers keep the ETag when they replace a file. The size the earlier response announced
+        // is the one thing that still tells the two files apart, so the runner hands it to the engine.
+        val env = env()
+        // Longer, and different from its first byte on: the old start joined to it would not be the new file.
+        val changed = TestAudio.mp3(3_000).also { it[100] = (it[100].toInt() xor 0x55).toByte() }
+        var calls = 0
+        env.routes["/ep1.mp3"] = { request ->
+            if (calls++ == 0) {
+                MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                    .onResponseBody(SocketEffect.CloseSocket()).build()
+            } else {
+                Routes.fileResponse(request, changed, "\"v1\"", "audio/mpeg", rangeSupport = true)
+            }
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        env.partOfVersionOne(id)
+
+        assertEquals(DownloadOutcome.Completed, env.download(id))
+        assertArrayEquals("the new file, not the old one's start joined to its end", changed, env.fileOf(id)!!.readBytes())
+        val requests = env.routes.requestsTo("/ep1.mp3")
+        assertTrue("the resume asked for the rest", requests[1].headers["Range"] != null)
+        assertNull("then it started over", requests.last().headers["Range"])
+        assertTrue(DownloadEvent.Restarted in env.events(id))
+    }
+
+    @Test
+    fun aRestartAnsweredWithoutALengthForgetsTheOldFilesSize() {
+        // NET-1: once the download starts over, the size on record belongs to the bytes thrown away. A new file sent
+        // without a length must not keep it, or the next resume would refuse the new file's pieces as another file's.
+        val env = env()
+        var calls = 0
+        env.routes["/ep1.mp3"] = {
+            if (calls++ == 0) {
+                MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                    .onResponseBody(SocketEffect.CloseSocket()).build()
+            } else {
+                // A changed file, sent whole and chunked (no length), and cut off part-way.
+                MockResponse.Builder().addHeader("ETag", "\"v2\"").chunkedBody(Buffer().write(audio), 1_024)
+                    .onResponseBody(SocketEffect.CloseSocket()).build()
+            }
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        env.partOfVersionOne(id)
+
+        assertTrue(env.download(id) is DownloadOutcome.Retry)
+        val part = env.media(id)!!
+        assertEquals(DownloadState.Paused, part.state)
+        assertTrue(DownloadEvent.Restarted in env.events(id))
+        assertNull("the old file's size is gone", part.totalBytes)
+    }
+
     /** Pretends the disk fills up after [failAfter] bytes. */
     private class DiskFullSink(file: File, private val failAfter: Long) : DownloadSink {
         private val real = FileDownloadSink(file)

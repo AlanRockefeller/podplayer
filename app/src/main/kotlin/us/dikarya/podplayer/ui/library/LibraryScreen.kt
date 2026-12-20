@@ -64,6 +64,7 @@ import us.dikarya.podplayer.ui.browse.FindShowsButton
 import us.dikarya.podplayer.ui.browse.LibraryClosed
 import us.dikarya.podplayer.ui.browse.Loading
 import us.dikarya.podplayer.ui.browse.OfflineBanner
+import us.dikarya.podplayer.ui.browse.WriteFailureBar
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
 
 const val TAG_LIBRARY_DOWNLOADS = "library-downloads"
@@ -72,6 +73,7 @@ const val TAG_LIBRARY_DOWNLOADS = "library-downloads"
 @Composable
 fun LibraryScreen(viewModel: LibraryViewModel, onOpenShow: (Long) -> Unit, onDiscover: () -> Unit, onOpenStarred: () -> Unit = {}, onOpenDownloads: () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    WriteFailureBar(viewModel.writeFailures)
     when {
         state.loading -> return Loading()
         state.libraryClosed -> return LibraryClosed()

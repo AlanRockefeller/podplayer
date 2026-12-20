@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.ui.discover
 
 import androidx.lifecycle.ViewModel
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +26,9 @@ import us.dikarya.podplayer.core.feed.identity.EpisodeMerge
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.KeepAsideOutcome
+import us.dikarya.podplayer.ui.browse.PreviewNotSaved
 import us.dikarya.podplayer.ui.browse.SubscribeOutcome
+import us.dikarya.podplayer.ui.browse.writeFailureName
 
 /**
  * The stored episode for a previewed [parsed] one: same GUID, else same audio address. Episode identity is the
@@ -155,7 +158,18 @@ class ShowPreviewViewModel(private val deps: BrowseDeps, private val feedUrl: St
         if (ready.subscribing || ready.opening) return
         mutable.value = ready.copy(subscribing = true, message = null)
         viewModelScope.launch {
-            when (val outcome = deps.subscriptions.subscribe(preview.url, ownerTyped = false, preview = preview.feed)) {
+            val outcome = try {
+                deps.subscriptions.subscribe(preview.url, ownerTyped = false, preview = preview.feed)
+            } catch (e: PreviewNotSaved) {
+                // Subscribed, then its episodes failed to save; the refresh asked for fetches them (UI2-1).
+                deps.log.w(TAG, "Subscribed, but the preview's episodes weren't saved (${writeFailureName(e)})")
+                SubscribeOutcome.Subscribed(e.feedId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch couldNotSave("Subscribing", e)
+            }
+            when (outcome) {
                 is SubscribeOutcome.Subscribed -> openedId.value = outcome.feedId
                 is SubscribeOutcome.AlreadySubscribed -> openedId.value = outcome.feedId
                 is SubscribeOutcome.Refused -> fail(DiscoverProblem.BadUrl(outcome.problem))
@@ -182,9 +196,16 @@ class ShowPreviewViewModel(private val deps: BrowseDeps, private val feedUrl: St
         if (ready.opening || ready.subscribing) return
         mutable.value = ready.copy(opening = true, message = null)
         viewModelScope.launch {
-            val feedId = when (val outcome = deps.subscriptions.keepAside(preview.url, preview.feed)) {
-                is KeepAsideOutcome.Stored -> outcome.feedId
-                is KeepAsideOutcome.Refused -> return@launch fail(DiscoverProblem.BadUrl(outcome.problem))
+            val kept = try {
+                deps.subscriptions.keepAside(preview.url, preview.feed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch couldNotSave("Keeping the show aside", e)
+            }
+            val feedId = when (kept) {
+                is KeepAsideOutcome.Stored -> kept.feedId
+                is KeepAsideOutcome.Refused -> return@launch fail(DiscoverProblem.BadUrl(kept.problem))
                 KeepAsideOutcome.LibraryClosed -> return@launch fail(DiscoverProblem.LibraryClosed)
             }
             val stored = deps.repositories()?.episodes?.forFeed(feedId)?.first().orEmpty()
@@ -198,6 +219,13 @@ class ShowPreviewViewModel(private val deps: BrowseDeps, private val feedUrl: St
         openedEpisodeId.value = null
     }
 
+    /** A thrown write (storage full, say) as [DiscoverProblem.CouldNotSave], not a crash: this scope has no handler. */
+    private fun couldNotSave(what: String, e: Exception) {
+        // Only the exception's type: its message could quote a feed address (a secret).
+        deps.log.w(TAG, "$what failed: a write failed (${writeFailureName(e)})")
+        fail(DiscoverProblem.CouldNotSave)
+    }
+
     private fun fail(problem: DiscoverProblem) =
         mutable.update { (it as? ShowPreviewState.Ready)?.copy(subscribing = false, opening = false, message = problem) ?: it }
 
@@ -205,5 +233,9 @@ class ShowPreviewViewModel(private val deps: BrowseDeps, private val feedUrl: St
 
     fun onOpened() {
         openedId.value = null
+    }
+
+    private companion object {
+        const val TAG = "Preview"
     }
 }

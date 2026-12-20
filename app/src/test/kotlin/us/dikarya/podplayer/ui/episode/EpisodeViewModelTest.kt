@@ -7,8 +7,13 @@
 package us.dikarya.podplayer.ui.episode
 
 import android.app.Application
+import android.database.sqlite.SQLiteFullException
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -22,6 +27,7 @@ import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.feed.notes.RichStyle
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.crashesDuring
 import us.dikarya.podplayer.ui.browse.eventually
 
 /** SPEC §12 episode page: sanitized notes with timestamp links, play, queue, download, mark played. */
@@ -98,6 +104,30 @@ class EpisodeViewModelTest {
 
         vm.actions.togglePlay(item)
         assertEquals(listOf("play $id"), env.playback.commands)
+    }
+
+    /** UI2-1: a row action whose write throws (storage full, say) is reported, never a crash. */
+    @Test
+    fun aFailedRowActionSaysSoInsteadOfCrashing() {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val vm = EpisodeViewModel(env.deps, id)
+        val item = awaitState(vm.state) { it.item != null }.item!!
+        env.beforeRepositories = { throw SQLiteFullException("disk full") }
+        env.downloads.failure = SQLiteFullException("disk full")
+        val reported = mutableListOf<Unit>()
+        val screen = CoroutineScope(Dispatchers.Main.immediate).launch { vm.actions.writeFailures.collect { reported += it } }
+        val crashes = crashesDuring {
+            vm.actions.toggleStar(item)
+            vm.actions.setPlayed(id, true)
+            vm.actions.toggleQueue(item)
+            vm.actions.download(id)
+            vm.actions.cancelDownload(id)
+            vm.actions.deleteDownload(id)
+        }
+        screen.cancel()
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertTrue("the screen is told, to say so", reported.isNotEmpty())
     }
 
     @Test

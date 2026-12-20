@@ -70,11 +70,14 @@ class QueueViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     fun remove(episodeId: Long) = write { it.remove(episodeId) }
 
+    /** A failed write is reported through [actions] (the screen's message), never a crash (UI2-1). */
     private fun write(block: suspend (QueueRepository) -> Unit) {
         viewModelScope.launch {
             writes.withLock {
-                val queue = deps.repositories()?.queue ?: return@withLock
-                block(queue)
+                actions.writes.run("Queue change") {
+                    val queue = deps.repositories()?.queue ?: return@run
+                    block(queue)
+                }
             }
         }
     }

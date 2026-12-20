@@ -10,7 +10,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.launch
 import us.dikarya.podplayer.core.data.repo.StarChange
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
@@ -84,8 +83,17 @@ data class EpisodeItem(
     }
 }
 
-/** What every episode row can do. Playback goes to the session as commands; the rest goes to the library. */
+/**
+ * What every episode row can do. Playback goes to the session as commands; the rest goes to the library, through
+ * [writes]: a failed write is reported on [writeFailures], never a crash (UI2-1).
+ */
 class EpisodeActions(private val deps: BrowseDeps, private val scope: CoroutineScope) {
+    /** Also for the owning view model's own writes, so one message covers the screen. */
+    val writes = WriteGuard(deps.log, TAG)
+
+    /** Each write that failed; screens show [WriteFailureBar] (or [StarUndoBar], which includes it). */
+    val writeFailures: SharedFlow<Unit> get() = writes.failures
+
     /** Pauses the playing episode; anything else plays (from its saved position, at the top of the queue). */
     fun togglePlay(item: EpisodeItem) {
         if (item.playing) deps.playback.pause() else deps.playback.playEpisode(item.id)
@@ -95,26 +103,26 @@ class EpisodeActions(private val deps: BrowseDeps, private val scope: CoroutineS
     fun playAt(episodeId: Long, positionMs: Long) = deps.playback.playEpisode(episodeId, positionMs)
 
     fun toggleQueue(item: EpisodeItem) {
-        scope.launch {
+        writes.launch(scope, "Queue change") {
             val queue = deps.repositories()?.queue ?: return@launch
             if (item.queued) queue.remove(item.id) else queue.add(item.id)
         }
     }
 
     fun download(episodeId: Long) {
-        scope.launch { deps.downloads.download(episodeId) }
+        writes.launch(scope, "Download") { deps.downloads.download(episodeId) }
     }
 
     fun cancelDownload(episodeId: Long) {
-        scope.launch { deps.downloads.cancel(episodeId) }
+        writes.launch(scope, "Stopping a download") { deps.downloads.cancel(episodeId) }
     }
 
     fun deleteDownload(episodeId: Long) {
-        scope.launch { deps.downloads.delete(episodeId) }
+        writes.launch(scope, "Deleting a download") { deps.downloads.delete(episodeId) }
     }
 
     fun setPlayed(episodeId: Long, played: Boolean) {
-        scope.launch { deps.repositories()?.playback?.setPlayed(episodeId, played) }
+        writes.launch(scope, "Marking played") { deps.repositories()?.playback?.setPlayed(episodeId, played) }
     }
 
     private val starred = MutableSharedFlow<StarChange>(extraBufferCapacity = 8)
@@ -124,13 +132,17 @@ class EpisodeActions(private val deps: BrowseDeps, private val scope: CoroutineS
 
     /** Stars or unstars at once, with no confirmation (SPEC §12); the Undo bar offers the way back. */
     fun toggleStar(item: EpisodeItem) {
-        scope.launch {
+        writes.launch(scope, "Star") {
             val change = deps.repositories()?.starred?.setStarred(item.id, !item.starred) ?: return@launch
             starred.emit(change)
         }
     }
 
     fun undoStar(change: StarChange) {
-        scope.launch { deps.repositories()?.starred?.undo(change) }
+        writes.launch(scope, "Undoing a star") { deps.repositories()?.starred?.undo(change) }
+    }
+
+    private companion object {
+        const val TAG = "Episode"
     }
 }

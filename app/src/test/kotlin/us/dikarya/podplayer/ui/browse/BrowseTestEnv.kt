@@ -103,16 +103,23 @@ class FakePlayback : PlaybackControls {
 class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadActions {
     val calls = mutableListOf<String>()
 
+    /** Thrown by every download, cancel and delete while set (WorkManager or the database failing). */
+    @Volatile
+    var failure: Exception? = null
+
     override suspend fun download(episodeId: Long) {
         calls += "download $episodeId"
+        failure?.let { throw it }
     }
 
     override suspend fun cancel(episodeId: Long) {
         calls += "cancel $episodeId"
+        failure?.let { throw it }
     }
 
     override suspend fun delete(episodeId: Long) {
         calls += "delete $episodeId"
+        failure?.let { throw it }
     }
 
     /** Thrown by the next unsubscribe, before the feed is removed (a delete that failed part way). */
@@ -257,6 +264,30 @@ fun <T> awaitState(state: StateFlow<T>, timeoutMs: Long = 5_000, predicate: (T) 
         screen.cancel()
     }
 }
+
+/**
+ * Runs [block] with the test thread's uncaught-exception handler recording instead of passing on, and returns what
+ * it caught: what would have ended the app (a coroutine that threw in a view model's scope, which has no handler).
+ * The main looper runs a little longer afterwards, so writes that are still finishing get to throw.
+ */
+fun crashesDuring(block: () -> Unit): List<Throwable> {
+    val thread = Thread.currentThread()
+    val previous = thread.uncaughtExceptionHandler.takeIf { it !== thread.threadGroup }
+    val crashes = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+    thread.setUncaughtExceptionHandler { _, e -> crashes += e }
+    try {
+        block()
+        repeat(SETTLE_ROUNDS) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    } finally {
+        thread.setUncaughtExceptionHandler(previous)
+    }
+    return crashes.toList()
+}
+
+private const val SETTLE_ROUNDS = 50
 
 /** Runs the main looper until [condition] holds, for side effects that aren't in a state. */
 fun eventually(timeoutMs: Long = 5_000, condition: () -> Boolean) {

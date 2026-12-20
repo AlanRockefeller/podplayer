@@ -62,6 +62,7 @@ import us.dikarya.podplayer.ui.browse.Loading
 import us.dikarya.podplayer.ui.browse.PlayButton
 import us.dikarya.podplayer.ui.browse.EpisodeTitleStyle
 import us.dikarya.podplayer.ui.browse.ShowNameLine
+import us.dikarya.podplayer.ui.browse.WriteFailureBar
 import us.dikarya.podplayer.ui.browse.episodeMeta
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
 
@@ -78,6 +79,7 @@ fun menuTag(episodeId: Long) = "queue-menu-$episodeId"
 @Composable
 fun QueueScreen(viewModel: QueueViewModel, onOpenEpisode: (Long) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    WriteFailureBar(viewModel.actions.writeFailures)
     when {
         state.loading -> Loading()
         state.closed -> LibraryClosed()

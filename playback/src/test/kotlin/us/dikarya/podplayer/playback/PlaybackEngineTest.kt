@@ -698,6 +698,30 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun anAudioOutputThatFailsAgainLeavesTheFileForTheNextPlay() {
+        // On a plane: the new route fails twice, and the stream can't play offline anyway.
+        val h = harness().apply {
+            store.add(1, file = file("1.mp3")); store.queue.value = listOf(1)
+            sources.brokenStreams += 1L
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        val at = h.player.currentPosition
+        h.faults.pending.set(2)
+        runMainLooperUntil { h.faults.pending.get() == 0 }
+        idle()
+        idle()
+        assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
+        // The owner presses Play once the headphones work.
+        h.engine.sessionPlayer.play()
+        idle()
+        run(h.player).untilPositionAtLeast(at + 2_000)
+        idle()
+        assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
+        assertTrue(h.player.isPlaying)
+    }
+
+    @Test
     fun aFileThatFailedIsPlayedAgainOnceItIsDownloadedAgain() {
         val h = harness().apply {
             store.add(1, file = file("1.mp3")); store.queue.value = listOf(1)

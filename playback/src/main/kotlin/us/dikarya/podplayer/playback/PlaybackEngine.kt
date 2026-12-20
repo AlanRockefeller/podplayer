@@ -1012,6 +1012,14 @@ class PlaybackEngine(
                     player.prepare()
                     return
                 }
+                if (error.errorCode in AUDIO_OUTPUT_ERRORS) {
+                    // The output failed again there. The stream would play through the same output (and offline not
+                    // at all), so the file is kept: Play prepares it again.
+                    persist()
+                    store.log("Episode $id: playback failed again (${error.errorCodeName}); Play tries the downloaded file again")
+                    return
+                }
+                // A decoder failing twice at the same spot may be reading damaged bytes: the stream plays instead.
             }
             if (!streaming || splice) {
                 // The downloaded file (or the part-download before the stream) failed: play the plain stream from
@@ -1074,6 +1082,9 @@ class PlaybackEngine(
          * a downloaded file that hit one is prepared again rather than given up for the stream.
          */
         internal fun isOutputError(error: PlaybackException): Boolean = error.errorCode in 4000..5999
+
+        /** Media3's audio output (AudioTrack) failures: the file has nothing to do with them. */
+        private val AUDIO_OUTPUT_ERRORS = 5000..5999
 
         /** Errors reading a part-download's file (deleted, unreadable): the plain stream plays instead. */
         private val FILE_ERRORS = setOf(

@@ -42,8 +42,11 @@ class AppLog(
         Error('E', Log.ERROR),
     }
 
+    @Volatile
+    private var writerThread: Thread? = null
+
     private val writer: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "podplayer-log").apply { isDaemon = true }
+        Thread(runnable, "podplayer-log").apply { isDaemon = true }.also { writerThread = it }
     }
     private val lock = Any()
 
@@ -71,11 +74,18 @@ class AppLog(
     }
 
     /** Waits until everything logged so far is on disk. */
-    fun flush() {
+    fun flush() = flush(10_000)
+
+    /**
+     * Waits at most [timeoutMs] for the lines logged so far to reach the disk. Returns at once on the writer thread
+     * itself, which would otherwise wait for its own queue.
+     */
+    fun flush(timeoutMs: Long) {
+        if (Thread.currentThread() === writerThread) return
         try {
-            writer.submit {}.get(10, TimeUnit.SECONDS)
+            writer.submit {}.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
-            // Closed or interrupted; nothing to wait for.
+            // Closed, interrupted or out of time; nothing more to wait for.
         }
     }
 

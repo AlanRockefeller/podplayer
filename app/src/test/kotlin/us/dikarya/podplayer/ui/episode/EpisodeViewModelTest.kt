@@ -25,6 +25,8 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.feed.notes.RichStyle
+import us.dikarya.podplayer.core.model.DownloadState
+import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
 import us.dikarya.podplayer.ui.browse.crashesDuring
@@ -76,6 +78,41 @@ class EpisodeViewModelTest {
         screen.cancel()
         assertTrue("the same notes, not sanitized again", after.notes === first)
         assertTrue("no spinner in between", seen.none { it is NotesState.Loading })
+    }
+
+    /**
+     * FEED-7: timestamps past the episode's length aren't links, and the feed's length can be wrong (or 0). Once
+     * the episode is downloaded, the length probed from the file decides; without one, the feed's still does.
+     */
+    @Test
+    fun aDownloadsProbedLengthDecidesWhichTimestampsAreLinks() = runBlocking {
+        val feed = env.show("Alpha", episodes = 1)
+        val id = env.episodeIds(feed).single()
+        val parsed = us.dikarya.podplayer.core.feed.ParsedFeed(
+            us.dikarya.podplayer.core.feed.FeedFormat.Rss,
+            title = "Alpha",
+            episodes = listOf(
+                us.dikarya.podplayer.core.feed.ParsedEpisode(
+                    guid = "Alpha-1",
+                    title = "Alpha 1",
+                    publishedAt = 1_790_000_000_000L - BrowseTestEnv.DAY,
+                    enclosure = us.dikarya.podplayer.core.feed.ParsedEnclosure("https://cdn.example.com/${feed}_1.mp3", "audio/mpeg", 1000),
+                    notes = "<p>Intro at 1:00. Interview at 40:00.</p>",
+                    // The feed says ten minutes; the file runs an hour.
+                    durationMs = 600_000,
+                ),
+            ),
+        )
+        env.repos.feeds.applyRefresh(feed, parsed)
+        val vm = EpisodeViewModel(env.deps, id)
+        fun stamps(state: EpisodeUiState) = (state.notes as? NotesState.Ready)?.text?.spans.orEmpty()
+            .mapNotNull { (it.style as? RichStyle.Timestamp)?.positionMs }
+        val before = awaitState(vm.state) { s -> (s.notes as? NotesState.Ready)?.text?.text?.contains("Interview") == true }
+        assertEquals("the feed's length, while nothing better is known", listOf(60_000L), stamps(before))
+
+        env.repos.media.upsert(MediaFile(id, "media/$id.mp3", DownloadState.Complete, 1_000, 1_000, 3_600_000, 1L))
+        val after = awaitState(vm.state) { stamps(it).size == 2 }
+        assertEquals(listOf(60_000L, 2_400_000L), stamps(after))
     }
 
     @Test

@@ -65,7 +65,12 @@ class EpisodeViewModel(private val deps: BrowseDeps, private val episodeId: Long
         // Room re-emits the row on any write to the episodes table (any show's refresh, a star): the notes follow
         // only their own fields, outside the per-row rebuild, so they don't flash to a spinner or get sanitized
         // again while the owner reads them (UI2-6).
-        val notes = episode.filterNotNull().map { it.notes to it.durationMs }.distinctUntilChanged()
+        //
+        // Timestamps past the episode's end aren't links. A downloaded file's probed length beats the feed's, which
+        // can be wrong or 0 (FEED-7); without one, the feed's is used.
+        val probedMs = repos.media.observe(episodeId).map { file -> file?.probedDurationMs?.takeIf { it > 0 } }.distinctUntilChanged()
+        val notes = combine(episode.filterNotNull(), probedMs) { e, probed -> e.notes to (probed ?: e.durationMs) }
+            .distinctUntilChanged()
             .mapLatest { (html, duration) -> sanitize(html, duration) }
             .flowOn(Dispatchers.Default)
             .onStart { emit(NotesState.Loading) }

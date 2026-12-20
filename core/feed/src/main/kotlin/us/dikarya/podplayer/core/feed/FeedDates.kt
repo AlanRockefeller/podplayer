@@ -23,18 +23,21 @@ object FeedDates {
     private const val MIN_YEAR = 1970
     private const val MAX_YEAR = 2200
 
+    /** "AM", "pm", "p.m." after the time (FEED-4); not the start of a zone name such as "AMT". */
+    private const val MERIDIEM = """(?:\s*([AaPp])\.?[Mm]\.?(?![A-Za-z]))?"""
+
     private val iso = Regex(
         """^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?\s*([Zz]|[+-]\d{2}(?::?\d{2})?)?)?$""",
     )
 
-    // [Day,] DD Mon YYYY [HH:MM[:SS[.fff]]] [zone]
+    // [Day,] DD Mon YYYY [HH:MM[:SS[.fff]] [AM|PM]] [zone]
     private val dayFirst = Regex(
-        """^(?:[A-Za-z]+\.?,?\s+)?(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4}|\d{2})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?)?\s*(.*)$""",
+        """^(?:[A-Za-z]+\.?,?\s+)?(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4}|\d{2})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?$MERIDIEM)?\s*(.*)$""",
     )
 
-    // [Day,] Mon DD[,] YYYY [HH:MM[:SS]] [zone]
+    // [Day,] Mon DD[,] YYYY [HH:MM[:SS] [AM|PM]] [zone]
     private val monthFirst = Regex(
-        """^(?:[A-Za-z]+\.?,?\s+)?([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?)?\s*(.*)$""",
+        """^(?:[A-Za-z]+\.?,?\s+)?([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?$MERIDIEM)?\s*(.*)$""",
     )
 
     private val months = mapOf(
@@ -80,20 +83,29 @@ object FeedDates {
     private fun parseRfc(text: String): Long? {
         dayFirst.matchEntire(text)?.let { m ->
             val g = m.groupValues
-            return assemble(day = g[1], month = g[2], year = g[3], hour = g[4], minute = g[5], second = g[6], zone = g[7])
+            return assemble(day = g[1], month = g[2], year = g[3], hour = g[4], minute = g[5], second = g[6], meridiem = g[7], zone = g[8])
         }
         monthFirst.matchEntire(text)?.let { m ->
             val g = m.groupValues
-            return assemble(day = g[2], month = g[1], year = g[3], hour = g[4], minute = g[5], second = g[6], zone = g[7])
+            return assemble(day = g[2], month = g[1], year = g[3], hour = g[4], minute = g[5], second = g[6], meridiem = g[7], zone = g[8])
         }
         return null
     }
 
-    private fun assemble(day: String, month: String, year: String, hour: String, minute: String, second: String, zone: String): Long? {
+    private fun assemble(
+        day: String,
+        month: String,
+        year: String,
+        hour: String,
+        minute: String,
+        second: String,
+        meridiem: String,
+        zone: String,
+    ): Long? {
         val monthNumber = month(month) ?: return null
         val yearNumber = year.toInt().let { if (year.length == 2) (if (it < 50) 2000 + it else 1900 + it) else it }
         val date = LocalDate.of(yearNumber, monthNumber, day.toInt())
-        val time = if (hour.isEmpty()) LocalTime.MIDNIGHT else time(hour, minute, second) ?: return null
+        val time = if (hour.isEmpty()) LocalTime.MIDNIGHT else time(twentyFourHour(hour, meridiem) ?: return null, minute, second) ?: return null
         val offset = zoneSeconds(zone.removeParenthesized().trim().lowercase()) ?: return null
         return toMillis(date, time, offset)
     }
@@ -102,6 +114,15 @@ object FeedDates {
         val lower = name.lowercase()
         if (lower.length > 3 && lower !in fullMonths) return null
         return months[lower.take(3)]
+    }
+
+    /** [hour] on a 24-hour clock: a 12-hour [meridiem] time needs an hour from 1 to 12. */
+    private fun twentyFourHour(hour: String, meridiem: String): String? {
+        if (meridiem.isEmpty()) return hour
+        val h = hour.toInt()
+        if (h !in 1..12) return null
+        val pm = meridiem.equals("p", ignoreCase = true)
+        return ((h % 12) + if (pm) 12 else 0).toString()
     }
 
     private fun time(hour: String, minute: String, second: String): LocalTime? {

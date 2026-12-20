@@ -84,6 +84,32 @@ class FeedDatesTest {
     }
 
     @Test
+    fun `a 12-hour clock time is read with its AM or PM`() {
+        // FEED-4: "PM" is not an unknown zone (read as UTC), it moves the time 12 hours.
+        val cases = mapOf(
+            "Mon, 05 Oct 2026 10:30 PM GMT" to "2026-10-05T22:30:00Z",
+            "Mon, 05 Oct 2026 10:30 PM" to "2026-10-05T22:30:00Z",
+            "Mon, 05 Oct 2026 10:30:00 pm" to "2026-10-05T22:30:00Z",
+            "Mon, 05 Oct 2026 10:30PM -0500" to "2026-10-06T03:30:00Z",
+            "Mon, 05 Oct 2026 3:30 p.m. EDT" to "2026-10-05T19:30:00Z",
+            "Mon, 05 Oct 2026 10:30 AM" to "2026-10-05T10:30:00Z",
+            "Mon, 05 Oct 2026 12:15 AM" to "2026-10-05T00:15:00Z",
+            "Mon, 05 Oct 2026 12:15 PM" to "2026-10-05T12:15:00Z",
+            "Oct 05, 2026 10:30 PM GMT" to "2026-10-05T22:30:00Z",
+        )
+        for ((case, iso) in cases) assertEquals(case, millis(iso), FeedDates.parse(case))
+        // A zone that merely starts with AM or PM is still a zone.
+        assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 13:00:00 AMT"))
+    }
+
+    @Test
+    fun `a 12-hour clock time outside 1 to 12 is not believed`() {
+        for (case in listOf("Mon, 05 Oct 2026 13:30 PM GMT", "Mon, 05 Oct 2026 0:30 AM", "Mon, 05 Oct 2026 00:30 PM")) {
+            assertNull(case, FeedDates.parse(case))
+        }
+    }
+
+    @Test
     fun `unknown alphabetic zones are read as UTC`() {
         assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 13:00:00 XYZ"))
     }

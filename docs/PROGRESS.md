@@ -50,7 +50,7 @@ merges them and does the fixes that needed two of them at once.
     `64:ff9b:1::/48` is decoded); BAK-4 (generic schema and size checks only; CHECK constraints, defaults and
     collations aren't compared); UI2-8 (the seek bar is disabled when the stream can't seek; the feed-duration fallback
     is unchanged).
-- Tests added: about 150, across `ControllerPlaylistEditsTest`, `ControllerNextItemTest`, `ControllerPlaylistOrderTest`,
+- Tests added: `./gradlew check` went from 1,576 to 1,774 test runs (app tests run twice, debug and release), across `ControllerPlaylistEditsTest`, `ControllerNextItemTest`, `ControllerPlaylistOrderTest`,
   `ControllerRepeatModeTest`, `PlaybackClientTest`, `PlaybackUiStateTest`, `OversizedRowTest`, `OversizedRowRestoreTest`,
   `MovedFeedAddressTest`, `ListColumnsTest`, `EpisodeMergeEquivalenceTest`, `ExportedActivitiesTest`, `SharedTextTest`,
   `AppScopeTest`, `BackupWorkTest`, `ReconcileWithDiskTest`, `PlayerScreenUiTest`, `FilePickerMissingUiTest`, new cases
@@ -72,6 +72,7 @@ merges them and does the fixes that needed two of them at once.
   - Settings › Back up, then rotate the phone mid-backup: the buttons stay disabled until it ends.
   - Play an episode until it fails (for example airplane mode on a stream): the player shows Play and says why.
   - The debug build still shows Compose previews in Android Studio (only the exported PreviewActivity was removed).
+- Build: `./gradlew check --rerun-tasks` green on `fix-audit-followups` (all six merged plus follow-ups), 2026-12-20.
 - PR: branches `fix-audit-playback`, `fix-audit-data-feeds`, `fix-audit-ui`, `fix-audit-feed-net`, `fix-audit-jobs`,
   `fix-audit-backup`, then `fix-audit-followups` (merge it last; it contains the other six).
 

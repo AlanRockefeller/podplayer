@@ -107,6 +107,7 @@
     <string name="problem_not_a_feed">That address didn\'t return a feed this app can read.</string>
     <string name="problem_url_scheme">Only http and https addresses work.</string>
     <string name="problem_url_too_long">That address is too long.</string>
+    <string name="problem_text_with_address">That text holds a web address, so it wasn\'t searched and nothing was sent. To add a feed, paste only its address.</string>
     <string name="problem_url_malformed">That doesn\'t look like a web address.</string>
     <string name="problem_net_blocked">That address is on a private network. Only an address you typed yourself may use one.</string>
     <string name="problem_net_forbidden">The server refused access (HTTP %1$d). A private feed may need a new address.</string>
@@ -448,6 +449,7 @@
     <string name="import_list_problem_not_import_file">That isn\'t an import file this app understands.</string>
     <string name="import_list_problem_newer">That import file is from a newer version of the app.</string>
     <string name="import_list_problem_offline">You\'re offline. Searching needs a connection.</string>
+    <string name="import_list_problem_opml">That looks like an OPML subscription list. Use Import OPML on the Discover screen instead.</string>
     <plurals name="import_list_will_subscribe">
         <item quantity="one">%1$d of %2$d lines will be subscribed</item>
         <item quantity="other">%1$d of %2$d lines will be subscribed</item>

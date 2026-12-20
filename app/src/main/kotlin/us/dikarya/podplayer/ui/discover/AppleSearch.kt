@@ -43,8 +43,12 @@ sealed interface SearchOutcome {
  * through the URL policy, text cleaned and capped.
  */
 class AppleSearch(private val gate: GateFetch) {
+    /** A term holding a web address is refused before anything is sent ([AddressText], UI1-1). */
     suspend fun search(term: String): SearchOutcome {
-        val cleaned = term.trim().take(DiscoverInput.MAX_TERM)
+        val trimmed = term.trim()
+        // The whole term, not only the part that would be sent: a cut could fall inside a token.
+        if (AddressText.contains(trimmed)) return SearchOutcome.Failed(DiscoverProblem.TextWithAddress)
+        val cleaned = trimmed.take(DiscoverInput.MAX_TERM)
         if (cleaned.isEmpty()) return SearchOutcome.Results(emptyList())
         return get(url(cleaned))
     }

@@ -129,6 +129,36 @@ class ListImportViewModelTest {
         assertTrue(feeds.all { it.ownerApprovedHost == null })
     }
 
+    /** UI1-1: an OPML file pasted or picked here is refused as a whole; none of its lines is searched. */
+    @Test
+    fun anOpmlFileIsRefusedAndNothingIsSent() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <opml version="2.0"><body>
+            <outline text="My Show" type="rss" xmlUrl="https://feeds.example.com/p/abc?token=SECRET"/>
+            </body></opml>
+            """.trimIndent(),
+        )
+        vm.findShows()
+        assertEquals(ListImportProblem.Opml, awaitState(vm.state) { it.problem != null }.problem)
+        assertTrue(env.requests.isEmpty())
+    }
+
+    /** UI1-1: a pasted line holding a feed address among other text never reaches Apple's search. */
+    @Test
+    fun noTokenFromAPastedListReachesApple() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("Your RSS link: https://www.example.com/rss/show?auth=SECRET\n[Show](https://host.example.com/feed?token=SECRET)\nScience Hour")
+        vm.findShows()
+        val state = vm.matched()
+        assertEquals(listOf("Science Hour"), state.rows.map { it.label })
+        assertTrue(env.requests.none { "SECRET" in it.toString() })
+    }
+
     @Test
     fun anAppleLinkIsLookedUp() = runBlocking {
         appleAnswers()

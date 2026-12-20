@@ -249,6 +249,7 @@ private fun problemText(problem: ListImportProblem): Int = when (problem) {
     ListImportProblem.NotAnImportFile -> R.string.import_list_problem_not_import_file
     ListImportProblem.NewerFile -> R.string.import_list_problem_newer
     ListImportProblem.Offline -> R.string.import_list_problem_offline
+    ListImportProblem.Opml -> R.string.import_list_problem_opml
 }
 
 const val TAG_IMPORT_FIELD = "import-field"

@@ -68,7 +68,7 @@ data class ImportRow(
     val included: Boolean get() = !skipped && chosenHit != null
 }
 
-enum class ListImportProblem { Empty, TooMany, TooLarge, FileTooLarge, FileUnreadable, NotAnImportFile, NewerFile, Offline }
+enum class ListImportProblem { Empty, TooMany, TooLarge, FileTooLarge, FileUnreadable, NotAnImportFile, NewerFile, Offline, Opml }
 
 data class ListImportSummary(
     val added: Int,
@@ -131,6 +131,8 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     fun findShows() {
         val text = local.value.text
         if (ImportFile.looksLikeOne(text)) return readFile(text.toByteArray())
+        // Every outline holds a feed address, perhaps with a token: none of it may be searched (UI1-1).
+        if (looksLikeOpml(text)) return fail(ListImportProblem.Opml)
         when (val result = ImportLines.parse(text)) {
             ImportLinesResult.Empty -> fail(ListImportProblem.Empty)
             ImportLinesResult.TooMany -> fail(ListImportProblem.TooMany)
@@ -410,6 +412,11 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     }
 
     companion object {
+        private val opmlMarkers = Regex("""(?i)<\?xml|<opml[\s>]|<outline[\s>]""")
+
+        /** An OPML (or other XML) document rather than a list: it belongs in Discover's OPML import. */
+        internal fun looksLikeOpml(text: String): Boolean = opmlMarkers.containsMatchIn(text)
+
         /** How long a failed search waits before each automatic retry; after the last one it gives up. */
         val RETRY_WAITS_MS: List<Long> = listOf(10_000L, 30_000L, 90_000L)
 

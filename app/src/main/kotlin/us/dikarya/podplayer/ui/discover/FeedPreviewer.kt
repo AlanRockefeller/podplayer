@@ -67,6 +67,8 @@ class FeedPreviewer(
 ) {
     /** [ownerTyped] false (a list import's line) approves no private host for this request. */
     suspend fun preview(raw: String, ownerTyped: Boolean = true): PreviewOutcome {
+        // An address among other words (UI1-1): the owner pastes the address alone; nothing is fetched.
+        if (raw.trim().any { it.isWhitespace() }) return PreviewOutcome.Failed(DiscoverProblem.TextWithAddress)
         val url = when (val check = UrlPolicy.checkFeedUrl(raw)) {
             is UrlCheck.Allowed -> check.url
             is UrlCheck.Rejected -> return PreviewOutcome.Failed(DiscoverProblem.BadUrl(check.problem))

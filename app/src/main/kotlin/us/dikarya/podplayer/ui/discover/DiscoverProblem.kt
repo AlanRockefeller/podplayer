@@ -37,6 +37,12 @@ sealed interface DiscoverProblem {
     /** A previewed episode couldn't be found once the show was kept aside (SPEC §12). */
     data object EpisodeUnavailable : DiscoverProblem
 
+    /**
+     * Text holding a web address among other words (UI1-1). Never searched, since the address could carry a private
+     * feed's token, and not previewed either: the owner pastes the address alone. Nothing was sent.
+     */
+    data object TextWithAddress : DiscoverProblem
+
     /** Writing to the library failed part-way (storage full, for one); what was saved before it stays. */
     data object CouldNotSave : DiscoverProblem
 }
@@ -50,6 +56,7 @@ fun Resources.message(problem: DiscoverProblem): String = when (problem) {
     DiscoverProblem.LibraryClosed -> getString(R.string.problem_library_closed)
     DiscoverProblem.EpisodeUnavailable -> getString(R.string.preview_open_problem)
     DiscoverProblem.CouldNotSave -> getString(R.string.problem_could_not_save)
+    DiscoverProblem.TextWithAddress -> getString(R.string.problem_text_with_address)
     is DiscoverProblem.NotOpml -> getString(R.string.problem_not_opml)
     is DiscoverProblem.NotAFeed -> when (problem.problem) {
         is ParseProblem.NotAFeed, ParseProblem.HtmlPage -> getString(R.string.problem_not_a_feed_page)

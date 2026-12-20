@@ -6,10 +6,12 @@
 
 package us.dikarya.podplayer.ui.browse
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.data.repo.StarChange
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
@@ -45,6 +47,14 @@ data class EpisodeItem(
     val downloadState: DownloadState? get() = download?.state
     val downloaded: Boolean get() = download?.state == DownloadState.Complete
     val starred: Boolean get() = episode.starred
+
+    /**
+     * The play button's label, the same on Home's Continue card and the episode page: Pause while playing; Resume
+     * only for an unfinished episode with a position; else Play. A played episode starts over (UI2-7).
+     */
+    @get:StringRes
+    val playLabel: Int
+        get() = if (playing) R.string.action_pause else if (positionMs > 0 && !played) R.string.action_resume else R.string.action_play
 
     /**
      * 0..1 through the episode, or null when it hasn't started, is played, has no known length, or has reached the

@@ -165,7 +165,7 @@ private fun Actions(item: EpisodeItem, viewModel: EpisodeViewModel, downloadsWif
         Button(onClick = { actions.togglePlay(item) }) {
             Icon(painterResource(if (item.playing) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = null)
             Spacer(Modifier.width(4.dp))
-            Text(stringResource(if (item.playing) R.string.action_pause else if (item.positionMs > 0 && !item.played) R.string.action_resume else R.string.action_play))
+            Text(stringResource(item.playLabel))
         }
         OutlinedButton(onClick = { actions.toggleQueue(item) }) {
             Text(stringResource(if (item.queued) R.string.action_remove_from_queue else R.string.action_add_to_queue))

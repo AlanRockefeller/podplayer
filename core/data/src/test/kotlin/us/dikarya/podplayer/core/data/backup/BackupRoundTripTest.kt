@@ -219,4 +219,24 @@ class BackupRoundTripTest {
         assertEquals(clock.now, layer.device.backupStatusNow().lastBackupAt)
         layer.close()
     }
+
+    @Test
+    fun aRestoreClearsThisPhonesLoadedEpisode() = runBlocking {
+        // Audit BAK-8: the loaded episode's id belongs to the replaced library. Kept, it won over the restored Up Next
+        // whenever some restored episode happened to have that id.
+        val first = layers.open()
+        val repos = first.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe(FEED_URL, false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..2).map { episode(it) }))
+        assertNull(first.backups.backupNow().problem)
+        first.device.setCurrentEpisodeId(repos.episodes.forFeed(feedId).first().first().id)
+        clock.advance(60_000)
+        assertTrue(first.restore(first.backups.candidates().first()) is StageResult.Staged)
+        first.close()
+
+        val second = layers.open()
+        second.awaitRepositories()!!
+        assertNull(second.device.currentEpisodeId())
+        second.close()
+    }
 }

@@ -538,7 +538,9 @@ class DownloadRunner(
          * after its last Queued row. WorkManager's run count also counts every restart after Android stopped the
          * work (the 10-minute background limit, constraint changes, process kills), which aren't failures (JOBS-4):
          * stops are logged as Cancelled. An unexpected error that stopped an attempt (endedEarly) is logged as
-         * Interrupted too, deliberately: it is a failure, and it will be retried. The log keeps [LogRepository.KEEP_ROWS] rows in all, so reading that many sees every row there is.
+         * Interrupted too, deliberately: it is a failure, and it will be retried. The log keeps
+         * [LogRepository.KEEP_ROWS] rows across all episodes, so reading that many sees every row there is; older rows
+         * may have been trimmed, so the count can be low, and the worker's [DownloadWorker.MAX_RUNS] bounds that.
          */
         private suspend fun failuresSinceQueued(): Int =
             repos.logs.downloadLog(id, LogRepository.KEEP_ROWS).first()

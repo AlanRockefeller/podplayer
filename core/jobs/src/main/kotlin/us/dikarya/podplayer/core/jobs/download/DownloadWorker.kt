@@ -85,10 +85,12 @@ class DownloadWorker(
             is DownloadOutcome.Failed -> Result.failure()
             is DownloadOutcome.Retry -> {
                 // Real transfer failures as the runner counts them; WorkManager's run count also counts restarts after
-                // Android stopped the work (JOBS-4), so it is only the fallback for errors the runner didn't count.
-                val attempts = outcome.failures ?: (runAttemptCount + 1)
-                if (attempts >= MAX_ATTEMPTS) {
-                    task.gaveUp(id, attempts)
+                // Android stopped the work (JOBS-4), so it is only the fallback for errors the runner didn't count,
+                // and the hard ceiling for failures the download log no longer holds (MAX_RUNS).
+                val runs = runAttemptCount + 1
+                val failures = outcome.failures ?: runs
+                if (failures >= MAX_ATTEMPTS || runs >= MAX_RUNS) {
+                    task.gaveUp(id, if (failures >= MAX_ATTEMPTS) failures else runs)
                     Result.failure()
                 } else {
                     Result.retry()
@@ -131,10 +133,21 @@ class DownloadWorker(
          * backoff starts at [Downloads.BACKOFF_SECONDS] and doubles up to WorkManager's 5-hour ceiling (1, 2, 4 …
          * 256 minutes, then 5 hours), about 23 hours over 12 retries. Waiting for a network doesn't count as an
          * attempt, and neither does a restart after Android stopped the work: only real transfer failures count,
-         * as the runner reports them in [DownloadOutcome.Retry.failures] (JOBS-4). Owner, 2026-12-01: "rather than telling the user that it failed, we should retry" (was 5,
-         * about 15 minutes).
+         * as the runner reports them in [DownloadOutcome.Retry.failures] (JOBS-4). Owner, 2026-12-01: "rather than
+         * telling the user that it failed, we should retry" (was 5, about 15 minutes).
          */
         const val MAX_ATTEMPTS = 13
+
+        /**
+         * The hard ceiling on runs (WorkManager's runAttemptCount, which counts restarts after Android stopped the
+         * work too), whatever the failure count says. The runner counts failures in the download log, which keeps
+         * 1,000 rows across all episodes: with many downloads retrying, an episode's older failures are trimmed and
+         * its count could stay below [MAX_ATTEMPTS] forever, retrying without end (Codex, PR #27). Four times
+         * [MAX_ATTEMPTS]: a stopped download restarts at once once its backoff has passed, so with the 10-minute
+         * background limit this is about 8 hours of transfer time, far beyond what an episode needs. Giving up keeps
+         * the bytes; downloading again resumes.
+         */
+        const val MAX_RUNS = 4 * MAX_ATTEMPTS
         private const val PROGRESS_UPDATE_MS = 1_000L
         private const val TAG = "DownloadWorker"
 

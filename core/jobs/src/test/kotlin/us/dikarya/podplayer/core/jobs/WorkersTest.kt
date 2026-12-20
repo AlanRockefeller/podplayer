@@ -233,6 +233,34 @@ class WorkersTest {
     }
 
     @Test
+    fun aDownloadStillGivesUpWhenItsFailuresWereTrimmedFromTheLog() = withEnv { env, downloads ->
+        // Codex on PR #27: the download log keeps 1,000 rows across all episodes. With many downloads retrying, an
+        // episode's older Interrupted rows are trimmed, so its counted failures can stay below MAX_ATTEMPTS forever
+        // and it would retry, and use the network, without end. WorkManager's run count is the hard ceiling.
+        val (feedId, episode) = env.oneEpisode("/a.xml")
+        val (_, other) = env.oneEpisode("/b.xml")
+        env.routes["/ep-$feedId.mp3"] = { mockwebserver3.MockResponse.Builder().code(503).build() }
+        runBlocking {
+            downloads.enqueue(episode)
+            repeat(DownloadWorker.MAX_ATTEMPTS - 1) { assertTrue(env.runner.run(episode) is DownloadOutcome.Retry) }
+            // Other downloads' rows fill the log: every row of this episode, its Queued row too, is trimmed.
+            repeat(us.dikarya.podplayer.core.data.repo.LogRepository.KEEP_ROWS) {
+                env.repos().logs.addDownload(other, DownloadEvent.Interrupted, "flood")
+            }
+        }
+        val worker = { runs: Int -> downloadWorker(DownloadOutcome.Completed, attempt = runs - 1, id = episode, task = env.runner) }
+        assertEquals(
+            "only the failure after the flood is still in the log",
+            ListenableWorker.Result.retry(),
+            runBlocking { worker(DownloadWorker.MAX_RUNS - 1).doWork() },
+        )
+        assertEquals(DownloadState.Paused, runBlocking { env.repos().media.get(episode)!!.state })
+
+        assertEquals(ListenableWorker.Result.failure(), runBlocking { worker(DownloadWorker.MAX_RUNS).doWork() })
+        assertEquals(DownloadState.Failed, runBlocking { env.repos().media.get(episode)!!.state })
+    }
+
+    @Test
     fun workersLogUnexpectedErrors() = runBlocking {
         // JOBS-5: all three workers dropped unexpected exceptions without a log line.
         val refresher = FakeRefresher().apply { fail = true }

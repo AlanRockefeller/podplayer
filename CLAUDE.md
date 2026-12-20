@@ -62,6 +62,7 @@ A private translation server arrives in Milestone 3; the app must always work fu
 | `:core:feed` | Plain Kotlin | RSS/Atom/Podcasting 2.0 parsing, OPML, show-notes sanitizer, episode identity rules |
 | `:core:net` | Plain Kotlin | Gated OkHttp client, URL policy, address filter, conditional GET, range download engine |
 | `:core:data` | Android lib | Room database, DAOs, repositories, migrations, backup/restore, logs |
+| `:core:sync` | Plain Kotlin | gpodder sync protocol client, wire types, conflict rules (M2) |
 | `:core:imagesandbox` | Android lib | Isolated decode service, client, image cache, Coil setup |
 | `:core:jobs` | Android lib | WorkManager refresh and download workers |
 | `:playback` | Android lib | `MediaLibraryService`, ExoPlayer setup, queue projection, sleep timer, resumption, Android Auto tree |

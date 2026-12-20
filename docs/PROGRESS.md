@@ -5,7 +5,7 @@ a reviewer reads it to see what was really done.
 
 ## Current state
 - Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
-  `docs/milestones/M2.md`, waiting for the owner's answers under "Questions for owner" (M2 planning).
+  `docs/milestones/M2.md`; one owner question left (feed URLs to the sync server), which blocks only S8–S10.
 - Next: merge the bug-audit PRs #23–#28 (CI green; CodeRabbit and Codex have commented), answer the M2 questions,
   then `/session M2-S1`.
 - Build status: `main` green in CI at `d2d5420` (2026-12-02).
@@ -28,10 +28,10 @@ Owner: "I have been using it for a month, lets do M2." The sync server goes on t
 - M1 close-out: the owner reports a month of daily use. The REVIEW.md milestone review wasn't run as such; the
   whole-codebase review (2026-11-19 to 12-01) and the bug audit (`BUG_REPORT.md`, 2026-12-20, fixes in #23–#28)
   are the closest equivalents. Still open on the M1 checklist: first launch dark, phone call and navigation
-  prompt, resume after a reboot, and whether anything was lost in the month (owner to confirm).
+  prompt, resume after a reboot. Nothing was noticed lost (owner).
 - Deviations from the plan in ROADMAP, and why: the server can't use Caddy, because the host is shared and its
-  existing reverse proxy already serves HTTPS; M2-S8/S9 put the service behind that proxy instead (owner to
-  confirm). Every privileged step on the host is run by the owner (M2-S9).
+  existing nginx already serves HTTPS; M2-S8/S9 put the service behind it (owner agreed). Every privileged step
+  on the host is run by the owner (M2-S9).
 - PR: branch `m2-plan`.
 
 ### Fix: the Home tab reopened the episode (2026-12-02)
@@ -2348,22 +2348,17 @@ Result:
   `//` after the scheme and a plain host name (`UrlPolicy`). New screens should pass `AccessibilityAuditUiTest`
   (add a case per screen). A new file in `app/src/debug` is covered by `DebugSourceSetAbsentTest` on its own.
 
+- M2 planning (owner, 2026-12-20): M1 closed after a month of daily use with nothing noticed lost. Sync server:
+  nginx instead of Caddy on the owner's existing host, the owner runs the privileged steps; private repository
+  `podplayer-server`, stack left to Claude (Flask + gunicorn, pytest). Sync client in a new plain-Kotlin
+  `:core:sync` (CLAUDE.md row added; "wherever makes sense"). No separate Inbox: Home's New episodes gets dismiss
+  and swipe actions. Android Auto stays deferred. The second device for the sync gate is the emulator.
+
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
-- M2 planning (2026-12-20). S1–S7 can start without these; S8–S10 need the first four:
-  1. Feed URLs to the sync server: gpodder sync uploads every feed URL, private tokens included, to the owner's
-     server, and CLAUDE.md says feed URLs go only to their own host. Allow the owner's own server as the one
-     exception? (Sessions may not edit CLAUDE.md; the owner would add the line.)
-  2. Hosting: run the service behind the host's existing reverse proxy and certificates instead of Caddy, on a
-     new subdomain (which name?), with the owner running the sudo steps. Leave the host's firewall settings to
-     the host's own maintenance rather than this project?
-  3. Server repository and stack: a new private repo (name, e.g. `podplayer-server`), Python 3.12 with Flask +
-     gunicorn (what the host already runs) and pytest, or the standard library only?
-  4. Sync client module: a new plain-Kotlin `:core:sync` module needs a row in CLAUDE.md's module table.
-     Add it, or put the client in `:core:net`/`:core:jobs`?
-  5. Inbox (M2-S4): a separate Inbox tab, or Home's "New episodes" gaining triage (dismiss, swipe)?
-  6. Android Auto: still deferred, or a session in M2?
-  7. A second device for the sync gate (another phone, a tablet, the emulator)?
+- M2 planning (2026-12-20), blocks M2-S8 to S10: feed URLs to the owner's sync server. The owner asked why they
+  shouldn't go there. Only because of CLAUDE.md's rule, written against third parties; the one real cost is that
+  anyone with root on the server could read the tokens. CLAUDE.md needs the owner's word to add the exception.
 - From the CodeRabbit/Codex review (2026-12-01); none blocks anything, the code stays as it is until answered:
   - Home: with only kept-aside episodes, should the "find a show" message stay below Continue and Starred?
   - Bluetooth: until settings load after a cold start, a Play from any device is ignored (fail closed). Accept, or

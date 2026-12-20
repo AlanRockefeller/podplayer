@@ -225,6 +225,12 @@ class PlaybackClient(
         controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle().apply(args))
     }
 
+    /**
+     * The position moves without events while playing or loading (UI2-10): poll it then, and only while a screen
+     * watches. Every other change comes as an event, which refreshes the state and decides again.
+     */
+    private val poll = Runnable { refresh() }
+
     /** Whether the position is being polled (tests). */
     internal val polling: Boolean get() = main.hasCallbacks(poll)
 
@@ -243,12 +249,6 @@ class PlaybackClient(
             }
         }
     }
-
-    /**
-     * The position moves without events while playing or loading (UI2-10): poll it then, and only while a screen
-     * watches. Every other change comes as an event, which refreshes the state and decides again.
-     */
-    private val poll = Runnable { refresh() }
 
     private fun updatePolling() {
         val c = controller

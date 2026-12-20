@@ -239,7 +239,7 @@ class PlaybackEngineOrderingTest {
      */
     @Test
     fun theEndOfAnEpisodeIsRecordedEvenWhenTheServiceEndsRightAfter() {
-        val store = FakePlaybackStore().apply { add(1, durationMs = 8_000); add(2); queue.value = listOf(1, 2) }
+        val store = FakePlaybackStore().apply { add(1, durationMs = 3_000); add(2); queue.value = listOf(1, 2) }
         val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             val h = Harness(store, persistScope = process).also { harnesses += it }.start()
@@ -247,7 +247,7 @@ class PlaybackEngineOrderingTest {
             store.beforeMarkPlayed = { writes.await() }
             store.beforeSetCurrent = { if (it == 2L) writes.await() }
             h.engine.playEpisode(1)
-            runMainLooperUntil { h.player.currentMediaItem?.mediaId == "2" }
+            waitUntil { h.player.currentMediaItem?.mediaId == "2" }
             idle()
             // The service ends while those writes are still landing.
             h.release()

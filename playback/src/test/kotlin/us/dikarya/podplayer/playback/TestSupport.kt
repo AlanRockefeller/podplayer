@@ -22,6 +22,7 @@ import androidx.media3.test.utils.FakeAudioRenderer
 import androidx.media3.test.utils.FakeClock
 import androidx.media3.test.utils.FakeMediaSource
 import androidx.media3.test.utils.FakeTimeline
+import androidx.media3.test.utils.robolectric.RobolectricUtil
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -59,6 +60,18 @@ internal fun idle() {
         shadowOf(Looper.getMainLooper()).idle()
     }
 }
+
+/**
+ * How long, in real time, a test may wait for something the fake clock makes happen. Media3's helpers allow 10 s,
+ * which a loaded machine (other builds at once) can use up before a few seconds of fake playback have run.
+ */
+internal const val WAIT_MS = 60_000L
+
+/** Media3's run helper for [player], with [WAIT_MS] to wait. */
+internal fun waitFor(player: ExoPlayer) = TestPlayerRunHelper.run(player).withTimeoutMs(WAIT_MS)
+
+/** Runs the main looper until [condition] holds, waiting up to [WAIT_MS] in real time. */
+internal fun waitUntil(condition: () -> Boolean) = RobolectricUtil.runMainLooperUntil(WAIT_MS) { condition() }
 
 /** An in-memory [PlaybackStore]. Every write is recorded so tests can check when positions were saved. */
 internal class FakePlaybackStore : PlaybackStore {

@@ -9,8 +9,6 @@ package us.dikarya.podplayer.playback
 import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
-import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
-import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 
 /**
  * A real Media3 [MediaController] (another app, a watch, a car) connected to a session over the engine's player
@@ -29,7 +27,7 @@ internal class ControllerHarness(queue: List<Long> = listOf(1, 2)) {
         .setCallback(SessionCallback(h.engine, h.scope))
         .build()
     val controller: MediaController = MediaController.Builder(appContext(), session.token).buildAsync().let { future ->
-        runMainLooperUntil { future.isDone }
+        waitUntil { future.isDone }
         future.get()
     }
 
@@ -38,7 +36,7 @@ internal class ControllerHarness(queue: List<Long> = listOf(1, 2)) {
     /** Episode 1 played to at least 5 s, then paused. */
     fun midEpisode1() {
         h.engine.playEpisode(1)
-        run(h.player).untilPositionAtLeast(5_000)
+        waitFor(h.player).untilPositionAtLeast(5_000)
         h.engine.sessionPlayer.pause()
         idle()
     }
@@ -50,7 +48,7 @@ internal class ControllerHarness(queue: List<Long> = listOf(1, 2)) {
     fun sync() {
         val volume = if (h.player.volume == 0.5f) 0.25f else 0.5f
         controller.volume = volume
-        runMainLooperUntil { h.player.volume == volume }
+        waitUntil { h.player.volume == volume }
         idle()
     }
 

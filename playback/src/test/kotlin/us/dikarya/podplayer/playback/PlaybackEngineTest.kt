@@ -12,7 +12,6 @@ import android.media.AudioManager
 import android.net.Uri
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
@@ -211,9 +210,9 @@ class PlaybackEngineTest {
 
     @Test
     fun theLastLoadedEpisodeLeavesThePlayerWithItsShowEvenWithNothingQueued() {
-        val h = harness().apply { store.add(1, feedId = 7, durationMs = 8_000); store.queue.value = listOf(1) }.start()
+        val h = harness().apply { store.add(1, feedId = 7, durationMs = 3_000); store.queue.value = listOf(1) }.start()
         h.engine.playEpisode(1)
-        run(h.player).untilPlayWhenReadyIs(false) // it ended: played, out of the queue, still loaded
+        waitFor(h.player).untilPlayWhenReadyIs(false) // it ended: played, out of the queue, still loaded
         idle()
         assertEquals(emptyList<Long>(), h.store.queue.value)
         assertEquals(listOf(1L), h.itemIds())
@@ -638,17 +637,21 @@ class PlaybackEngineTest {
 
     @Test
     fun aStreamWhoseLengthWasEstimatedTooShortIsNotMarkedPlayedEarly() {
-        // Content-Length and a first frame at a higher bitrate (an inserted ad) make the estimate 500 s; the
-        // library knows 1200 s (the feed's length, or the download probe's). Checked well before the estimated end:
-        // the fake clock can run seconds past a target, and the end marks the episode played anyway.
+        // Content-Length and a first frame at a higher bitrate (an inserted ad) make the estimate 100 s; the
+        // library knows 600 s (the feed's length, or the download probe's). Nothing plays: the episode is prepared
+        // paused and a seek (which saves the position and checks the 98% rule) puts it at 99 s, so neither the fake
+        // clock nor a loaded machine decides the outcome.
         val h = harness().apply {
-            store.add(1, durationMs = 1_200_000); store.add(2); store.queue.value = listOf(1, 2)
-            sources.playerDurations[1] = 500_000
+            store.add(1, durationMs = 600_000); store.add(2); store.queue.value = listOf(1, 2)
+            sources.playerDurations[1] = 100_000
         }.start()
-        h.engine.playEpisode(1)
-        h.playUntil(492_000)
-        assertEquals("1", h.player.currentMediaItem?.mediaId)
-        assertFalse("played at ${h.player.currentPosition} of an estimated 500 s", 1L in h.store.played)
+        h.player.prepare()
+        waitFor(h.player).untilState(Player.STATE_READY)
+        assertEquals("the player's estimate", 100_000L, h.player.duration)
+        h.engine.sessionPlayer.seekTo(99_000)
+        idle()
+        assertEquals(99_000L, h.store.positions[1])
+        assertFalse("played at 99 s of an estimated 100 s", 1L in h.store.played)
         assertTrue(h.store.actions.none { it.second == EpisodeActionKind.Played })
     }
 
@@ -671,10 +674,10 @@ class PlaybackEngineTest {
         // Bluetooth headphones connect and the new route's audio track fails to start.
         h.faults.pending.set(1)
         // The engine handles the error inside the error callback, so wait for the failure to be used up instead.
-        runMainLooperUntil { h.faults.pending.get() == 0 }
+        waitUntil { h.faults.pending.get() == 0 }
         idle()
         idle()
-        run(h.player).untilPositionAtLeast(at + 2_000)
+        waitFor(h.player).untilPositionAtLeast(at + 2_000)
         idle()
         assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
         assertTrue(h.player.playWhenReady)
@@ -689,10 +692,10 @@ class PlaybackEngineTest {
         h.playUntil(5_000)
         h.faults.errorCode = PlaybackException.ERROR_CODE_DECODING_FAILED
         h.faults.pending.set(2)
-        runMainLooperUntil { h.faults.pending.get() == 0 }
+        waitUntil { h.faults.pending.get() == 0 }
         idle()
         idle()
-        run(h.player).untilState(Player.STATE_READY)
+        waitFor(h.player).untilState(Player.STATE_READY)
         idle()
         assertTrue("streams after a second failure there: ${h.sources.created}", 1L to false in h.sources.created)
     }
@@ -708,14 +711,14 @@ class PlaybackEngineTest {
         h.playUntil(5_000)
         val at = h.player.currentPosition
         h.faults.pending.set(2)
-        runMainLooperUntil { h.faults.pending.get() == 0 }
+        waitUntil { h.faults.pending.get() == 0 }
         idle()
         idle()
         assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
         // The owner presses Play once the headphones work.
         h.engine.sessionPlayer.play()
         idle()
-        run(h.player).untilPositionAtLeast(at + 2_000)
+        waitFor(h.player).untilPositionAtLeast(at + 2_000)
         idle()
         assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
         assertTrue(h.player.isPlaying)
@@ -730,7 +733,7 @@ class PlaybackEngineTest {
         h.engine.playEpisode(1)
         idle()
         idle()
-        run(h.player).untilState(Player.STATE_READY)
+        waitFor(h.player).untilState(Player.STATE_READY)
         h.engine.sessionPlayer.pause()
         idle()
         assertTrue(1L to false in h.sources.created)

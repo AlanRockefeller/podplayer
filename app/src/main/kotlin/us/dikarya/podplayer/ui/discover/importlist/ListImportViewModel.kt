@@ -145,7 +145,10 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     /** Splits the text into lines and starts matching them. */
     fun findShows() {
         val text = local.value.text
-        if (ImportFile.looksLikeOne(text)) return readFile(text.toByteArray())
+        if (ImportFile.looksLikeOne(text)) {
+            viewModelScope.launch { readFile(text.toByteArray()) }
+            return
+        }
         // Every outline holds a feed address, perhaps with a token: none of it may be searched (UI1-1).
         if (looksLikeOpml(text)) return fail(ListImportProblem.Opml)
         when (val result = ImportLines.parse(text)) {
@@ -164,7 +167,7 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
                 bytes == null -> fail(ListImportProblem.FileUnreadable)
                 bytes === TOO_LARGE -> fail(ListImportProblem.FileTooLarge)
                 else -> {
-                    val text = bytes.decodeToString()
+                    val text = withContext(deps.parseDispatcher) { bytes.decodeToString() }
                     if (ImportFile.looksLikeOne(text)) {
                         readFile(bytes)
                     } else {
@@ -176,8 +179,9 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
     }
 
-    private fun readFile(bytes: ByteArray) {
-        when (val result = ImportFile.parse(bytes)) {
+    /** Up to 4 MiB of hostile JSON: parsed off the main thread (UI1-7). */
+    private suspend fun readFile(bytes: ByteArray) {
+        when (val result = withContext(deps.parseDispatcher) { ImportFile.parse(bytes) }) {
             is ImportFileResult.Refused -> fail(
                 when (result.problem) {
                     ImportFileProblem.TooLarge -> ListImportProblem.FileTooLarge

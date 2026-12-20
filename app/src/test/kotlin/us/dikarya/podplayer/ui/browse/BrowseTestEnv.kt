@@ -136,6 +136,16 @@ class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadAc
     }
 }
 
+/** [Dispatchers.Default], counting what is sent to it: tests see that parsing left the main thread. */
+class CountingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+    val dispatches = java.util.concurrent.atomic.AtomicInteger()
+
+    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        dispatches.incrementAndGet()
+        Dispatchers.Default.dispatch(context, block)
+    }
+}
+
 /** A real library in a temporary folder, with fakes for the session, downloads and the network. */
 class BrowseTestEnv(root: File) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -177,6 +187,9 @@ class BrowseTestEnv(root: File) {
     /** Runs inside each subscribe before anything is written; a test can suspend here to hold it open. */
     var beforeSubscribe: suspend () -> Unit = {}
 
+    /** Where the screens parse large input; [CountingDispatcher.dispatches] says whether they did. */
+    val parsing = CountingDispatcher()
+
     val deps = BrowseDeps(
         repositories = { beforeRepositories(); data.awaitRepositories() },
         library = combine(data.repositories, libraryOpen) { repos, open -> repos.takeIf { open } },
@@ -185,11 +198,12 @@ class BrowseTestEnv(root: File) {
         downloads = downloads,
         refresh = { refreshes += it },
         online = online,
-        search = AppleSearch(gate),
+        search = AppleSearch(gate, parsing),
         previewer = FeedPreviewer(gate, androidFeedParser()),
         subscriptions = Subscriptions({ data.awaitRepositories() }, { beforeSubscribe(); data.settings.autoDownloadNewShows.first() }) { refreshes += it },
         log = log,
         importPacer = { Pacer(clock = { pacerNow }) { ms -> pacedWaits += ms; pacerNow += ms } },
+        parseDispatcher = parsing,
     )
 
     /** The list importer's pacing, on a clock of its own so tests don't wait: every wait is recorded. */

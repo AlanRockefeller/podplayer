@@ -10,7 +10,6 @@ import androidx.lifecycle.ViewModel
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -137,16 +136,19 @@ class ShowPreviewViewModel(private val deps: BrowseDeps, private val feedUrl: St
         }
     }
 
+    /** The description is sanitized and up to 10,000 episodes listed off the main thread (UI1-7). */
     private suspend fun ready(preview: FeedPreview): ShowPreviewState.Ready {
-        val description = withContext(Dispatchers.Default) {
-            (ShowNotes.sanitize(preview.feed.description) as? NotesResult.Ok)?.text?.takeIf { it.text.isNotBlank() }
+        val (description, withAudio, episodes) = withContext(deps.parseDispatcher) {
+            val description = (ShowNotes.sanitize(preview.feed.description) as? NotesResult.Ok)?.text?.takeIf { it.text.isNotBlank() }
+            val withAudio = preview.feed.episodes.filter { it.enclosure != null }
+            Triple(description, withAudio, withAudio.map { PreviewEpisode(AppleSearch.clean(it.title), it.publishedAt, it.durationMs) })
         }
-        listed = preview.feed.episodes.filter { it.enclosure != null }
+        listed = withAudio
         return ShowPreviewState.Ready(
             title = preview.title,
             author = preview.author,
             description = description,
-            episodes = listed.map { PreviewEpisode(AppleSearch.clean(it.title), it.publishedAt, it.durationMs) },
+            episodes = episodes,
             isSecure = preview.isSecure,
         )
     }

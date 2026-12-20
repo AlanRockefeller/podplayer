@@ -7,6 +7,9 @@
 package us.dikarya.podplayer.ui.discover
 
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
@@ -42,7 +45,11 @@ sealed interface SearchOutcome {
  * address approved, and the answer is treated as hostile like any feed: size and time limits, every feed URL
  * through the URL policy, text cleaned and capped.
  */
-class AppleSearch(private val gate: GateFetch) {
+class AppleSearch(
+    private val gate: GateFetch,
+    /** Where answers are parsed: up to 2 MiB of hostile JSON, never on the main thread (UI1-7). */
+    private val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
     /** A term holding a web address is refused before anything is sent ([AddressText], UI1-1). */
     suspend fun search(term: String): SearchOutcome {
         val trimmed = term.trim()
@@ -59,7 +66,7 @@ class AppleSearch(private val gate: GateFetch) {
     private suspend fun get(url: HttpUrl): SearchOutcome = when (val result = gate.fetch(url, LIMIT, AddressPolicy.Default)) {
         is FetchResult.Failure -> SearchOutcome.Failed(DiscoverProblem.Net(result.error))
         is FetchResult.NotModified -> SearchOutcome.Failed(DiscoverProblem.BadSearchResponse)
-        is FetchResult.Success -> parse(result.body)
+        is FetchResult.Success -> withContext(parseDispatcher) { parse(result.body) }
     }
 
     private fun parse(body: ByteArray): SearchOutcome {

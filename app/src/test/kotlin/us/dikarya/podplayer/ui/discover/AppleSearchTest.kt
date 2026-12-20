@@ -24,10 +24,12 @@ class AppleSearchTest {
 
     private val calls = mutableListOf<Call>()
 
-    private fun search(answer: FetchResult): AppleSearch = AppleSearch { url, limit, policy ->
-        calls += Call(url, limit, policy)
-        answer
-    }
+    private fun search(answer: FetchResult): AppleSearch = AppleSearch(
+        GateFetch { url, limit, policy ->
+            calls += Call(url, limit, policy)
+            answer
+        },
+    )
 
     private fun json(body: String) = success(body.toByteArray(), "application/json")
 
@@ -69,6 +71,15 @@ class AppleSearchTest {
             assertTrue(term, apple.search(term) is SearchOutcome.Results)
         }
         assertEquals(6, calls.size)
+    }
+
+    /** UI1-7: up to 2 MiB of JSON is parsed on the parse dispatcher, not on the caller's (Main) thread. */
+    @Test
+    fun theAnswerIsParsedOffTheCallersThread() = runBlocking {
+        val parsing = us.dikarya.podplayer.ui.browse.CountingDispatcher()
+        val apple = AppleSearch(GateFetch { _, _, _ -> json("""{"results":[]}""") }, parsing)
+        apple.search("show")
+        assertTrue(parsing.dispatches.get() > 0)
     }
 
     @Test

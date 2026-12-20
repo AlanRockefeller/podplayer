@@ -207,6 +207,18 @@ class ListImportViewModelTest {
         assertFalse("with nothing waiting, OK leaves", vm.finish())
     }
 
+    /** UI1-7: an import file (up to 4 MiB of JSON) is parsed off the main thread. */
+    @Test
+    fun anImportFileIsParsedOffTheMainThread() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("""{"format":"podplayer-import","version":1,"shows":[{"title":"Science Hour","feedUrl":"https://feeds.example.com/s.xml"}]}""")
+        val before = env.parsing.dispatches.get()
+        vm.findShows()
+        vm.matched()
+        assertTrue(env.parsing.dispatches.get() > before)
+    }
+
     @Test
     fun anAppleLinkIsLookedUp() = runBlocking {
         appleAnswers()

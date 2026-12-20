@@ -62,6 +62,14 @@ class ShowPreviewViewModelTest {
         assertTrue("nothing is subscribed by a preview", env.repos.feeds.feeds().first().isEmpty())
     }
 
+    /** UI1-7: up to 10,000 episodes are listed (each title cleaned) off the main thread. */
+    @Test
+    fun theEpisodesAreListedOffTheMainThread() = runBlocking {
+        env.answer = { success(rss("Found Show", episodes = 3).toByteArray(), "application/rss+xml") }
+        awaitState(preview().state) { it is ShowPreviewState.Ready }
+        assertTrue(env.parsing.dispatches.get() > 0)
+    }
+
     @Test
     fun subscribingFromThePreviewIsNotOwnerTypedAndKeepsItsEpisodes() = runBlocking {
         env.answer = { success(rss("Found Show", episodes = 4).toByteArray(), "application/rss+xml") }

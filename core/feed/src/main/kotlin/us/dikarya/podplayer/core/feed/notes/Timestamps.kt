@@ -18,7 +18,9 @@ object Timestamps {
         """(?<![\p{L}\p{N}:.])(?:(\d{1,2}):([0-5]\d)|(\d{1,3})):([0-5]\d)(?![\p{L}\p{N}:]|[.,]\d)(?!\s?(?i:[ap]\.?m\b\.?))""",
     )
 
+    /** [durationMs] of zero or less is a placeholder (FEED-7), not a length: it filters nothing. */
     fun find(text: String, durationMs: Long?): List<Found> {
+        val limitMs = durationMs?.takeIf { it > 0 }
         val found = ArrayList<Found>()
         for (m in pattern.findAll(text)) {
             val g = m.groupValues
@@ -28,7 +30,7 @@ object Timestamps {
                 g[3].toLong() * 60 + g[4].toLong()
             }
             val ms = seconds * 1000
-            if (durationMs != null && ms > durationMs) continue
+            if (limitMs != null && ms > limitMs) continue
             found += Found(m.range.first, m.range.last + 1, ms)
             if (found.size == MAX_PER_TEXT) break
         }

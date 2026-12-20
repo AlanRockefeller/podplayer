@@ -47,7 +47,8 @@ class FeedParser(
             val namespace = parser.namespace.orEmpty()
             val context = FeedContext(reader)
             val feed = when {
-                root == "rss" -> RssReader(context).read()
+                root == "rss" -> RssReader(context, namespace).read()
+                    ?: return FeedParseResult.Failure(ParseProblem.NoChannel)
                 root == "feed" && AtomReader.isAtomNamespace(namespace) -> AtomReader(context, namespace).read()
                 else -> return FeedParseResult.Failure(ParseProblem.NotAFeed(safeName(root)))
             }

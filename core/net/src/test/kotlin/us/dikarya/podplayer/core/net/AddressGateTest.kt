@@ -87,6 +87,17 @@ class AddressGateTest {
     }
 
     @Test
+    fun redirectToIpv4TranslatedPrivateAddressIsRefused() {
+        // NET-3: literal IPv6 forms that carry a private IPv4 address.
+        assertRedirectRefused("http://[::ffff:0:a00:1]/feed", BlockReason.Private)
+    }
+
+    @Test
+    fun redirectToLocalUseNat64PrivateAddressIsRefused() {
+        assertRedirectRefused("http://[64:ff9b:1::a00:1]/feed", BlockReason.Private)
+    }
+
+    @Test
     fun redirectToANameThatResolvesPrivatelyIsRefused() {
         assertRedirectRefused("http://$EVIL_HOST:${server.port}/", BlockReason.Loopback)
     }

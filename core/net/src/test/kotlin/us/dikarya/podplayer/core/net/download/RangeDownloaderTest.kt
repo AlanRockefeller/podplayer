@@ -562,6 +562,139 @@ class RangeDownloaderTest {
         assertEquals(1, server.requestCount)
     }
 
+    /**
+     * NET-1: a server that honours Range but ignores If-Range answers 206 for a file that has changed since the
+     * bytes on disk were written. Its validator differs from the one sent, so joining it would splice two files.
+     */
+    @Test
+    fun aResumed206WithADifferentEtagIsAChangedFile() {
+        writePartial(20_000)
+        val newContent = testBytes(70_000).reversedArray()
+        val fresh = "\"B\""
+        server.enqueue(partial(20_000, newContent, tag = fresh))
+        server.enqueue(okBytes(newContent) { addHeader("ETag", fresh) })
+        val result = download(request(Validators.of(etag, null))) as DownloadResult.Complete
+        assertEquals(RestartReason.FileChanged, result.restart)
+        assertEquals(0, result.resumedFrom)
+        assertArrayEquals("the old prefix was thrown away, not joined to the new tail", newContent, file.readBytes())
+        assertEquals(fresh, result.validators.etag)
+        assertEquals(2, server.requestCount)
+        assertEquals("bytes=20000-", server.takeRequest().headers["Range"])
+        assertNull("the restart asks for the whole file", server.takeRequest().headers["Range"])
+    }
+
+    @Test
+    fun aResumed206WithADifferentLastModifiedIsAChangedFile() {
+        writePartial(20_000)
+        val newContent = testBytes(70_000).reversedArray()
+        val stored = "Sun, 08 Nov 2026 10:00:00 GMT"
+        val changed = "Mon, 09 Nov 2026 10:00:00 GMT"
+        server.enqueue(
+            MockResponse.Builder().code(206)
+                .addHeader("Content-Range", "bytes 20000-${newContent.size - 1}/${newContent.size}")
+                .addHeader("Last-Modified", changed)
+                .body(Buffer().write(newContent, 20_000, newContent.size - 20_000))
+                .build(),
+        )
+        server.enqueue(okBytes(newContent) { addHeader("Last-Modified", changed) })
+        val result = download(request(Validators.of(null, stored))) as DownloadResult.Complete
+        assertEquals(RestartReason.FileChanged, result.restart)
+        assertArrayEquals(newContent, file.readBytes())
+        assertEquals(stored, server.takeRequest().headers["If-Range"])
+    }
+
+    @Test
+    fun aResumed206WhoseTotalDiffersFromTheKnownTotalIsAChangedFile() {
+        // NET-1: same validator (or none compared), but the file the bytes on disk came from had another size.
+        writePartial(20_000)
+        server.enqueue(partial(20_000))
+        server.enqueue(full())
+        val known = request(Validators.of(etag, null)).let {
+            DownloadRequest(it.url, it.policy, it.validators, it.maxBytes, expectedTotal = 70_000)
+        }
+        val result = download(known) as DownloadResult.Complete
+        assertEquals(RestartReason.FileChanged, result.restart)
+        assertArrayEquals(content, file.readBytes())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun aResumed206MatchingTheKnownTotalIsJoined() {
+        writePartial(20_000)
+        server.enqueue(partial(20_000))
+        val known = request(Validators.of(etag, null)).let {
+            DownloadRequest(it.url, it.policy, it.validators, it.maxBytes, expectedTotal = content.size.toLong())
+        }
+        val result = download(known) as DownloadResult.Complete
+        assertNull(result.restart)
+        assertEquals(20_000, result.resumedFrom)
+        assertArrayEquals(content, file.readBytes())
+    }
+
+    @Test
+    fun a416ForAChangedFileIsNotTakenAsComplete() {
+        // The bytes on disk are tagged "abc123"; a 416 tagged "B" describes another file, whatever its total.
+        writePartial(20_000)
+        server.enqueue(MockResponse.Builder().code(416).addHeader("Content-Range", "bytes */20000").addHeader("ETag", "\"B\"").build())
+        server.enqueue(full())
+        val result = download(request(Validators.of(etag, null))) as DownloadResult.Complete
+        assertEquals(RestartReason.FileChanged, result.restart)
+        assertArrayEquals(content, file.readBytes())
+    }
+
+    @Test
+    fun a416SayingTheFileEndsHereCompletesEvenWhenAnEarlierTotalDiffered() {
+        // An earlier response may have announced a wrong size; a 416 bytes */N with the same (or no) validator is
+        // the server saying the file really ends where the bytes on disk end.
+        writePartial(20_000)
+        server.enqueue(MockResponse.Builder().code(416).addHeader("Content-Range", "bytes */20000").build())
+        val known = request(Validators.of(etag, null)).let {
+            DownloadRequest(it.url, it.policy, it.validators, it.maxBytes, expectedTotal = 70_000)
+        }
+        val result = download(known) as DownloadResult.Complete
+        assertEquals(20_000, result.bytes)
+        assertNull(result.restart)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun aContinuationPieceOfAnotherFileIsAChangedFile() {
+        // NET-1: every piece is checked, not only the first. The second names a different total.
+        val big = testBytes(256 * 1024)
+        file.writeBytes(big.copyOf(20_000))
+        server.enqueue(piece(20_000, 120_000, big))
+        server.enqueue(
+            MockResponse.Builder().code(206)
+                .addHeader("Content-Range", "bytes 120000-219999/300000")
+                .addHeader("ETag", etag)
+                .body(Buffer().write(ByteArray(100_000)))
+                .build(),
+        )
+        server.enqueue(full(big))
+        val result = download(request(Validators.of(etag, null))) as DownloadResult.Complete
+        assertEquals(RestartReason.FileChanged, result.restart)
+        assertArrayEquals(big, file.readBytes())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun aContinuationPieceWithAnotherValidatorIsAChangedFile() {
+        val big = testBytes(256 * 1024)
+        file.writeBytes(big.copyOf(20_000))
+        server.enqueue(piece(20_000, 120_000, big))
+        server.enqueue(
+            MockResponse.Builder().code(206)
+                .addHeader("Content-Range", "bytes 120000-${big.size - 1}/${big.size}")
+                .addHeader("ETag", "\"other\"")
+                .body(Buffer().write(ByteArray(big.size - 120_000)))
+                .build(),
+        )
+        server.enqueue(full(big))
+        val result = download(request(Validators.of(etag, null))) as DownloadResult.Complete
+        assertEquals(RestartReason.FileChanged, result.restart)
+        assertArrayEquals(big, file.readBytes())
+    }
+
     @Test
     fun bodyShorterThanItsContentRangeIsAResumableFailure() {
         // The server announced bytes 20000-65535 but sent 10,000 and ended the body: a short transfer, not a cap.

@@ -44,6 +44,13 @@ class DownloadRequest(
     /** Stored from the previous attempt; needed to resume a partial file. */
     val validators: Validators? = null,
     val maxBytes: Long = NetLimits.MEDIA_MAX_BYTES,
+    /**
+     * The size of the file the bytes on disk came from, as an earlier response for those same bytes announced it
+     * (the Content-Length of a 200 or the Content-Range total of a 206, as reported through progress). Never the
+     * feed's enclosure length, and null once a new file has started without one. A resumed 206 that names another
+     * total is from a changed file and is never joined to them (NET-1).
+     */
+    val expectedTotal: Long? = null,
 ) {
     override fun toString() = "DownloadRequest(${redact(url)}, maxBytes=$maxBytes)"
 }
@@ -139,7 +146,8 @@ class RangeDownloader(
         var continuations = 0
         // The validators that describe the bytes on disk: what a failure hands back for the next resume.
         val onDisk = if (offset > 0) fallbackValidators else Validators.None
-        var outcome = attempt(request, sink, offset, ifRange, onDisk, restart, resumedFrom, onCheckpoint, onProgress)
+        val knownTotal = if (offset > 0) request.expectedTotal else null
+        var outcome = attempt(request, sink, offset, ifRange, onDisk, knownTotal, restart, resumedFrom, onCheckpoint, onProgress)
         while (true) {
             outcome = when (val current = outcome) {
                 is Attempt.Done -> return current.result
@@ -153,7 +161,7 @@ class RangeDownloader(
                     restart = current.reason
                     truncate(sink)?.let { return it.failed(sink, current.validators, restart) }
                     resumedFrom = 0
-                    attempt(request, sink, 0, null, Validators.None, restart, resumedFrom, onCheckpoint, onProgress)
+                    attempt(request, sink, 0, null, Validators.None, null, restart, resumedFrom, onCheckpoint, onProgress)
                 }
                 is Attempt.Continue -> {
                     // The server sent less than asked for and said so: ask for the rest, within reason.
@@ -162,7 +170,7 @@ class RangeDownloader(
                             .failed(sink, current.validators, restart)
                     }
                     attempt(
-                        request, sink, current.offset, current.ifRange, current.validators, restart, resumedFrom,
+                        request, sink, current.offset, current.ifRange, current.validators, current.total, restart, resumedFrom,
                         onCheckpoint, onProgress,
                     )
                 }
@@ -176,13 +184,16 @@ class RangeDownloader(
         /** Throw the partial file away and start over, for [reason]. [validators] still describe the file. */
         class Retry(val reason: RestartReason, val validators: Validators) : Attempt
 
-        /** The response ended, as announced, before the end of the file: fetch on from [offset]. */
-        class Continue(val offset: Long, val ifRange: String, val validators: Validators) : Attempt
+        /**
+         * The response ended, as announced, before the end of the file: fetch on from [offset]. [total] is the
+         * file's size when a piece named it, so later pieces can be checked against it.
+         */
+        class Continue(val offset: Long, val ifRange: String, val validators: Validators, val total: Long?) : Attempt
     }
 
     /**
-     * One request. [offset] > 0 asks for the rest of the file, whose bytes [onDisk] describes; [resumedFrom] is
-     * where the whole download started.
+     * One request. [offset] > 0 asks for the rest of the file, whose bytes [onDisk] describes and whose size is
+     * [knownTotal] when known; [resumedFrom] is where the whole download started.
      */
     private suspend fun attempt(
         request: DownloadRequest,
@@ -190,6 +201,7 @@ class RangeDownloader(
         offset: Long,
         ifRange: String?,
         onDisk: Validators,
+        knownTotal: Long?,
         restart: RestartReason?,
         resumedFrom: Long,
         onCheckpoint: (Validators) -> Unit,
@@ -201,7 +213,7 @@ class RangeDownloader(
             .apply { if (offset > 0 && ifRange != null) header("Range", "bytes=$offset-").header("If-Range", ifRange) }
             .build()
         val call = gate.client(request.policy).newCall(httpRequest)
-        val transfer = Transfer(request, sink, offset, onDisk, restart, resumedFrom, onCheckpoint, onProgress)
+        val transfer = Transfer(request, sink, offset, onDisk, knownTotal, restart, resumedFrom, onCheckpoint, onProgress)
         return coroutineScope {
             val watchdog = launch { watchForStall(call, transfer) }
             try {
@@ -239,6 +251,8 @@ class RangeDownloader(
         val sink: DownloadSink,
         var offset: Long,
         onDisk: Validators,
+        /** The size of the file the bytes on disk came from, when known. */
+        val knownTotal: Long?,
         var restart: RestartReason?,
         var resumedFrom: Long,
         val onCheckpoint: (Validators) -> Unit,
@@ -270,7 +284,12 @@ class RangeDownloader(
                 if (offset > 0) return Attempt.Retry(RestartReason.BadContentRange, onDisk.get())
                 return Attempt.Done(NetError.Network("unexpected partial response").failed(sink, onDisk.get(), restart))
             }
-            // A 206 that continues the file matched the If-Range sent, so the saved validators still hold.
+            // A server that honours Range but ignores If-Range answers 206 even for a changed file (NET-1). A piece
+            // whose validator differs from the one sent, or whose total differs from the file on disk, belongs to
+            // another file: joining it would splice two versions together.
+            if (offset > 0 && (!sameFile(onDisk.get(), validators) || conflictsWithKnownTotal(range.total))) {
+                return Attempt.Retry(RestartReason.FileChanged, onDisk.get())
+            }
             if (offset == 0L) startNewFile(validators)
             // An unknown total stays unknown: this response's Content-Length is the length of the piece only.
             return writeBody(response, validators, range.total, announcedEnd = range.last?.plus(1))
@@ -296,6 +315,9 @@ class RangeDownloader(
 
         private fun handleUnsatisfiable(response: Response, validators: Validators): Attempt {
             val total = ContentRange.parse(response.header("Content-Range"))?.total
+            // A 416 carries no bytes to splice; only its validator is compared. Its total is the file's real size
+            // and wins over an earlier announcement, which may have been wrong.
+            if (offset > 0 && !sameFile(onDisk.get(), validators)) return Attempt.Retry(RestartReason.FileChanged, onDisk.get())
             if (offset > 0 && total == offset) {
                 return Attempt.Done(complete(response, validators, bytes = offset))
             }
@@ -378,8 +400,10 @@ class RangeDownloader(
                     NetError.Network("the server sent $onDisk ${of}bytes and no validator to fetch the rest with")
                         .failed(sink, saved, restart),
                 )
-            return Attempt.Continue(onDisk, next, saved)
+            return Attempt.Continue(onDisk, next, saved, total ?: knownTotal)
         }
+
+        private fun conflictsWithKnownTotal(total: Long?) = knownTotal != null && total != null && total != knownTotal
 
         private fun complete(response: Response, validators: Validators, bytes: Long) = DownloadResult.Complete(
             bytes = bytes,
@@ -389,6 +413,18 @@ class RangeDownloader(
             restart = restart,
             redirects = response.redirectChain,
         )
+    }
+
+    /**
+     * Whether a response to a Range request sent with [disk]'s If-Range value comes from the same file. Only the
+     * validator that was sent is compared (a strong ETag, else Last-Modified), and only when the response carries
+     * one of that kind: RFC 9110 doesn't require a 206 to repeat it.
+     */
+    private fun sameFile(disk: Validators, response: Validators): Boolean {
+        val strong = disk.etag?.takeUnless { it.startsWith("W/") }
+        if (strong != null) return response.etag == null || response.etag == strong
+        val date = disk.lastModified ?: return true
+        return response.lastModified == null || response.lastModified == date
     }
 
     private fun changed(old: Validators?, new: Validators): Boolean {

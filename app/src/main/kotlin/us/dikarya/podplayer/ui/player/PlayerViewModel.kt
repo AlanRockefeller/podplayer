@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -50,6 +51,10 @@ data class PlayerUiState(
     val item: EpisodeItem? = null,
     /** While buffering; only debug builds show it (`BuildTypeSetup.bufferStatsPanel`). */
     val bufferStats: BufferStats? = null,
+    /** The episode stopped on an error (UI2-4): Play is shown, with a plain message; Play tries again. */
+    val failed: Boolean = false,
+    /** Whether the session can seek in this episode (UI2-8); the seek bar is disabled when it can't. */
+    val seekable: Boolean = true,
 ) {
     val remainingMs: Long? get() = durationMs?.let { (it - positionMs).coerceAtLeast(0) }
 
@@ -91,16 +96,27 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
     }
 
-    val state: StateFlow<PlayerUiState> = deps.withRepositories(PlayerUiState(loading = false)) { repos ->
-        val lib = deps.playback.state.map { it.episodeId }.distinctUntilChanged().flatMapLatest { library(repos, it) }
+    /**
+     * Playback comes from the session whether or not the library is open; a closed library (damaged, or closed for a
+     * restore) only leaves out its extras, never turns a playing episode into "Nothing is playing" (UI2-9). The
+     * same holds while the library is still opening at a cold start.
+     */
+    val state: StateFlow<PlayerUiState> = deps.library.onStart { emit(null) }.flatMapLatest { repos ->
+        val lib = if (repos == null) {
+            flowOf(Library(null, null))
+        } else {
+            deps.playback.state.map { it.episodeId }.distinctUntilChanged().flatMapLatest { library(repos, it) }
+        }
         combine(deps.playback.state, lib, deps.settings.playback) { playback, library, settings -> build(playback, library, settings) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), PlayerUiState())
 
     private fun build(playback: PlaybackUiState, library: Library, settings: PlaybackSettings): PlayerUiState {
         val id = playback.episodeId
+        // A player that stopped on an error keeps playWhenReady; it isn't playing (UI2-4).
+        val playing = playback.playWhenReady && !playback.failed
         val item = library.item?.takeIf { it.id == id }?.copy(
             loaded = true,
-            playing = playback.playWhenReady,
+            playing = playing,
             livePositionMs = playback.positionMs,
         )
         return PlayerUiState(
@@ -108,7 +124,7 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             episodeId = id,
             title = playback.title ?: item?.episode?.title,
             showTitle = playback.showTitle ?: item?.showTitle,
-            playing = playback.playWhenReady,
+            playing = playing,
             buffering = playback.buffering,
             positionMs = playback.positionMs,
             bufferedMs = playback.bufferedPositionMs,
@@ -121,21 +137,29 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             sleep = playback.sleep,
             item = item,
             bufferStats = playback.bufferStats,
+            failed = playback.failed,
+            seekable = playback.seekable,
         )
     }
 
     fun connect() = deps.playback.connect()
 
+    /** After an error Play tries again: the session prepares the episode anew (UI2-4). */
     fun togglePlay() {
-        if (deps.playback.state.value.playWhenReady) deps.playback.pause() else deps.playback.play()
+        val playback = deps.playback.state.value
+        if (playback.playWhenReady && !playback.failed) deps.playback.pause() else deps.playback.play()
     }
 
     fun skipBack() = deps.playback.skipBack()
 
     fun skipForward() = deps.playback.skipForward()
 
-    /** Held to the episode: a seek bar can't send the session past either end. */
+    /**
+     * Held to the episode: a seek bar can't send the session past either end. Nothing is sent while the session
+     * can't seek in this stream: it would drop the seek and the thumb would snap back (UI2-8).
+     */
     fun seekTo(positionMs: Long) {
+        if (!state.value.seekable) return
         val duration = state.value.durationMs
         val target = if (duration != null) positionMs.coerceIn(0, duration) else positionMs.coerceAtLeast(0)
         deps.playback.seekTo(target)

@@ -6,6 +6,8 @@
 
 package us.dikarya.podplayer.ui.browse
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +61,8 @@ class BrowseDeps(
     val sharedText: MutableStateFlow<String?> = MutableStateFlow(null),
     /** Whether the refresh [refresh] asked for (one feed, or all for null) is running, for pull-to-refresh. */
     val refreshRunning: (feedId: Long?) -> Flow<Boolean> = { flowOf(false) },
+    /** Where screens parse large untrusted input (import files, a previewed feed's episodes), off the main thread. */
+    val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     /**
      * [block] over the open library, or [closed] while the library is closed (DataLayer). It keeps following the

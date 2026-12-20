@@ -47,6 +47,13 @@ data class PlaybackUiState(
     val sleep: SleepUi = SleepUi.Off,
     /** While buffering: what is loaded and what is still to come (shown in debug builds only). */
     val bufferStats: BufferStats? = null,
+    /**
+     * The player stopped on an error (UI2-4). It still has [playWhenReady] set but won't play until told to again,
+     * so screens show Play, not Pause.
+     */
+    val failed: Boolean = false,
+    /** Whether the session can seek within the loaded episode (UI2-8): a stream with no length or index can't. */
+    val seekable: Boolean = true,
 )
 
 sealed interface SleepUi {
@@ -287,6 +294,8 @@ class PlaybackClient(
                 else -> SleepUi.Off
             },
             bufferStats = BufferStats.from(extras),
+            failed = stoppedOnError(c),
+            seekable = canSeekIn(c),
         )
     }
 
@@ -296,3 +305,10 @@ class PlaybackClient(
         private const val POLL_MS = 500L
     }
 }
+
+/** The player gave up on the current episode with an error and waits for a new command (UI2-4). */
+internal fun stoppedOnError(player: Player): Boolean = player.playerError != null
+
+/** Whether a seek within the current episode would be carried out, not dropped (UI2-8). */
+internal fun canSeekIn(player: Player): Boolean =
+    player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) && player.isCurrentMediaItemSeekable

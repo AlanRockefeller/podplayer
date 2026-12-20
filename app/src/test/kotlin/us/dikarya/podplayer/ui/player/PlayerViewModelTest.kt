@@ -56,6 +56,21 @@ class PlayerViewModelTest {
         assertNull(state.episodeId)
     }
 
+    /**
+     * UI2-9: playback state comes from the session, so a closed library (damaged, or closed for a restore) doesn't
+     * turn a playing episode into "Nothing is playing"; only the library's extras are missing.
+     */
+    @Test
+    fun theSessionIsStillShownWhileTheLibraryIsClosed() {
+        val (episode, vm) = playing()
+        env.libraryOpen.value = false
+        val closed = awaitState(vm.state, timeoutMs = 2_000) { it.item == null }
+        assertEquals(episode, closed.episodeId)
+        assertEquals("Episode $episode", closed.title)
+        assertTrue(closed.playing)
+        assertFalse(closed.loading)
+    }
+
     @Test
     fun theScreenShowsTheSessionsEpisodePositionAndLength() {
         val (episode, vm) = playing()
@@ -87,6 +102,38 @@ class PlayerViewModelTest {
         env.playback.state.value = env.playback.state.value.copy(durationMs = null)
         val state = awaitState(vm.state) { it.durationMs != null }
         assertEquals("the feed says 30 minutes", 1_800_000L, state.durationMs)
+    }
+
+    /**
+     * UI2-4: after an error the player keeps playWhenReady but has stopped. Every view shows Play (not Pause over a
+     * frozen position), and Play asks the session to try again.
+     */
+    @Test
+    fun anEpisodeThatStoppedOnAnErrorShowsPlay() {
+        val (episode, vm) = playing()
+        val mini = MiniPlayerViewModel(env.deps)
+        awaitState(mini.state) { it?.playing == true }
+        env.playback.state.value = env.playback.state.value.copy(failed = true, isPlaying = false)
+        val state = awaitState(vm.state) { it.failed }
+        assertFalse(state.playing)
+        assertEquals(false, state.item?.playing)
+        assertEquals(false, awaitState(mini.state) { it?.playing == false }?.playing)
+        env.playback.commands.clear()
+        vm.togglePlay()
+        mini.togglePlay()
+        assertEquals("Play tries again, never Pause", listOf("resume", "resume"), env.playback.commands)
+        assertEquals(episode, state.episodeId)
+    }
+
+    /** UI2-8: when the session can't seek in this stream, the seek bar says so and sends nothing to be dropped. */
+    @Test
+    fun aStreamThatCantSeekGetsNoSeeks() {
+        val (_, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(durationMs = 1_800_000, seekable = false)
+        awaitState(vm.state) { !it.seekable && it.durationMs == 1_800_000L }
+        env.playback.commands.clear()
+        vm.seekTo(42_000)
+        assertEquals(emptyList<String>(), env.playback.commands)
     }
 
     @Test

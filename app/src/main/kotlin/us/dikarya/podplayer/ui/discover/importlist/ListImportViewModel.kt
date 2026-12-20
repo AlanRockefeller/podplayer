@@ -8,12 +8,12 @@ package us.dikarya.podplayer.ui.discover.importlist
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import java.io.IOException
 import java.io.InputStream
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -68,7 +68,7 @@ data class ImportRow(
     val included: Boolean get() = !skipped && chosenHit != null
 }
 
-enum class ListImportProblem { Empty, TooMany, TooLarge, FileTooLarge, FileUnreadable, NotAnImportFile, NewerFile, Offline }
+enum class ListImportProblem { Empty, TooMany, TooLarge, FileTooLarge, FileUnreadable, NotAnImportFile, NewerFile, Offline, Opml }
 
 data class ListImportSummary(
     val added: Int,
@@ -107,6 +107,9 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     private val pacer = deps.importPacer()
     private var matcher: Job? = null
 
+    /** Reading or parsing a picked file or pasted import file; whatever the owner does next replaces it. */
+    private var reading: Job? = null
+
     val state: StateFlow<ListImportUiState> = combine(
         local,
         deps.online,
@@ -118,19 +121,44 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         takeSharedText()
     }
 
-    /** Text shared into the app waits in [BrowseDeps.sharedText]; it is taken once. */
+    /**
+     * Text shared into the app waits in [BrowseDeps.sharedText]; it is taken once. While an import subscribes it
+     * keeps waiting, so it neither wipes the screen nor gets replaced by that import's summary (UI1-5); [finish]
+     * takes it once the owner has seen the summary.
+     */
     fun takeSharedText() {
+        if (local.value.subscribing) return
         val shared = deps.sharedText.value ?: return
         deps.sharedText.value = null
+        // A matcher still searching the old list, or a file still being read, has nothing left to do.
+        reading?.cancel()
+        matcher?.cancel()
         local.update { ListImportUiState(text = shared.take(ImportLines.MAX_CHARS + 1)) }
     }
 
-    fun onTextChange(text: String) = local.update { it.copy(text = text, problem = null) }
+    /** The owner is done with the summary: true when a share waited and is now shown, false to leave the screen. */
+    fun finish(): Boolean {
+        if (local.value.subscribing || deps.sharedText.value == null) return false
+        takeSharedText()
+        return true
+    }
+
+    fun onTextChange(text: String) {
+        // A file still being read would replace what the owner is typing.
+        reading?.cancel()
+        local.update { it.copy(text = text, problem = null) }
+    }
 
     /** Splits the text into lines and starts matching them. */
     fun findShows() {
         val text = local.value.text
-        if (ImportFile.looksLikeOne(text)) return readFile(text.toByteArray())
+        if (ImportFile.looksLikeOne(text)) {
+            reading?.cancel()
+            reading = viewModelScope.launch { readFile(text.toByteArray()) }
+            return
+        }
+        // Every outline holds a feed address, perhaps with a token: none of it may be searched (UI1-1).
+        if (looksLikeOpml(text)) return fail(ListImportProblem.Opml)
         when (val result = ImportLines.parse(text)) {
             ImportLinesResult.Empty -> fail(ListImportProblem.Empty)
             ImportLinesResult.TooMany -> fail(ListImportProblem.TooMany)
@@ -141,13 +169,14 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     /** A text or import file the owner picked or shared: read under the import file's size limit. */
     fun filePicked(open: () -> InputStream?) {
-        viewModelScope.launch {
+        reading?.cancel()
+        reading = viewModelScope.launch {
             val bytes = withContext(Dispatchers.IO) { readLimited(open) }
             when {
                 bytes == null -> fail(ListImportProblem.FileUnreadable)
                 bytes === TOO_LARGE -> fail(ListImportProblem.FileTooLarge)
                 else -> {
-                    val text = bytes.decodeToString()
+                    val text = withContext(deps.parseDispatcher) { bytes.decodeToString() }
                     if (ImportFile.looksLikeOne(text)) {
                         readFile(bytes)
                     } else {
@@ -159,8 +188,9 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
     }
 
-    private fun readFile(bytes: ByteArray) {
-        when (val result = ImportFile.parse(bytes)) {
+    /** Up to 4 MiB of hostile JSON: parsed off the main thread (UI1-7). */
+    private suspend fun readFile(bytes: ByteArray) {
+        when (val result = withContext(deps.parseDispatcher) { ImportFile.parse(bytes) }) {
             is ImportFileResult.Refused -> fail(
                 when (result.problem) {
                     ImportFileProblem.TooLarge -> ListImportProblem.FileTooLarge
@@ -317,17 +347,22 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     /** Back to the text field, keeping the text. */
     fun startOver() {
+        reading?.cancel()
         matcher?.cancel()
         local.update { ListImportUiState(text = it.text) }
     }
 
-    /** Subscribes to every included row; the only step that fetches feeds (and only for rows with marks). */
+    /**
+     * Subscribes to every included row; the only step that fetches feeds (and only for rows with marks). It runs to
+     * the end even if the owner leaves the screen meanwhile (UI1-6): cut short, some shows and marks would be
+     * missing with no summary and no log line. Like an unsubscribe, it isn't cancelled with the screen.
+     */
     fun confirm() {
         val current = local.value
         if (current.subscribing || current.summary != null) return
         matcher?.cancel()
         local.update { it.copy(subscribing = true, matching = false) }
-        viewModelScope.launch {
+        viewModelScope.launch(NonCancellable) {
             var added = 0
             var already = 0
             var refused = 0
@@ -401,15 +436,19 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
             }
             out.toByteArray()
         }
-    } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
-        null
-    } catch (_: IllegalArgumentException) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // IOException, SecurityException, or anything else a third-party documents provider throws (UI1-8).
         null
     }
 
     companion object {
+        private val opmlMarkers = Regex("""(?i)<\?xml|<opml[\s>]|<outline[\s>]""")
+
+        /** An OPML (or other XML) document rather than a list: it belongs in Discover's OPML import. */
+        internal fun looksLikeOpml(text: String): Boolean = opmlMarkers.containsMatchIn(text)
+
         /** How long a failed search waits before each automatic retry; after the last one it gives up. */
         val RETRY_WAITS_MS: List<Long> = listOf(10_000L, 30_000L, 90_000L)
 

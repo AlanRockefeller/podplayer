@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.ui.discover
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** SPEC §12: one field for search terms or a pasted feed URL. */
@@ -31,6 +32,27 @@ class DiscoverInputTest {
     fun aHostWithoutASchemeGetsHttps() {
         assertEquals(DiscoverInput.FeedUrl("https://feeds.example.com/podcast.rss"), DiscoverInput.of("feeds.example.com/podcast.rss"))
         assertEquals(DiscoverInput.FeedUrl("https://example.org"), DiscoverInput.of("example.org"))
+    }
+
+    /**
+     * UI1-1: text holding a feed address, or a piece of one that can carry a private feed's token, is never a
+     * search (CLAUDE.md "Feed URLs are secrets"). It goes to the URL policy, which refuses it with a reason.
+     */
+    @Test
+    fun textHoldingAnAddressIsNeverASearch() {
+        val texts = listOf(
+            "feed:https://private.example.com/feed.xml?token=SECRET",
+            "<https://private.example.com/feed?token=SECRET>",
+            "My feed https://private.example.com/feed?token=SECRET",
+            "Your RSS link: https://www.example.com/rss/show?auth=SECRET",
+            "[Show](https://host.example.com/feed?token=SECRET)",
+            "Show feeds.example.com/private/SECRET.rss",
+            "Show at 192.168.1.5/feed.xml",
+            "Show ?auth=SECRET",
+            "Show alice:SECRET@feeds.example.com",
+            "Show https:SECRET",
+        )
+        for (text in texts) assertTrue(text, DiscoverInput.of(text) !is DiscoverInput.Search)
     }
 
     @Test

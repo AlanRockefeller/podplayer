@@ -9,6 +9,7 @@ package us.dikarya.podplayer.ui.browse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.model.Enclosure
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.PlaybackRecord
@@ -24,6 +25,28 @@ class EpisodeItemTest {
         record = PlaybackRecord(1, positionMs, 100_000, played = false, updatedAt = 0),
         download = null, queued = false, loaded = false, playing = false,
     )
+
+    /**
+     * UI2-7: an episode that ended stays loaded at its end, marked played, and Play starts it over: Home's Continue
+     * card and the episode page both say Play for it, not Resume.
+     */
+    @Test
+    fun aPlayedEpisodeOffersPlayNotResume() {
+        val ended = item(100_000).let { it.copy(record = it.record!!.copy(played = true)) }
+        assertEquals(R.string.action_play, ended.playLabel)
+        assertEquals(R.string.action_resume, item(50_000).playLabel)
+        assertEquals(R.string.action_play, item(0).playLabel)
+        assertEquals(R.string.action_pause, item(50_000).copy(playing = true).playLabel)
+    }
+
+    /** UI2-4: an episode whose player stopped on an error is not playing, so its row offers Play. */
+    @Test
+    fun anEpisodeThatStoppedOnAnErrorIsNotPlaying() {
+        val e = item(0).episode
+        val playing = us.dikarya.podplayer.playback.PlaybackUiState(episodeId = e.id, playWhenReady = true, isPlaying = true)
+        assertEquals(true, EpisodeItem.of(e, null, null, null, false, playing).playing)
+        assertEquals(false, EpisodeItem.of(e, null, null, null, false, playing.copy(isPlaying = false, failed = true)).playing)
+    }
 
     @Test
     fun progressStopsAtNinetyEightPercent() {

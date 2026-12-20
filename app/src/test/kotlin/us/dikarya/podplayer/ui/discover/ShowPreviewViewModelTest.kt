@@ -7,6 +7,9 @@
 package us.dikarya.podplayer.ui.discover
 
 import android.app.Application
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -59,6 +62,14 @@ class ShowPreviewViewModelTest {
         assertTrue("nothing is subscribed by a preview", env.repos.feeds.feeds().first().isEmpty())
     }
 
+    /** UI1-7: up to 10,000 episodes are listed (each title cleaned) off the main thread. */
+    @Test
+    fun theEpisodesAreListedOffTheMainThread() = runBlocking {
+        env.answer = { success(rss("Found Show", episodes = 3).toByteArray(), "application/rss+xml") }
+        awaitState(preview().state) { it is ShowPreviewState.Ready }
+        assertTrue(env.parsing.dispatches.get() > 0)
+    }
+
     @Test
     fun subscribingFromThePreviewIsNotOwnerTypedAndKeepsItsEpisodes() = runBlocking {
         env.answer = { success(rss("Found Show", episodes = 4).toByteArray(), "application/rss+xml") }
@@ -69,6 +80,44 @@ class ShowPreviewViewModelTest {
         val feed = env.repos.feeds.get(feedId)!!
         assertNull("a search result never approves a private host", feed.ownerApprovedHost)
         assertEquals(4, env.repos.episodes.forFeed(feedId).first().size)
+        eventually { env.refreshes == listOf<Long?>(feedId) }
+    }
+
+    /** A write to [table] fails, as a full disk would. Off the main thread (StrictMode). */
+    private suspend fun failInsertsInto(table: String) = withContext(Dispatchers.IO) {
+        SQLiteDatabase.openDatabase(env.data.files.databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("CREATE TRIGGER full_disk BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+    }
+
+    /** UI2-1: Subscribe, Play or opening an episode whose write fails says so; it never crashes the app. */
+    @Test
+    fun aFailedWriteSaysSoInsteadOfCrashing() = runBlocking {
+        env.answer = { success(rss("Found Show", episodes = 4).toByteArray(), "application/rss+xml") }
+        failInsertsInto("feeds")
+        val vm = preview()
+        awaitState(vm.state) { it is ShowPreviewState.Ready }
+        vm.subscribe()
+        val failed = awaitState(vm.state) { (it as? ShowPreviewState.Ready)?.message != null } as ShowPreviewState.Ready
+        assertEquals(DiscoverProblem.CouldNotSave, failed.message)
+        assertFalse(failed.subscribing)
+        vm.dismissMessage()
+        vm.play(0)
+        val failedPlay = awaitState(vm.state) { (it as? ShowPreviewState.Ready)?.message != null } as ShowPreviewState.Ready
+        assertEquals(DiscoverProblem.CouldNotSave, failedPlay.message)
+        assertFalse(failedPlay.opening)
+        assertTrue(env.playback.commands.isEmpty())
+    }
+
+    /** UI2-1: the show was subscribed before its episodes failed to save; it opens, and a refresh fetches them. */
+    @Test
+    fun aSubscriptionWhoseEpisodesFailedToSaveStillOpens() = runBlocking {
+        env.answer = { success(rss("Found Show", episodes = 4).toByteArray(), "application/rss+xml") }
+        failInsertsInto("episodes")
+        val vm = preview()
+        awaitState(vm.state) { it is ShowPreviewState.Ready }
+        vm.subscribe()
+        val feedId = awaitState(vm.opened) { it != null }!!
         eventually { env.refreshes == listOf<Long?>(feedId) }
     }
 

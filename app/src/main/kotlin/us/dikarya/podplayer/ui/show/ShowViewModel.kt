@@ -132,13 +132,13 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
             // Named, so it can't land on the next show if playback moves on before the session runs it.
             deps.playback.setSpeed(speed?.let(PlaybackSettings::clampSpeed), forShow = true, feedId = feedId)
         } else {
-            viewModelScope.launch { deps.repositories()?.feedSettings?.setSpeed(feedId, speed) }
+            actions.writes.launch(viewModelScope, "Show speed") { deps.repositories()?.feedSettings?.setSpeed(feedId, speed) }
         }
     }
 
     /** On: episodes published from now on are downloaded after each refresh (SPEC §9); the back catalogue isn't. */
     fun setAutoDownload(on: Boolean) {
-        viewModelScope.launch { deps.repositories()?.feedSettings?.setAutoDownload(feedId, on) }
+        actions.writes.launch(viewModelScope, "Download new episodes") { deps.repositories()?.feedSettings?.setAutoDownload(feedId, on) }
     }
 
     fun refresh() = deps.refresh(feedId)
@@ -189,7 +189,7 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
      */
     fun subscribe() {
         val feed = state.value.feed?.takeIf { !it.subscribed } ?: return
-        viewModelScope.launch { deps.subscriptions.subscribe(feed.url, ownerTyped = false) }
+        actions.writes.launch(viewModelScope, "Subscribing") { deps.subscriptions.subscribe(feed.url, ownerTyped = false) }
     }
 
     private companion object {

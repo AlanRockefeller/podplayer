@@ -6,31 +6,27 @@
 
 package us.dikarya.podplayer.ui.starred
 
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import us.dikarya.podplayer.core.data.importing.ImportText
 import us.dikarya.podplayer.core.model.Episode
+import us.dikarya.podplayer.core.model.Feed
+import us.dikarya.podplayer.ui.browse.ShareLinks
 
 /**
  * The plain-text list "Share starred" sends (SPEC §12): each episode's title and show, and its item link from the
- * feed. Never the enclosure URL, which can carry a private feed's token: an item link equal to the enclosure is
- * left out too. Only http and https links, without user names or passwords.
+ * feed. The link goes through the same rules as the episode page's Share ([ShareLinks.itemLink]): never the feed's
+ * or the enclosure's address, which can carry a private feed's token (UI2-2), only http and https, without user
+ * names or passwords.
  */
 object StarredShare {
-    fun text(heading: String, untitled: String, episodes: List<Pair<Episode, String?>>): String = buildString {
+    fun text(heading: String, untitled: String, episodes: List<Pair<Episode, Feed?>>): String = buildString {
         append(heading).append('\n')
-        for ((episode, show) in episodes) {
+        for ((episode, feed) in episodes) {
+            val show = feed?.title
             append('\n')
             append(ImportText.clean(episode.title) ?: untitled)
             ImportText.clean(show)?.let { append(" — ").append(it) }
             append('\n')
-            link(episode)?.let { append(it).append('\n') }
+            ShareLinks.itemLink(episode, feed)?.let { append(it).append('\n') }
         }
-    }
-
-    private fun link(episode: Episode): String? {
-        val url = episode.link?.trim()?.toHttpUrlOrNull() ?: return null
-        val enclosure = episode.enclosure.url.toHttpUrlOrNull()
-        if (enclosure != null && url.host == enclosure.host && url.encodedPath == enclosure.encodedPath) return null
-        return url.newBuilder().username("").password("").build().toString()
     }
 }

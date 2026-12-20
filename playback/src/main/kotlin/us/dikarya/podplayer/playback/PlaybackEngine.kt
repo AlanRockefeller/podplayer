@@ -196,6 +196,15 @@ class PlaybackEngine(
     private var switchToFilePending = false
     private val brokenFiles = mutableSetOf<Long>()
 
+    /** The finished downloads last seen: one that finishes again (a new file) is no longer in [brokenFiles]. */
+    private var lastDownloaded: Set<Long> = emptySet()
+
+    /**
+     * Where an output or decoder failure on a downloaded file last made the engine prepare the same file again
+     * (episode, position): a second failure there falls back to the stream instead of trying again and again.
+     */
+    private var outputRetryAt: Pair<Long, Long>? = null
+
     /** True while we replace the playlist ourselves, so the resulting events aren't mistaken for user actions. */
     private var rebuilding = false
 
@@ -572,7 +581,8 @@ class PlaybackEngine(
 
     /**
      * The finished download if there is one, else the stream, starting with the part already downloaded (owner,
-     * 2026-12-01). An episode whose local bytes failed once this session ([brokenFiles]) only streams.
+     * 2026-12-01). An episode whose local bytes failed this session ([brokenFiles]) only streams, until its download
+     * finishes again.
      */
     private fun itemFor(episode: PlayableEpisode): MediaItem {
         val local = episode.id !in brokenFiles
@@ -599,6 +609,9 @@ class PlaybackEngine(
     }
 
     private fun onDownloaded(ids: Set<Long>) {
+        // A download that finished again wrote a new file: it may be read again (PLAY-5).
+        brokenFiles -= ids - lastDownloaded
+        lastDownloaded = ids
         val current = currentId
         if (current != null && current in ids && streaming && current !in brokenFiles) {
             // Never switch mid-play: that would be an audible glitch (owner, M1-S7). Paused: switch now.
@@ -971,6 +984,18 @@ class PlaybackEngine(
         override fun onPlayerError(error: PlaybackException) {
             val id = currentId ?: return
             val splice = spliced && (isPartialMismatch(error) || error.errorCode in FILE_ERRORS)
+            if (!streaming && isOutputError(error)) {
+                // The audio output or the decoder failed (a new Bluetooth route, a decoder that didn't start), not
+                // the file: prepare the same file again from the same spot, once per spot (PLAY-5).
+                val at = player.currentPosition
+                val tried = outputRetryAt
+                if (tried == null || tried.first != id || abs(tried.second - at) > SILENT_SAME_SPOT_MS) {
+                    outputRetryAt = id to at
+                    store.log("Episode $id: playback failed (${error.errorCodeName}); playing the downloaded file again from ${at / 1000} s")
+                    player.prepare()
+                    return
+                }
+            }
             if (!streaming || splice) {
                 // The downloaded file (or the part-download before the stream) failed: play the plain stream from
                 // the same position instead.
@@ -1019,6 +1044,12 @@ class PlaybackEngine(
 
         /** A silence this close to where the last reload started counts as the same spot. */
         const val SILENT_SAME_SPOT_MS = 2_000L
+
+        /**
+         * Failures of the audio output or the decoder rather than of the bytes read (Media3's 4xxx and 5xxx codes):
+         * a downloaded file that hit one is prepared again rather than given up for the stream.
+         */
+        internal fun isOutputError(error: PlaybackException): Boolean = error.errorCode in 4000..5999
 
         /** Errors reading a part-download's file (deleted, unreadable): the plain stream plays instead. */
         private val FILE_ERRORS = setOf(

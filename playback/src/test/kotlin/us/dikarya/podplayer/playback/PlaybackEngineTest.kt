@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
@@ -631,6 +633,65 @@ class PlaybackEngineTest {
     }
 
     // --- Part-downloads (owner, 2026-12-01: play what's downloaded, then stream the rest) ---
+
+    // --- PLAY-5 (bug audit): only a file that can't be read falls back to the stream, and not for good ---
+
+    @Test
+    fun anAudioOutputFailureOnADownloadedFilePlaysTheSameFileOnFromTheSameSpot() {
+        val h = harness().apply { store.add(1, file = file("1.mp3")); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        val at = h.player.currentPosition
+        // Bluetooth headphones connect and the new route's audio track fails to start.
+        h.faults.pending.set(1)
+        // The engine handles the error inside the error callback, so wait for the failure to be used up instead.
+        runMainLooperUntil { h.faults.pending.get() == 0 }
+        idle()
+        idle()
+        run(h.player).untilPositionAtLeast(at + 2_000)
+        idle()
+        assertFalse("never the stream: ${h.sources.created}", 1L to false in h.sources.created)
+        assertTrue(h.player.playWhenReady)
+        assertTrue(h.player.currentPosition >= at)
+        assertTrue(h.store.logLines.joinToString(), h.store.logLines.any { "AUDIO_TRACK_INIT_FAILED" in it })
+    }
+
+    @Test
+    fun anOutputFailureAgainAtTheSameSpotFallsBackToTheStream() {
+        val h = harness().apply { store.add(1, file = file("1.mp3")); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(5_000)
+        h.faults.errorCode = PlaybackException.ERROR_CODE_DECODING_FAILED
+        h.faults.pending.set(2)
+        runMainLooperUntil { h.faults.pending.get() == 0 }
+        idle()
+        idle()
+        run(h.player).untilState(Player.STATE_READY)
+        idle()
+        assertTrue("streams after a second failure there: ${h.sources.created}", 1L to false in h.sources.created)
+    }
+
+    @Test
+    fun aFileThatFailedIsPlayedAgainOnceItIsDownloadedAgain() {
+        val h = harness().apply {
+            store.add(1, file = file("1.mp3")); store.queue.value = listOf(1)
+            sources.brokenFiles += 1L
+        }.start()
+        h.engine.playEpisode(1)
+        idle()
+        idle()
+        run(h.player).untilState(Player.STATE_READY)
+        h.engine.sessionPlayer.pause()
+        idle()
+        assertTrue(1L to false in h.sources.created)
+        // The owner deletes the download and downloads it again; this file is fine.
+        h.sources.brokenFiles -= 1L
+        h.store.downloaded.value = h.store.downloaded.value - 1L
+        idle()
+        h.store.downloaded.value = h.store.downloaded.value + 1L
+        idle()
+        assertEquals("from the new file", 1L to true, h.sources.created.last())
+    }
 
     private fun partial(name: String) = PartialDownload(file(name), "\"v1\"", 10_000)
 

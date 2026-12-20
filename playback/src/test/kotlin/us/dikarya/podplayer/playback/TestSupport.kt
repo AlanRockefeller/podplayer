@@ -10,6 +10,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.Clock
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
@@ -25,6 +26,7 @@ import androidx.media3.test.utils.robolectric.TestPlayerRunHelper
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -260,14 +262,32 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
     override fun getSupportedTypes(): IntArray = intArrayOf(androidx.media3.common.C.CONTENT_TYPE_OTHER)
 }
 
+/** Output failures a test makes the renderer report (an audio route that changed, a decoder that won't start). */
+internal class RendererFaults {
+    /** How many of the next renders fail. Read on the player's playback thread. */
+    val pending = AtomicInteger(0)
+
+    @Volatile
+    var errorCode: Int = PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+}
+
 /** Renderers that consume samples without a codec, so playback runs under Robolectric. */
-internal fun fakeRenderers(clock: Clock) = RenderersFactory { handler, _, audioListener, _, _ ->
-    arrayOf(FakeAudioRenderer(clock.createHandler(handler.looper, null), audioListener))
+internal fun fakeRenderers(clock: Clock, faults: RendererFaults = RendererFaults()) = RenderersFactory { handler, _, audioListener, _, _ ->
+    arrayOf(
+        object : FakeAudioRenderer(clock.createHandler(handler.looper, null), audioListener) {
+            override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+                if (faults.pending.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                    throw createRendererException(IllegalStateException("test output failure"), null, false, faults.errorCode)
+                }
+                super.render(positionUs, elapsedRealtimeUs)
+            }
+        },
+    )
 }
 
 /** A player built by the production [PlayerFactory], with fake media, renderers and clock. */
-internal fun testPlayer(sources: MediaSource.Factory, clock: FakeClock = FakeClock(true)): ExoPlayer =
-    PlayerFactory.create(appContext(), sources, clock, fakeRenderers(clock))
+internal fun testPlayer(sources: MediaSource.Factory, clock: FakeClock = FakeClock(true), faults: RendererFaults = RendererFaults()): ExoPlayer =
+    PlayerFactory.create(appContext(), sources, clock, fakeRenderers(clock, faults))
 
 /** One engine over a fresh player, the way the service builds it. [release] simulates the service ending. */
 internal class Harness(
@@ -279,7 +299,8 @@ internal class Harness(
     persistScope: CoroutineScope? = null,
 ) {
     val sources = TestSources(store)
-    val player: ExoPlayer = testPlayer(sources, clock)
+    val faults = RendererFaults()
+    val player: ExoPlayer = testPlayer(sources, clock, faults)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /**

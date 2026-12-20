@@ -7,7 +7,10 @@
 package us.dikarya.podplayer.core.data.backup
 
 import android.content.Context
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -180,11 +183,16 @@ class BackupManager internal constructor(
                     if (!safety.appStorage) return@locked refuse(f, RestoreProblem.SafetyBackupFailed)
                 }
                 Files.move(incoming.toPath(), f.stagedDatabase.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                f.stagedSettings.writeText(ok.settingsJson)
+                // Everything staged reaches the disk before the marker does: after a power loss the marker's rename
+                // could otherwise survive while the staged data didn't (audit BAK-2).
+                Durable.sync(f.stagedDatabase)
+                Durable.writeText(f.stagedSettings, ok.settingsJson)
                 // Written last: only a complete staging counts.
                 val marker = File(f.restoreDir, "pending.tmp")
-                marker.writeText(ok.manifest.createdAt.toString())
+                Durable.writeText(marker, ok.manifest.createdAt.toString())
+                Durable.syncFolder(f.restoreDir)
                 if (!marker.renameTo(f.pendingRestoreMarker)) throw IOException("can't mark the restore")
+                Durable.syncFolder(f.restoreDir)
                 log.i(TAG, "Restore staged (backup from ${ok.manifest.createdAt}, schema ${ok.manifest.schemaVersion})")
                 StageResult.Staged(ok.manifest.createdAt)
             } catch (e: IOException) {
@@ -415,5 +423,34 @@ class BackupManager internal constructor(
 
         /** Every kind of file [tempFile] makes; only these are ever swept from the temporary folder. */
         private val TEMP_KINDS = listOf("export", "snapshot", "premigration", "reference")
+    }
+}
+
+/** Puts files on the disk for real before a later step relies on them (fsync). */
+internal object Durable {
+    fun sync(file: File) {
+        FileOutputStream(file, true).use { it.fd.sync() }
+    }
+
+    fun writeText(file: File, text: String) {
+        FileOutputStream(file).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+    }
+
+    /**
+     * Makes the names in [dir] (new files, renames) durable. Java can't open a folder on Android, so this goes
+     * through [Os]; best effort, since the file data itself is already synced.
+     */
+    fun syncFolder(dir: File) {
+        runCatching {
+            val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(fd)
+            } finally {
+                Os.close(fd)
+            }
+        }
     }
 }

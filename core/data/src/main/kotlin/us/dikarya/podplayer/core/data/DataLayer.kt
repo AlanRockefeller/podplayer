@@ -180,7 +180,9 @@ class DataLayer(
         val applied = try {
             // A move aside (Start fresh, a restore) that stopped part-way gets the library's side files back first.
             DatabaseOpener.undoInterruptedMove(f.databaseFile, f.damagedDir)
-            PendingRestore.apply(f, clock())
+            PendingRestore.apply(f, clock()) { reason ->
+                log.e(TAG, "The staged restore wasn't a usable library, so it was dropped and the current library kept: $reason")
+            }
         } catch (e: Exception) {
             // Stop here: the library may already have been moved aside, and opening now could start an empty one
             // that the restore, still pending, would replace at the next start (CodeRabbit review, PR 3). The

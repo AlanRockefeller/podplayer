@@ -348,7 +348,8 @@ class BackupManager internal constructor(
         val watchdog = Timer("podplayer-backup-validate", true)
         watchdog.schedule(timerTask { runCatching { cancel.cancel() } }, limits.maxValidateMs.coerceAtLeast(1))
         try {
-            return validateWithin(incoming, manifest, settingsJson, cancel) { monotonicMs() >= deadline }
+            // The watchdog's timer can fire early after a wall-clock change; a cancelled check counts as out of time.
+            return validateWithin(incoming, manifest, settingsJson, cancel) { cancel.isCanceled || monotonicMs() >= deadline }
         } finally {
             watchdog.cancel()
         }

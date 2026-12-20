@@ -7,7 +7,7 @@
 package us.dikarya.podplayer.core.jobs.download
 
 import android.content.Context
-import android.os.Build
+import android.annotation.SuppressLint
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkInfo
@@ -18,6 +18,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.jobs.DownloadNotifications
 
 /**
@@ -37,6 +38,7 @@ class DownloadWorker(
     params: WorkerParameters,
     private val task: DownloadTask,
     private val notifications: DownloadNotifications,
+    private val log: AppLog? = null,
 ) : CoroutineWorker(context, params) {
     private val episodeId: Long get() = inputData.getLong(KEY_EPISODE, -1)
     private val title: String? get() = inputData.getString(KEY_TITLE)
@@ -71,20 +73,34 @@ class DownloadWorker(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // Unexpected; the runner logs its own failures. Treat like a transient error.
-            DownloadOutcome.Retry("unexpected error")
+        } catch (e: Exception) {
+            unexpected(id, e)
+        } catch (e: OutOfMemoryError) {
+            // A hostile file's declared sizes can ask for more memory than there is (JOBS-2). The allocation failed,
+            // so nothing is held; uncaught, WorkManager would fail the work silently.
+            unexpected(id, e)
         }
         return when (outcome) {
             DownloadOutcome.Completed, DownloadOutcome.AlreadyComplete, DownloadOutcome.Gone -> Result.success()
             is DownloadOutcome.Failed -> Result.failure()
-            is DownloadOutcome.Retry -> if (runAttemptCount + 1 >= MAX_ATTEMPTS) {
-                task.gaveUp(id, runAttemptCount + 1)
-                Result.failure()
-            } else {
-                Result.retry()
+            is DownloadOutcome.Retry -> {
+                // Real transfer failures as the runner counts them; WorkManager's run count also counts restarts after
+                // Android stopped the work (JOBS-4), so it is only the fallback for errors the runner didn't count.
+                val attempts = outcome.failures ?: (runAttemptCount + 1)
+                if (attempts >= MAX_ATTEMPTS) {
+                    task.gaveUp(id, attempts)
+                    Result.failure()
+                } else {
+                    Result.retry()
+                }
             }
         }
+    }
+
+    /** Not a failure the runner expects (a database or disk error, say): logged, then retried like a dropped transfer. */
+    private fun unexpected(episodeId: Long, error: Throwable): DownloadOutcome {
+        log?.e(TAG, "Episode $episodeId: the download stopped on an unexpected error; it will be tried again", error)
+        return DownloadOutcome.Retry("unexpected error")
     }
 
     /** Used for expedited work on Android 11 and older; downloads aren't expedited, but this keeps it safe. */
@@ -98,8 +114,11 @@ class DownloadWorker(
         }
     }
 
-    private fun currentStopCause(): StopCause =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopCauseFor(stopReason) else StopCause.System
+    // getStopReason() is marked API 31, but in WorkManager 2.12 it only reads WorkManager's own field, which it sets
+    // on every API level (STOP_REASON_CANCELLED_BY_APP on a cancel). Below 31, ignoring it logged the owner's
+    // Cancel as a system stop (JOBS-6).
+    @SuppressLint("NewApi")
+    private fun currentStopCause(): StopCause = stopCauseFor(stopReason)
 
     companion object {
         const val KEY_EPISODE = "episode"
@@ -111,11 +130,13 @@ class DownloadWorker(
          * A dropped transfer is tried again, resuming from the bytes on disk, for about a day before it gives up:
          * backoff starts at [Downloads.BACKOFF_SECONDS] and doubles up to WorkManager's 5-hour ceiling (1, 2, 4 …
          * 256 minutes, then 5 hours), about 23 hours over 12 retries. Waiting for a network doesn't count as an
-         * attempt. Owner, 2026-12-01: "rather than telling the user that it failed, we should retry" (was 5,
+         * attempt, and neither does a restart after Android stopped the work: only real transfer failures count,
+         * as the runner reports them in [DownloadOutcome.Retry.failures] (JOBS-4). Owner, 2026-12-01: "rather than telling the user that it failed, we should retry" (was 5,
          * about 15 minutes).
          */
         const val MAX_ATTEMPTS = 13
         private const val PROGRESS_UPDATE_MS = 1_000L
+        private const val TAG = "DownloadWorker"
 
         fun stopCauseFor(reason: Int): StopCause = when (reason) {
             WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> StopCause.ForegroundTimeout

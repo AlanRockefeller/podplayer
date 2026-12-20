@@ -320,6 +320,101 @@ class DownloadRunnerTest {
     }
 
     @Test
+    fun aStopWhileTheFileIsCheckedLeavesItPausedNotDownloading() {
+        // JOBS-1: a stop that lands after the transfer, during the probe (up to 20 s) or before markComplete, left
+        // the record at Downloading with no work behind it: a frozen ring that Cancel couldn't clear.
+        val probing = CompletableDeferred<Unit>()
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val probe = AudioProbe(
+            nanoTime = {
+                if (first.getAndSet(false)) {
+                    probing.complete(Unit)
+                    Thread.sleep(500)
+                }
+                System.nanoTime()
+            },
+        )
+        val env = TestEnv(tmp.root, probe = probe).also { this.env = it }
+        env.routes.file("/ep1.mp3", audio)
+        val id = env.episodeAt("/ep1.mp3")
+        runBlocking {
+            env.runner.queue(id)
+            val job = async(Dispatchers.IO) { env.runner.run(id, { _, _ -> }, { StopCause.Owner }) }
+            withTimeout(10_000) { probing.await() }
+            job.cancel()
+            runCatching { job.await() }
+        }
+        val media = env.media(id)!!
+        assertEquals(DownloadState.Paused, media.state)
+        assertEquals(audio.size.toLong(), media.bytesDownloaded)
+        assertEquals(DownloadEvent.Cancelled, env.events(id).last())
+    }
+
+    @Test
+    fun onlyRealFailuresCountTowardsGivingUp() {
+        // JOBS-4: WorkManager's runAttemptCount also counts every restart after Android stopped the work, so the
+        // 13 attempts of "about a day" ran out after a couple of hours of ordinary interruptions.
+        val env = env()
+        var mode = "drop"
+        env.routes["/ep1.mp3"] = { request ->
+            when (mode) {
+                "drop" -> MockResponse.Builder().code(503).build()
+                else -> MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                    .throttleBody(16_384, 100, TimeUnit.MILLISECONDS).build()
+            }
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        assertEquals(1, (env.download(id) as DownloadOutcome.Retry).failures)
+
+        // Android stops the work twice; neither is a failure.
+        mode = "slow"
+        repeat(2) {
+            val started = CompletableDeferred<Unit>()
+            runBlocking {
+                val job = async(Dispatchers.IO) {
+                    env.runner.run(id, onProgress = { bytes, _ -> if (bytes > 0) started.complete(Unit) }, stopCause = { StopCause.System })
+                }
+                withTimeout(10_000) { started.await() }
+                job.cancel()
+                runCatching { job.await() }
+            }
+        }
+        mode = "drop"
+        assertEquals(2, (runBlocking { env.runner.run(id) } as DownloadOutcome.Retry).failures)
+
+        // Asked for again (after giving up, or by the owner): the count starts over.
+        assertEquals(1, (env.download(id) as DownloadOutcome.Retry).failures)
+    }
+
+    @Test
+    fun anEpisodeRemovedWhileItDownloadsLeavesNoFileBehind() {
+        // JOBS-8: an auto-download queued while the show was being unsubscribed kept writing after the cascade
+        // removed its episode and record. Its file stayed on disk with nothing pointing at it.
+        val env = env()
+        env.routes["/ep1.mp3"] = {
+            MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                .throttleBody(16_384, 100, TimeUnit.MILLISECONDS).build()
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        val feedId = runBlocking { env.repos().episodes.get(id)!!.feedId }
+        val started = CompletableDeferred<Unit>()
+        val outcome = runBlocking {
+            env.runner.queue(id)
+            val job = async(Dispatchers.IO) {
+                runCatching { env.runner.run(id, onProgress = { bytes, _ -> if (bytes > 0) started.complete(Unit) }, stopCause = { StopCause.System }) }
+            }
+            withTimeout(10_000) { started.await() }
+            // What unsubscribing did: the show's folder goes, then the show and its rows.
+            env.data.paths.resolve("media/$feedId")!!.deleteRecursively()
+            env.repos().feeds.unsubscribe(feedId)
+            withTimeout(30_000) { job.await() }
+        }
+        assertEquals(Result.success(DownloadOutcome.Gone), outcome)
+        val left = File(env.files.filesDir, "media").walk().filter { it.isFile }.toList()
+        assertTrue("orphan files: $left", left.isEmpty())
+    }
+
+    @Test
     fun deletingRemovesTheFileAndTheRecord() {
         val env = env()
         env.routes.file("/ep1.mp3", audio)

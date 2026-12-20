@@ -370,19 +370,27 @@ class MediaFileRepository internal constructor(private val db: PodDatabase) {
 
     /**
      * After a restore (backups never include media): drops records whose file is gone, whose path is unsafe,
-     * or whose finished download isn't the size the record says (this phone's file under an id the restored
-     * library gave to another episode), and deletes media files that no remaining record owns, so they don't
-     * take space outside the storage cap.
+     * or whose file isn't the size the record says (this phone's file under an id the restored library gave to
+     * another episode), and deletes media files that no remaining record owns, so they don't take space outside
+     * the storage cap. The size check covers part-downloads too: a foreign prefix would otherwise be resumed onto
+     * and spliced in front of this episode's stream (DATA-4).
+     *
+     * Nothing runs a restored download (the WorkManager database isn't restored), so a record that was Queued or
+     * Downloading when the backup was written becomes Paused: kept bytes, resumable, and cancel or delete work on
+     * it. Left as it was, it would show "downloading" forever (DATA-3).
      */
     suspend fun reconcileWithDisk(paths: MediaPaths): Reconciliation {
         val owned = HashSet<String>()
         var dropped = 0
         for (row in db.mediaFiles().all()) {
             val file = paths.resolve(row.relativePath)?.takeIf { it.isFile }
-            val isTheRecordsFile = file != null &&
-                (row.state != DownloadState.Complete || file.length() == row.bytesDownloaded)
+            val isTheRecordsFile = file != null && file.length() == row.bytesDownloaded &&
+                (row.state == DownloadState.Complete || row.bytesDownloaded > 0)
             if (file != null && isTheRecordsFile) {
                 owned += file.path
+                if (row.state == DownloadState.Queued || row.state == DownloadState.Downloading) {
+                    db.mediaFiles().upsert(row.copy(state = DownloadState.Paused))
+                }
             } else {
                 db.mediaFiles().delete(row.episodeId)
                 dropped++

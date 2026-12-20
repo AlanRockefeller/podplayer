@@ -86,7 +86,8 @@ data class EpisodeItem(
                 download = download,
                 queued = queued,
                 loaded = loaded,
-                playing = loaded && playback.playWhenReady,
+                // A player that stopped on an error keeps playWhenReady; it isn't playing (UI2-4).
+                playing = loaded && playback.playWhenReady && !playback.failed,
                 livePositionMs = if (loaded) playback.positionMs else null,
             )
         }

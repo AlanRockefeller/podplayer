@@ -39,6 +39,15 @@ class EpisodeItemTest {
         assertEquals(R.string.action_pause, item(50_000).copy(playing = true).playLabel)
     }
 
+    /** UI2-4: an episode whose player stopped on an error is not playing, so its row offers Play. */
+    @Test
+    fun anEpisodeThatStoppedOnAnErrorIsNotPlaying() {
+        val e = item(0).episode
+        val playing = us.dikarya.podplayer.playback.PlaybackUiState(episodeId = e.id, playWhenReady = true, isPlaying = true)
+        assertEquals(true, EpisodeItem.of(e, null, null, null, false, playing).playing)
+        assertEquals(false, EpisodeItem.of(e, null, null, null, false, playing.copy(isPlaying = false, failed = true)).playing)
+    }
+
     @Test
     fun progressStopsAtNinetyEightPercent() {
         assertEquals(0.979f, item(97_900).progress!!, 0.0001f)

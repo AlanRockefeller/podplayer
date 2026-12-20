@@ -128,6 +128,9 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
         }
         Spacer(Modifier.height(16.dp))
         SeekBar(state, viewModel::seekTo)
+        if (state.failed) {
+            Text(stringResource(R.string.player_failed), style = MaterialTheme.typography.bodyMedium, color = colors.error, textAlign = TextAlign.Center)
+        }
         // Debug builds only: what is buffered and what is still to come (release builds have no panel).
         val stats = state.bufferStats
         val panel = BuildTypeSetup.bufferStatsPanel
@@ -221,6 +224,8 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
             value = shown,
             onValueChange = { drag.move(it, episodeId) },
             onValueChangeFinished = { drag.release(episodeId)?.let { onSeek((it * duration).toLong()) } },
+            // A stream the session can't seek in (UI2-8): the bar still shows progress but can't be dragged.
+            enabled = state.seekable,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
             track = { sliderState ->
                 // The buffered mark is painted only over the track the slider drew (SrcAtop on its own layer), so

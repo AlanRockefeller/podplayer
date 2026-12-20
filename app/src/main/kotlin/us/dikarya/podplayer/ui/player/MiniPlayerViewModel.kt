@@ -58,7 +58,8 @@ class MiniPlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             episodeId = id,
             title = playback.title,
             showTitle = playback.showTitle,
-            playing = playback.playWhenReady,
+            // A player that stopped on an error keeps playWhenReady; it isn't playing (UI2-4).
+            playing = playback.playWhenReady && !playback.failed,
             buffering = playback.buffering,
             progress = if (duration != null && duration > 0) (playback.positionMs.toFloat() / duration).coerceIn(0f, 1f) else null,
             imageUrl = art.imageUrl,
@@ -69,8 +70,10 @@ class MiniPlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
     /** Connects to the session if needed (the screens' side of it lives as long as the app). */
     fun connect() = deps.playback.connect()
 
+    /** After an error Play tries again (UI2-4). */
     fun togglePlay() {
-        if (deps.playback.state.value.playWhenReady) deps.playback.pause() else deps.playback.play()
+        val playback = deps.playback.state.value
+        if (playback.playWhenReady && !playback.failed) deps.playback.pause() else deps.playback.play()
     }
 
     private companion object {

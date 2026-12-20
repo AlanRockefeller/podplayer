@@ -104,6 +104,38 @@ class PlayerViewModelTest {
         assertEquals("the feed says 30 minutes", 1_800_000L, state.durationMs)
     }
 
+    /**
+     * UI2-4: after an error the player keeps playWhenReady but has stopped. Every view shows Play (not Pause over a
+     * frozen position), and Play asks the session to try again.
+     */
+    @Test
+    fun anEpisodeThatStoppedOnAnErrorShowsPlay() {
+        val (episode, vm) = playing()
+        val mini = MiniPlayerViewModel(env.deps)
+        awaitState(mini.state) { it?.playing == true }
+        env.playback.state.value = env.playback.state.value.copy(failed = true, isPlaying = false)
+        val state = awaitState(vm.state) { it.failed }
+        assertFalse(state.playing)
+        assertEquals(false, state.item?.playing)
+        assertEquals(false, awaitState(mini.state) { it?.playing == false }?.playing)
+        env.playback.commands.clear()
+        vm.togglePlay()
+        mini.togglePlay()
+        assertEquals("Play tries again, never Pause", listOf("resume", "resume"), env.playback.commands)
+        assertEquals(episode, state.episodeId)
+    }
+
+    /** UI2-8: when the session can't seek in this stream, the seek bar says so and sends nothing to be dropped. */
+    @Test
+    fun aStreamThatCantSeekGetsNoSeeks() {
+        val (_, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(durationMs = 1_800_000, seekable = false)
+        awaitState(vm.state) { !it.seekable && it.durationMs == 1_800_000L }
+        env.playback.commands.clear()
+        vm.seekTo(42_000)
+        assertEquals(emptyList<String>(), env.playback.commands)
+    }
+
     @Test
     fun controlsAreCommandsToTheSession() {
         val (_, vm) = playing()

@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -27,7 +28,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.annotation.SQLiteMode
 import us.dikarya.podplayer.core.data.TestClock
+import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.appContext
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.EpisodeActionKind
@@ -94,6 +97,60 @@ class MigrationTest {
             } finally {
                 db.close()
             }
+        }
+    }
+
+    /** DATA-1 through the real start-up path, which checks and backs up the database before migrating it. */
+    @Test
+    @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun theAppOpensALibraryThatHasARowTooBigToRead() = runBlocking {
+        val layers = TestLayers(tmp.root, TestClock())
+        val file = layers.files.databaseFile.also { it.parentFile!!.mkdirs() }
+        SchemaFiles.create(file, 5)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            MigrationSeeds.byVersion.getValue(5).sql.forEach { raw.execSQL(it) }
+            raw.execSQL("UPDATE feeds SET description = replace(hex(zeroblob(1500000)), '00', '漢') WHERE id = 1")
+        }
+        val layer = layers.open()
+        try {
+            val repos = withTimeout(30_000) { layer.awaitRepositories() }
+            assertNotNull("the library opened: ${layer.state.value}", repos)
+            assertEquals(listOf("Show"), repos!!.feeds.feeds().first().map { it.title })
+            assertTrue(repos.feeds.get(1)!!.description!!.isNotEmpty())
+        } finally {
+            layer.close()
+        }
+    }
+
+    /**
+     * DATA-1: before v6 a hostile feed could store a row larger than Android's 2 MiB CursorWindow, and every read
+     * of it then threw, so the app crashed on every start. Upgrading cuts such rows down without reading them.
+     */
+    @Test
+    @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun aRowTooBigToReadIsCutDownByTheUpgrade() = runBlocking {
+        val file = File(tmp.root, "oversized.db")
+        SchemaFiles.create(file, 5)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            MigrationSeeds.byVersion.getValue(5).sql.forEach { raw.execSQL(it) }
+            // 4.5 MB of description, 3 MB of extras and 3 MB of notes, as a hostile feed could store before v6.
+            raw.execSQL("UPDATE feeds SET description = replace(hex(zeroblob(1500000)), '00', '漢'), extrasJson = replace(hex(zeroblob(1500000)), '00', 'x') WHERE id = 2")
+            raw.execSQL("UPDATE episodes SET notes = replace(hex(zeroblob(1000000)), '00', '漢'), extrasJson = '{\"transcripts\":[]}' WHERE id = 20")
+        }
+        val db = PodDatabases.builder(appContext(), file).build()
+        try {
+            val repos = Repositories(db, TestClock()) { "d" }
+            val feed = repos.feeds.get(2)!!
+            assertEquals("Aside", feed.title)
+            assertTrue(feed.description!!.isNotEmpty() && feed.description!!.all { it == '漢' })
+            val episode = repos.episodes.get(20)!!
+            assertEquals("Heard", episode.title)
+            assertTrue(episode.notes!!.isNotEmpty() && episode.notes!!.all { it == '漢' })
+            assertEquals(4242L, repos.playback.get(20)!!.positionMs)
+            // Rows that were small to begin with are untouched.
+            assertEquals("Show", repos.feeds.get(1)!!.title)
+        } finally {
+            db.close()
         }
     }
 }
@@ -197,6 +254,33 @@ internal object MigrationSeeds {
                 assertEquals(false, repos.feeds.get(2)!!.subscribed)
                 assertEquals(4242L, repos.playback.get(20)!!.positionMs)
                 assertEquals(listOf(1L), repos.feeds.allFeedIds())
+            },
+        ),
+        6 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, description, subscribedAt, consecutiveFailures, subscribed) " +
+                    "VALUES (1, 'https://f.example.com/rss', 'Show', 'About the show', 1, 0, 1)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, notes, extrasJson, fingerprint, inFeed, starred) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', '<p>Notes</p>', '{\"transcripts\":[]}', 'fp', 1, 0)",
+            ),
+            check = { repos ->
+                // Version 6 only cut down rows too big to read (DATA-1); ordinary rows keep everything.
+                assertEquals("About the show", repos.feeds.get(1)!!.description)
+                assertEquals("<p>Notes</p>", repos.episodes.get(10)!!.notes)
+                // Version 7 added previous feed addresses; a migrated show has none until it moves.
+                assertEquals(mapOf("https://f.example.com/rss" to 1L), repos.feeds.subscribedUrls().first())
+            },
+        ),
+        7 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://new.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO feed_previous_urls (url, feedId, movedAt) VALUES ('http://old.example.com/rss', 1, 5)",
+            ),
+            check = { repos ->
+                assertEquals(
+                    mapOf("https://new.example.com/rss" to 1L, "http://old.example.com/rss" to 1L),
+                    repos.feeds.subscribedUrls().first(),
+                )
             },
         ),
     )

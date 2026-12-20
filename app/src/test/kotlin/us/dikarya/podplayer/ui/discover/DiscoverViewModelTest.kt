@@ -24,6 +24,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.data.repo.MoveResult
+import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
 import us.dikarya.podplayer.ui.browse.eventually
@@ -61,6 +63,21 @@ class DiscoverViewModelTest {
         assertNull("a search result never approves a private host", feed.ownerApprovedHost)
         // subscribedUrls follows Room's feed list, which can update before the subscribe coroutine asks for the refresh.
         eventually { env.refreshes == listOf<Long?>(feed.id) }
+    }
+
+    /** UI1-4: Apple keeps listing a feed's old address after a 301 moved the subscription; it is still subscribed. */
+    @Test
+    fun aShowWhoseFeedMovedStillShowsAsSubscribedAtItsOldAddress() = runBlocking {
+        env.answer = { success(appleAnswer.toByteArray(), "application/json") }
+        val id = (env.repos.feeds.subscribe("https://found.example.com/feed.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        assertEquals(MoveResult.Moved, env.repos.feeds.moveUrl(id, "https://moved.example.com/feed.xml"))
+        val vm = DiscoverViewModel(env.deps)
+        vm.onQueryChange("found show")
+        vm.submit()
+        val state = awaitState(vm.state) { it.search is SearchState.Results && it.subscribedUrls.isNotEmpty() }
+        val hit = (state.search as SearchState.Results).hits.first()
+        assertEquals("https://found.example.com/feed.xml", hit.feedUrl)
+        assertEquals(id, state.subscribedUrls[hit.feedUrl])
     }
 
     @Test

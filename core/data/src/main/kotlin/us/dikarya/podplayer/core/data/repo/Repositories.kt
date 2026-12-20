@@ -24,6 +24,7 @@ import us.dikarya.podplayer.core.data.db.PositionLogEntity
 import us.dikarya.podplayer.core.data.db.QueueEntryEntity
 import us.dikarya.podplayer.core.data.db.RefreshLogEntity
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
+import us.dikarya.podplayer.core.data.db.RowLimits.repairingReads
 import us.dikarya.podplayer.core.data.media.MediaPaths
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
@@ -56,17 +57,19 @@ class Repositories(
 }
 
 class EpisodeRepository internal constructor(private val db: PodDatabase) {
-    fun forFeed(feedId: Long): Flow<List<Episode>> = db.episodes().observeForFeed(feedId).map { rows -> rows.map { it.toModel() } }
+    fun forFeed(feedId: Long): Flow<List<Episode>> =
+        db.episodes().observeForFeed(feedId).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
-    fun latest(limit: Int): Flow<List<Episode>> = db.episodes().observeLatest(limit).map { rows -> rows.map { it.toModel() } }
+    fun latest(limit: Int): Flow<List<Episode>> =
+        db.episodes().observeLatest(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
-    fun observe(id: Long): Flow<Episode?> = db.episodes().observe(id).map { it?.toModel() }
+    fun observe(id: Long): Flow<Episode?> = db.episodes().observe(id).map { it?.toModel() }.repairingReads(db)
 
     suspend fun get(id: Long): Episode? = db.episodes().get(id)?.toModel()
 
     /** Library › Downloads: downloads on their way, then finished ones newest first; failed ones aren't listed. */
     fun downloaded(limit: Int = MAX_DOWNLOADED): Flow<List<Episode>> =
-        db.episodes().observeDownloaded(limit).map { rows -> rows.map { it.toModel() } }
+        db.episodes().observeDownloaded(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     companion object {
         /** Far more than a phone holds; the list screen shows this many at most. */
@@ -81,7 +84,8 @@ class EpisodeRepository internal constructor(private val db: PodDatabase) {
 class QueueRepository internal constructor(private val db: PodDatabase, private val clock: () -> Long) {
     fun entries(): Flow<List<QueueEntry>> = db.queue().observe().map { rows -> rows.map { it.toModel() } }
 
-    fun episodes(): Flow<List<Episode>> = db.queue().observeEpisodes().map { rows -> rows.map { it.toModel() } }
+    fun episodes(): Flow<List<Episode>> =
+        db.queue().observeEpisodes().map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     /** Adds at [index] (clamped), or at the end. An episode already queued moves instead. Unknown ids are ignored. */
     suspend fun add(episodeId: Long, index: Int? = null) = db.withTransaction {
@@ -237,7 +241,8 @@ class PlaybackRepository internal constructor(private val db: PodDatabase, priva
     }
 
     /** Started, not finished, most recently touched first. */
-    fun inProgress(limit: Int): Flow<List<Episode>> = db.playback().observeInProgress(limit).map { rows -> rows.map { it.toModel() } }
+    fun inProgress(limit: Int): Flow<List<Episode>> =
+        db.playback().observeInProgress(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     companion object {
         /** Well under SQLite's 999-variable limit on old Android versions. */
@@ -404,7 +409,7 @@ class MediaFileRepository internal constructor(private val db: PodDatabase) {
 class LogRepository internal constructor(private val db: PodDatabase, private val clock: () -> Long) {
     suspend fun addRefresh(feedId: Long, outcome: RefreshOutcome, message: String?, newEpisodes: Int = 0, updatedEpisodes: Int = 0) {
         db.withTransaction {
-            if (db.feeds().get(feedId) == null) return@withTransaction
+            if (!db.feeds().exists(feedId)) return@withTransaction
             db.logs().insertRefresh(RefreshLogEntity(0, feedId, clock(), outcome, clean(message), newEpisodes, updatedEpisodes))
             db.logs().trimRefresh(KEEP_ROWS)
         }

@@ -14,6 +14,25 @@ import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+/*
+ * DATA-7: list queries re-run whenever their tables change (media_files every second while a download runs), so
+ * they read only the columns a list shows. Notes, descriptions and extras (up to half a megabyte a row) come back
+ * null; one episode's or one show's own query has everything.
+ */
+
+/** An episode row for lists, from `episodes e`: every column but notes and extras, which read as null. */
+internal const val EPISODE_LIST_COLUMNS =
+    "e.id, e.feedId, e.guid, e.title, e.publishedAt, e.firstSeenAt, e.enclosureUrl, e.enclosureType, " +
+        "e.enclosureLength, e.durationMs, NULL AS notes, e.imageUrl, e.link, e.season, e.episodeNumber, e.chaptersUrl, " +
+        "e.chaptersType, NULL AS extrasJson, e.fingerprint, e.inFeed, e.removedFromFeedAt, e.starred, e.starredAt, " +
+        "e.autoDownloadedAt"
+
+/** A feed row for lists: every column but the description, categories and extras, which read as null. */
+internal const val FEED_LIST_COLUMNS =
+    "id, url, ownerApprovedHost, title, link, NULL AS description, author, imageUrl, NULL AS categoriesJson, " +
+        "podcastGuid, NULL AS extrasJson, subscribedAt, etag, lastModified, lastRefreshSuccessAt, lastRefreshErrorAt, " +
+        "lastRefreshError, consecutiveFailures, nextRefreshAt, subscribed"
+
 /** What the episode merge needs from each stored episode of a feed. */
 data class MergeRow(
     val id: Long,
@@ -46,6 +65,20 @@ data class EpisodeFeedFields(
     val fingerprint: String,
 )
 
+/** What a refresh reads about a feed: no description or extras, so a row too big to read (DATA-1) can't stop it. */
+data class FeedRefreshRow(
+    val id: Long,
+    val url: String,
+    val ownerApprovedHost: String?,
+    val etag: String?,
+    val lastModified: String?,
+    val consecutiveFailures: Int,
+    val nextRefreshAt: Long?,
+)
+
+/** A subscribed feed's address, current or previous (UI1-4). */
+data class FeedAddress(val url: String, val feedId: Long, val isCurrent: Boolean)
+
 /** A feed's newest episode date (Library's sort). */
 data class FeedNewest(val feedId: Long, val newest: Long)
 
@@ -65,11 +98,11 @@ data class FeedChannelFields(
 @Dao
 interface FeedDao {
     /** The library: subscribed shows only. */
-    @Query("SELECT * FROM feeds WHERE subscribed = 1 ORDER BY title COLLATE NOCASE, id")
+    @Query("SELECT $FEED_LIST_COLUMNS FROM feeds WHERE subscribed = 1 ORDER BY title COLLATE NOCASE, id")
     fun observeSubscribed(): Flow<List<FeedEntity>>
 
     /** Every show, kept-aside ones too: for naming the show of an episode wherever it is listed. */
-    @Query("SELECT * FROM feeds ORDER BY title COLLATE NOCASE, id")
+    @Query("SELECT $FEED_LIST_COLUMNS FROM feeds ORDER BY title COLLATE NOCASE, id")
     fun observeAll(): Flow<List<FeedEntity>>
 
     @Query("SELECT * FROM feeds WHERE id = :id")
@@ -80,6 +113,41 @@ interface FeedDao {
 
     @Query("SELECT * FROM feeds WHERE url = :url")
     suspend fun getByUrl(url: String): FeedEntity?
+
+    @Query("SELECT id, url, ownerApprovedHost, etag, lastModified, consecutiveFailures, nextRefreshAt FROM feeds WHERE id = :id")
+    suspend fun refreshRow(id: Long): FeedRefreshRow?
+
+    @Query("SELECT consecutiveFailures FROM feeds WHERE id = :id")
+    suspend fun consecutiveFailures(id: Long): Int?
+
+    /** The feed that had [url] before a 301/308 moved it (UI1-4), if any. */
+    @Query("SELECT feedId FROM feed_previous_urls WHERE url = :url")
+    suspend fun movedFrom(url: String): Long?
+
+    @Upsert
+    suspend fun upsertPreviousUrl(previous: FeedPreviousUrlEntity)
+
+    @Query("DELETE FROM feed_previous_urls WHERE url = :url")
+    suspend fun deletePreviousUrl(url: String): Int
+
+    /** Keeps the [keep] most recent previous addresses of [feedId]. */
+    @Query(
+        """DELETE FROM feed_previous_urls WHERE feedId = :feedId AND url NOT IN
+           (SELECT url FROM feed_previous_urls WHERE feedId = :feedId ORDER BY movedAt DESC, rowid DESC LIMIT :keep)""",
+    )
+    suspend fun trimPreviousUrls(feedId: Long, keep: Int): Int
+
+    /** Every address of every subscribed show: its current one and the ones it moved from. */
+    @Query(
+        """SELECT url, id AS feedId, 1 AS isCurrent FROM feeds WHERE subscribed = 1
+           UNION ALL
+           SELECT p.url, p.feedId, 0 AS isCurrent FROM feed_previous_urls p JOIN feeds f ON f.id = p.feedId WHERE f.subscribed = 1""",
+    )
+    fun observeSubscribedAddresses(): Flow<List<FeedAddress>>
+
+    /** Whether the feed exists, without reading its row (which might be too big to read, DATA-1). */
+    @Query("SELECT EXISTS(SELECT 1 FROM feeds WHERE id = :id)")
+    suspend fun exists(id: Long): Boolean
 
     @Query("SELECT * FROM feeds ORDER BY id")
     suspend fun all(): List<FeedEntity>
@@ -182,11 +250,11 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE id = :id")
     fun observe(id: Long): Flow<EpisodeEntity?>
 
-    @Query("SELECT * FROM episodes WHERE feedId = :feedId ORDER BY publishedAt DESC, id DESC")
+    @Query("SELECT $EPISODE_LIST_COLUMNS FROM episodes e WHERE e.feedId = :feedId ORDER BY e.publishedAt DESC, e.id DESC")
     fun observeForFeed(feedId: Long): Flow<List<EpisodeEntity>>
 
     @Query(
-        """SELECT e.* FROM episodes e JOIN feeds f ON f.id = e.feedId WHERE e.inFeed = 1 AND f.subscribed = 1
+        """SELECT $EPISODE_LIST_COLUMNS FROM episodes e JOIN feeds f ON f.id = e.feedId WHERE e.inFeed = 1 AND f.subscribed = 1
            ORDER BY e.publishedAt DESC, e.id DESC LIMIT :limit""",
     )
     fun observeLatest(limit: Int): Flow<List<EpisodeEntity>>
@@ -209,7 +277,7 @@ interface EpisodeDao {
      * null for every one. SQLite's LIKE ignores case for ASCII letters only.
      */
     @Query(
-        """SELECT e.* FROM episodes e JOIN feeds f ON f.id = e.feedId
+        """SELECT $EPISODE_LIST_COLUMNS FROM episodes e JOIN feeds f ON f.id = e.feedId
            WHERE e.starred = 1 AND (:pattern IS NULL OR e.title LIKE :pattern ESCAPE '\' OR f.title LIKE :pattern ESCAPE '\')
            ORDER BY e.starredAt DESC, e.id DESC LIMIT :limit""",
     )
@@ -223,7 +291,7 @@ interface EpisodeDao {
      * finished ones, newest finished first.
      */
     @Query(
-        """SELECT e.* FROM episodes e JOIN media_files m ON m.episodeId = e.id
+        """SELECT $EPISODE_LIST_COLUMNS FROM episodes e JOIN media_files m ON m.episodeId = e.id
            WHERE m.state != 'Failed'
            ORDER BY m.state = 'Complete', COALESCE(m.completedAt, m.updatedAt) DESC, e.id DESC LIMIT :limit""",
     )
@@ -279,7 +347,7 @@ interface QueueDao {
     @Query("SELECT * FROM queue_entries ORDER BY position, addedAt")
     suspend fun all(): List<QueueEntryEntity>
 
-    @Query("SELECT e.* FROM queue_entries q JOIN episodes e ON e.id = q.episodeId ORDER BY q.position, q.addedAt")
+    @Query("SELECT $EPISODE_LIST_COLUMNS FROM queue_entries q JOIN episodes e ON e.id = q.episodeId ORDER BY q.position, q.addedAt")
     fun observeEpisodes(): Flow<List<EpisodeEntity>>
 
     @Upsert
@@ -316,7 +384,7 @@ interface PlaybackDao {
 
     /** Started and not finished, most recent first: Home's Continue card and Android Auto's Continue. */
     @Query(
-        """SELECT e.* FROM playback_records p JOIN episodes e ON e.id = p.episodeId
+        """SELECT $EPISODE_LIST_COLUMNS FROM playback_records p JOIN episodes e ON e.id = p.episodeId
            WHERE p.played = 0 AND p.positionMs > 0 ORDER BY p.updatedAt DESC LIMIT :limit""",
     )
     fun observeInProgress(limit: Int): Flow<List<EpisodeEntity>>

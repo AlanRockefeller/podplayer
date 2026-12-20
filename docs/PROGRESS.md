@@ -4,11 +4,11 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M1, built (M1-S11 done 2026-11-17; owner feedback and phone-check fixes on `m1-s12-owner-feedback`,
-  2026-11-18); Android Auto (M1-S10) deferred by the owner.
-- Next: the owner's phone checks and a week of daily use (M1-S11 entry), then the M1 milestone review.
-- Build status: `./gradlew check` green locally and in CI (with the 60 s fuzz runs) on the M1-S11 PR (#24),
-  2026-11-17.
+- Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
+  `docs/milestones/M2.md`, waiting for the owner's answers under "Questions for owner" (M2 planning).
+- Next: merge the bug-audit PRs #23–#28 (CI green; CodeRabbit and Codex have commented), answer the M2 questions,
+  then `/session M2-S1`.
+- Build status: `main` green in CI at `d2d5420` (2026-12-02).
 
 ## Session log
 <!-- Newest first. Copy this block for each session. -->
@@ -20,6 +20,19 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2 planning (2026-12-20)
+Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.
+- Done: `docs/milestones/M2.md` (sessions S1–S11, batching table, acceptance checklist), from ROADMAP's M2
+  outline, the code as built, the gpodder.net API 2 reference and a read-only look at the host.
+- M1 close-out: the owner reports a month of daily use. The REVIEW.md milestone review wasn't run as such; the
+  whole-codebase review (2026-11-19 to 12-01) and the bug audit (`BUG_REPORT.md`, 2026-12-20, fixes in #23–#28)
+  are the closest equivalents. Still open on the M1 checklist: first launch dark, phone call and navigation
+  prompt, resume after a reboot, and whether anything was lost in the month (owner to confirm).
+- Deviations from the plan in ROADMAP, and why: the server can't use Caddy, because the host is shared and its
+  existing reverse proxy already serves HTTPS; M2-S8/S9 put the service behind that proxy instead (owner to
+  confirm). Every privileged step on the host is run by the owner (M2-S9).
+- PR: branch `m2-plan`.
 
 ### Fix: the Home tab reopened the episode (2026-12-02)
 Owner: from an episode or any other page, the Home button in the bottom bar must always go back to Home.
@@ -2337,6 +2350,20 @@ Result:
 
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
+- M2 planning (2026-12-20). S1–S7 can start without these; S8–S10 need the first four:
+  1. Feed URLs to the sync server: gpodder sync uploads every feed URL, private tokens included, to the owner's
+     server, and CLAUDE.md says feed URLs go only to their own host. Allow the owner's own server as the one
+     exception? (Sessions may not edit CLAUDE.md; the owner would add the line.)
+  2. Hosting: run the service behind the host's existing reverse proxy and certificates instead of Caddy, on a
+     new subdomain (which name?), with the owner running the sudo steps. Leave the host's firewall settings to
+     the host's own maintenance rather than this project?
+  3. Server repository and stack: a new private repo (name, e.g. `podplayer-server`), Python 3.12 with Flask +
+     gunicorn (what the host already runs) and pytest, or the standard library only?
+  4. Sync client module: a new plain-Kotlin `:core:sync` module needs a row in CLAUDE.md's module table.
+     Add it, or put the client in `:core:net`/`:core:jobs`?
+  5. Inbox (M2-S4): a separate Inbox tab, or Home's "New episodes" gaining triage (dismiss, swipe)?
+  6. Android Auto: still deferred, or a session in M2?
+  7. A second device for the sync gate (another phone, a tablet, the emulator)?
 - From the CodeRabbit/Codex review (2026-12-01); none blocks anything, the code stays as it is until answered:
   - Home: with only kept-aside episodes, should the "find a show" message stay below Continue and Starred?
   - Bluetooth: until settings load after a cold start, a Play from any device is ignored (fail closed). Accept, or

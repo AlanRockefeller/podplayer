@@ -43,8 +43,12 @@ enum class BlockReason {
 
 /**
  * Classifies IP addresses for the address filter. IPv6 forms that carry an IPv4 address
- * (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are judged by that IPv4 address,
- * so `::ffff:127.0.0.1` or a DNS64-synthesized `64:ff9b::a00:1` can't sneak past.
+ * (IPv4-mapped, IPv4-compatible, IPv4-translated `::ffff:0:0/96`, NAT64 `64:ff9b::/96` and the local-use
+ * NAT64 prefix `64:ff9b:1::/48`, 6to4 `2002::/16`) are judged by that IPv4 address, so `::ffff:127.0.0.1`,
+ * `::ffff:0:7f00:1` or a DNS64-synthesized `64:ff9b::a00:1` can't sneak past.
+ *
+ * Inside `64:ff9b:1::/48` the IPv4 address is read from the last 32 bits, where a /96 prefix puts it (RFC 6052).
+ * An operator using a shorter prefix (/48 to /64) places it elsewhere; those layouts aren't decoded.
  */
 object AddressClassifier {
     /** Null when the address is public and may be reached. */
@@ -89,10 +93,15 @@ object AddressClassifier {
     }
 
     private val nat64Prefix = byteArrayOf(0x00, 0x64, 0xff.toByte(), 0x9b.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)
+    private val localNat64Prefix = byteArrayOf(0x00, 0x64, 0xff.toByte(), 0x9b.toByte(), 0x00, 0x01)
 
     private fun ipv6(b: ByteArray): BlockReason? {
         val zeroUpTo10 = (0 until 10).all { b[it].u == 0 }
         if (zeroUpTo10 && b[10].u == 0xff && b[11].u == 0xff) return ipv4(b, 12) // ::ffff:a.b.c.d
+        // ::ffff:0:a.b.c.d (IPv4-translated, RFC 6145 SIIT)
+        if ((0 until 8).all { b[it].u == 0 } && b[8].u == 0xff && b[9].u == 0xff && b[10].u == 0 && b[11].u == 0) {
+            return ipv4(b, 12)
+        }
         if (zeroUpTo10 && b[10].u == 0 && b[11].u == 0) {
             val tail = (12 until 16).map { b[it].u }
             return when (tail) {
@@ -102,6 +111,8 @@ object AddressClassifier {
             }
         }
         if ((0 until 12).all { b[it] == nat64Prefix[it] }) return ipv4(b, 12)
+        // 64:ff9b:1::/48, the local-use NAT64 prefix (RFC 8215)
+        if ((0 until 6).all { b[it] == localNat64Prefix[it] }) return ipv4(b, 12)
         if (b[0].u == 0x20 && b[1].u == 0x02) return ipv4(b, 2)
         val first = b[0].u
         val second = b[1].u

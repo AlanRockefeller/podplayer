@@ -23,10 +23,13 @@ a reviewer reads it to see what was really done.
 
 ### Fix: the whole-codebase bug audit (2026-12-20)
 Owner: fix every bug in the audit's report (64 findings on `d2d5420`: 1 critical, 3 high, 20 medium, 40 low; the report
-itself, `BUG_REPORT.md`, is kept out of the repo). Six branches from `main`, one per group of files, plus this one, which
+itself, `BUG_REPORT.md`, is not committed; whether to add it is a question below). Six branches from `main`, one per group of files, plus this one, which
 merges them and does the fixes that needed two of them at once.
 - Done: 61 findings fixed, 6 of them only in part (below); 3 deferred to the owner (PLAY-3, FEED-9, JOBS-7; see
-  "Questions for owner"). Every fix has a regression test that failed for the finding's reason before the fix.
+  "Questions for owner"). Every fix has a regression test, and nearly all failed for the finding's reason before the fix. Exceptions: five
+  backup tests could only fail to compile against the old code, so each was shown to fail by breaking its fix; two
+  DATA-1 tests were added after the fix; a failed Library sort write, UI1-5's cancel-on-share path and SBX-2 on a device
+  have no test.
   - `fix-audit-playback`: PLAY-1 (a controller's clear, remove, replace, move or empty set no longer ends, marks played
     or unloads the episode), PLAY-2 (moving to another item starts it at its saved position), PLAY-4 to PLAY-9, DATA-5,
     UI2-10 (the client polls only while a screen watches a playing episode).
@@ -71,10 +74,14 @@ merges them and does the fixes that needed two of them at once.
   - Paste "Your RSS link: https://…" into Discover or Import a list: it is refused, not searched.
   - Settings › Back up, then rotate the phone mid-backup: the buttons stay disabled until it ends.
   - Play an episode until it fails (for example airplane mode on a stream): the player shows Play and says why.
+  - The library moves to schema v7 (v6 cuts oversized rows, v7 adds `feed_previous_urls`): an older build, or a branch
+    still on v5, can't open it afterwards. Take a backup first.
   - The debug build still shows Compose previews in Android Studio (only the exported PreviewActivity was removed).
 - Build: `./gradlew check --rerun-tasks` green on `fix-audit-followups` (all six merged plus follow-ups), 2026-12-20.
 - PR: branches `fix-audit-playback`, `fix-audit-data-feeds`, `fix-audit-ui`, `fix-audit-feed-net`, `fix-audit-jobs`,
-  `fix-audit-backup`, then `fix-audit-followups` (merge it last; it contains the other six).
+  `fix-audit-backup`, then `fix-audit-followups`: it was built on a merge of the six and holds the fixes that needed two of them.
+  Once the six are merged it is rebuilt on `main` (its own commits only) and checked again. Until then, NET-1's size
+  check is inert and a current-schema backup with an oversized row is refused rather than repaired.
 
 ### Fix: the Home tab reopened the episode (2026-12-02)
 Owner: from an episode or any other page, the Home button in the bottom bar must always go back to Home.
@@ -2415,6 +2422,11 @@ Result:
   - JOBS-4: retry backoff still grows with every stop, so 13 real failures can exceed the "about a day" message;
     asking again restarts the count. JOBS-8: a persisted "being removed" marker needs a schema change (the in-memory
     one is lost on a crash); sweep `media/<id>` folders with no show?
+  - BAK-1: `appScope` now logs a failed coroutine in release builds instead of crashing. Long-lived collectors run
+    there (settings, refresh schedule, download watcher, playback), so one that fails on an I/O or database error
+    stops until the next start instead of the app restarting. Keep the handler, or keep only the `DeviceSettings`
+    guards (which alone fix the reproduced crash loop)?
+  - Commit the audit's `BUG_REPORT.md` (code comments and commits cite its finding IDs), or keep it out?
   - UI2-8: should the seek bar fall back to the feed's duration while the stream's is unknown (current) or not?
 - From the CodeRabbit/Codex review (2026-12-01); none blocks anything, the code stays as it is until answered:
   - Home: with only kept-aside episodes, should the "find a show" message stay below Continue and Starred?

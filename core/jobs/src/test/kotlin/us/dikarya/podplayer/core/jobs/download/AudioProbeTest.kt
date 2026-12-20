@@ -22,6 +22,37 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.jobs.TestAudio
 
+/** A tiny ISO BMFF file whose one leaf atom declares [size] bytes it doesn't have. Built in code, no binary committed. */
+internal object HostileMp4 {
+    enum class Leaf { Mvhd, Stsz }
+
+    fun build(leaf: Leaf, size: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        fun u32(v: Int) = out.write(ByteBuffer.allocate(4).putInt(v).array())
+        fun type(t: String) = out.write(t.toByteArray(Charsets.US_ASCII))
+        // ftyp: 'M4A ' major brand, one compatible brand.
+        u32(20)
+        type("ftyp")
+        type("M4A ")
+        u32(0)
+        type("M4A ")
+        val containers = when (leaf) {
+            Leaf.Mvhd -> listOf("moov")
+            Leaf.Stsz -> listOf("moov", "trak", "mdia", "minf", "stbl")
+        }
+        // Each container claims only the bytes that follow it here: headers plus a short leaf.
+        val tail = 8 + 16
+        containers.forEachIndexed { i, name ->
+            u32(8 * (containers.size - i) + tail)
+            type(name)
+        }
+        u32(size)
+        type(if (leaf == Leaf.Mvhd) "mvhd" else "stsz")
+        out.write(ByteArray(16))
+        return out.toByteArray()
+    }
+}
+
 /** SPEC §9: a download counts only when Media3's extractors recognise audio and read its duration. */
 @RunWith(AndroidJUnit4::class)
 class AudioProbeTest {
@@ -120,6 +151,20 @@ class AudioProbeTest {
     fun aDeclaredVideoTrackThatNeverComesIsRefusedAsVideo() {
         val file = fileOf(TestAudio.flv(packets = 2_000, packetBytes = 4_096, declareVideo = true))
         assertEquals(ProbeResult.Rejected(ProbeProblem.Video), probe.probe(file))
+    }
+
+    /**
+     * JOBS-2: Media3's Mp4Extractor allocates a buffer as large as a leaf atom's declared size before reading it.
+     * A few hundred bytes claiming a 2 GB `mvhd` (or `stsz`) must be refused, not end in OutOfMemoryError.
+     */
+    @Test
+    fun anMp4AtomClaimingGigabytesIsRefusedWithoutRunningOutOfMemory() {
+        for (size in listOf(0x7FFFFFFF, 0x7FFFFFF0)) {
+            for (leaf in listOf(HostileMp4.Leaf.Mvhd, HostileMp4.Leaf.Stsz)) {
+                val result = probe.probe(fileOf(HostileMp4.build(leaf, size)))
+                assertTrue("$leaf of $size bytes: $result", result is ProbeResult.Rejected)
+            }
+        }
     }
 
     @Test

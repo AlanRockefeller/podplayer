@@ -63,7 +63,7 @@ class Jobs(
             paths = data.paths,
             storageCap = { data.settings.storageCapBytes.first() },
             engine = RangeDownloader(gate()),
-            probe = AudioProbe(),
+            probe = AudioProbe(log = log),
             log = log,
             locks = locks,
         )

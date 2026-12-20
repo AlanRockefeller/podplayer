@@ -161,12 +161,21 @@ class AppLog(
         private val timestamp: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
         private val lineBreak = Regex("\r\n|\r|\n")
 
-        /** Line breaks become indented continuations; other control characters become '?'. */
+        /**
+         * Line breaks become indented continuations; every other control character becomes '?': C0 and C1 controls
+         * (NEL included), DEL, the Unicode line and paragraph separators (line breaks in many editors) and the bidi
+         * controls, which can reorder what a viewer shows (audit BAK-10).
+         */
         internal fun clean(text: String): String {
             val joined = text.replace(lineBreak, "\n    ")
             val out = StringBuilder(joined.length)
-            for (c in joined) out.append(if (c < ' ' && c != '\n' || c == '\u007f') '?' else c)
+            for (c in joined) out.append(if (c != '\n' && unsafe(c)) '?' else c)
             return out.toString()
         }
+
+        private fun unsafe(c: Char): Boolean = Character.isISOControl(c) ||
+            c == '\u2028' || c == '\u2029' ||
+            c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' ||
+            c == '\u200e' || c == '\u200f' || c == '\u061c'
     }
 }

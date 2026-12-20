@@ -235,4 +235,15 @@ class AppLogTest {
         assertEquals(4, texts.size)
         (1..4).forEach { n -> assertTrue(texts.any { "RuntimeException: thread$n\n" in it }) }
     }
+
+    @Test
+    fun unicodeLineBreaksAndBidiControlsCannotForgeEntries() {
+        // Audit BAK-10: only C0 controls and DEL were replaced, so NEL, U+2028/U+2029 (line breaks in many editors)
+        // and bidi overrides from a feed title could forge or disguise an entry in an exported log.
+        val hostile = listOf('\u0085', '\u009b', '\u2028', '\u2029', '\u202a', '\u202e', '\u2066', '\u2069', '\u200e', '\u200f', '\u061c')
+        log.i("Feed", "Title" + hostile.joinToString("x") + " 2026-12-20T10:00:00.000Z E Crash: forged")
+        val text = allText()
+        for (c in hostile) assertFalse("U+%04X survived".format(c.code), c in text)
+        assertTrue(text, "forged" in text)
+    }
 }

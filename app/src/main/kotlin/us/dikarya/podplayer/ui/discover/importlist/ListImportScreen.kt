@@ -71,7 +71,8 @@ fun ListImportScreen(viewModel: ListImportViewModel, onOpenShow: (Long) -> Unit,
     Column(Modifier.fillMaxSize()) {
         OfflineBanner(state.online)
         when {
-            summary != null -> Summary(summary, onDone)
+            // A share that arrived while subscribing waited; OK shows it rather than leaving (UI1-5).
+            summary != null -> Summary(summary, onDone = { if (!viewModel.finish()) onDone() })
             state.rows.isEmpty() -> Input(state, viewModel, onPickFile = { pickFile.launch(arrayOf("text/*", "application/json", "*/*")) })
             else -> Review(state, viewModel, onOpenShow)
         }

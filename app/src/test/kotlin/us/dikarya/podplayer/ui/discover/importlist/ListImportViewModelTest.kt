@@ -9,13 +9,16 @@ package us.dikarya.podplayer.ui.discover.importlist
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -27,6 +30,7 @@ import us.dikarya.podplayer.core.net.FetchResult
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.eventually
 import us.dikarya.podplayer.ui.discover.DiscoverProblem
 import us.dikarya.podplayer.ui.discover.rss
 import us.dikarya.podplayer.ui.discover.success
@@ -157,6 +161,50 @@ class ListImportViewModelTest {
         val state = vm.matched()
         assertEquals(listOf("Science Hour"), state.rows.map { it.label })
         assertTrue(env.requests.none { "SECRET" in it.toString() })
+    }
+
+    /** UI1-6: leaving the screen while subscribing no longer cuts the import short; it finishes and logs. */
+    @Test
+    fun leavingWhileSubscribingLetsTheImportFinish() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("Science Hour\nGardening\nThe Daily")
+        vm.findShows()
+        vm.matched()
+        val held = CompletableDeferred<Unit>()
+        env.beforeSubscribe = { held.await() }
+        vm.confirm()
+        awaitState(vm.state) { it.subscribing }
+        // The screen was left: its view model is cleared, which cancels its scope.
+        vm.viewModelScope.cancel()
+        held.complete(Unit)
+        eventually { runBlocking { env.repos.feeds.feeds().first().size } == 3 }
+    }
+
+    /** UI1-5: a share arriving while an import subscribes waits for it; it is taken when the owner is done. */
+    @Test
+    fun aShareWhileSubscribingWaitsUntilTheImportEnds() = runBlocking {
+        appleAnswers()
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange("Science Hour\nGardening\nThe Daily")
+        vm.findShows()
+        vm.matched()
+        val held = CompletableDeferred<Unit>()
+        env.beforeSubscribe = { held.await() }
+        vm.confirm()
+        awaitState(vm.state) { it.subscribing }
+        env.deps.sharedText.value = "New Show"
+        vm.takeSharedText()
+        assertTrue("the import is still shown", vm.state.value.subscribing && vm.state.value.rows.size == 3)
+        held.complete(Unit)
+        val done = awaitState(vm.state) { it.summary != null }
+        assertEquals(3, done.summary?.added)
+        assertTrue("OK takes the waiting share instead of leaving", vm.finish())
+        val next = awaitState(vm.state) { it.summary == null }
+        assertEquals("New Show", next.text)
+        assertTrue(next.rows.isEmpty())
+        assertNull(env.deps.sharedText.value)
+        assertFalse("with nothing waiting, OK leaves", vm.finish())
     }
 
     @Test

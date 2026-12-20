@@ -14,6 +14,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -118,11 +119,25 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         takeSharedText()
     }
 
-    /** Text shared into the app waits in [BrowseDeps.sharedText]; it is taken once. */
+    /**
+     * Text shared into the app waits in [BrowseDeps.sharedText]; it is taken once. While an import subscribes it
+     * keeps waiting, so it neither wipes the screen nor gets replaced by that import's summary (UI1-5); [finish]
+     * takes it once the owner has seen the summary.
+     */
     fun takeSharedText() {
+        if (local.value.subscribing) return
         val shared = deps.sharedText.value ?: return
         deps.sharedText.value = null
+        // A matcher still searching the old list has nothing left to match.
+        matcher?.cancel()
         local.update { ListImportUiState(text = shared.take(ImportLines.MAX_CHARS + 1)) }
+    }
+
+    /** The owner is done with the summary: true when a share waited and is now shown, false to leave the screen. */
+    fun finish(): Boolean {
+        if (local.value.subscribing || deps.sharedText.value == null) return false
+        takeSharedText()
+        return true
     }
 
     fun onTextChange(text: String) = local.update { it.copy(text = text, problem = null) }
@@ -323,13 +338,17 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
         local.update { ListImportUiState(text = it.text) }
     }
 
-    /** Subscribes to every included row; the only step that fetches feeds (and only for rows with marks). */
+    /**
+     * Subscribes to every included row; the only step that fetches feeds (and only for rows with marks). It runs to
+     * the end even if the owner leaves the screen meanwhile (UI1-6): cut short, some shows and marks would be
+     * missing with no summary and no log line. Like an unsubscribe, it isn't cancelled with the screen.
+     */
     fun confirm() {
         val current = local.value
         if (current.subscribing || current.summary != null) return
         matcher?.cancel()
         local.update { it.copy(subscribing = true, matching = false) }
-        viewModelScope.launch {
+        viewModelScope.launch(NonCancellable) {
             var added = 0
             var already = 0
             var refused = 0

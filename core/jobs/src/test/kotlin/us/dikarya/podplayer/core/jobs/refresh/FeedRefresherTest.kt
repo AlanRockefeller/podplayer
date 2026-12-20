@@ -160,6 +160,7 @@ class FeedRefresherTest {
             raw.rawQuery("SELECT consecutiveFailures FROM feeds WHERE id = $broken", null).use { it.moveToFirst(); it.getInt(0) }
         }
         assertEquals("the failure counts against that feed's backoff", 1, failures)
+        assertEquals(RefreshOutcome.Failed, refreshLog(broken).first().outcome)
     }
 
     @Test

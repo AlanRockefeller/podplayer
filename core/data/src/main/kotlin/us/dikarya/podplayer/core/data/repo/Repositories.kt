@@ -409,7 +409,7 @@ class MediaFileRepository internal constructor(private val db: PodDatabase) {
 class LogRepository internal constructor(private val db: PodDatabase, private val clock: () -> Long) {
     suspend fun addRefresh(feedId: Long, outcome: RefreshOutcome, message: String?, newEpisodes: Int = 0, updatedEpisodes: Int = 0) {
         db.withTransaction {
-            if (db.feeds().get(feedId) == null) return@withTransaction
+            if (!db.feeds().exists(feedId)) return@withTransaction
             db.logs().insertRefresh(RefreshLogEntity(0, feedId, clock(), outcome, clean(message), newEpisodes, updatedEpisodes))
             db.logs().trimRefresh(KEEP_ROWS)
         }

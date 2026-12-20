@@ -31,6 +31,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.robolectric.Shadows.shadowOf
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -59,6 +61,9 @@ internal fun idle() {
 /** An in-memory [PlaybackStore]. Every write is recorded so tests can check when positions were saved. */
 internal class FakePlaybackStore : PlaybackStore {
     val episodes = mutableMapOf<Long, PlayableEpisode>()
+
+    /** Changes whenever [add] or [removeEpisode] changes [episodes], for [episodeExists]. */
+    private val library = MutableStateFlow(0)
     val positions = mutableMapOf<Long, Long>()
     val played = mutableSetOf<Long>()
     val queue = MutableStateFlow<List<Long>>(emptyList())
@@ -108,7 +113,16 @@ internal class FakePlaybackStore : PlaybackStore {
             partial = partial,
         )
         if (file != null) downloaded.value = downloaded.value + id
+        library.value++
     }
+
+    /** The episode leaves the library (its show was unsubscribed): its queue entry, if any, is the test's to drop. */
+    fun removeEpisode(id: Long) {
+        episodes.remove(id)
+        library.value++
+    }
+
+    override fun episodeExists(id: Long): Flow<Boolean> = library.map { id in episodes }.distinctUntilChanged()
 
     override suspend fun fetchArtwork(id: Long): Uri? {
         artworkFetches += id

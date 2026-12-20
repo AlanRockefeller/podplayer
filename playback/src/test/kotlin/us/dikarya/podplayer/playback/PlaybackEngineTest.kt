@@ -186,6 +186,42 @@ class PlaybackEngineTest {
     }
 
     /**
+     * DATA-5 (bug audit): a loaded episode that isn't queued (the last one to finish, or one taken out of Up Next)
+     * stayed in the player when its show was unsubscribed: neither the queue nor the downloads changed.
+     */
+    @Test
+    fun aLoadedEpisodeThatIsNotQueuedLeavesThePlayerWithItsShow() {
+        val h = harness().apply {
+            store.add(1, feedId = 7); store.add(2, feedId = 8)
+            store.queue.value = listOf(1, 2)
+        }.start()
+        h.engine.playEpisode(1)
+        h.playUntil(2_000)
+        h.store.queue.value = listOf(2) // taken out of Up Next; it stays loaded
+        idle()
+        assertEquals(listOf(1L, 2L), h.itemIds())
+        h.store.removeEpisode(1)
+        idle()
+        assertEquals(listOf(2L), h.itemIds())
+        assertEquals(2L, h.store.current)
+        assertFalse(h.player.playWhenReady)
+    }
+
+    @Test
+    fun theLastLoadedEpisodeLeavesThePlayerWithItsShowEvenWithNothingQueued() {
+        val h = harness().apply { store.add(1, feedId = 7, durationMs = 8_000); store.queue.value = listOf(1) }.start()
+        h.engine.playEpisode(1)
+        run(h.player).untilPlayWhenReadyIs(false) // it ended: played, out of the queue, still loaded
+        idle()
+        assertEquals(emptyList<Long>(), h.store.queue.value)
+        assertEquals(listOf(1L), h.itemIds())
+        h.store.removeEpisode(1)
+        idle()
+        assertEquals(emptyList<Long>(), h.itemIds())
+        assertNull(h.store.current)
+    }
+
+    /**
      * The owner's phone, 2026-11-17: the position ran on with no sound. When no audio reaches the output while the
      * position moves 15 s, the episode is loaded again from where the sound stopped, and it keeps playing.
      */

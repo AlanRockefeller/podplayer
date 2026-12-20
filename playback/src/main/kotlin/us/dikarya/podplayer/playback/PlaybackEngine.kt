@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -153,7 +154,14 @@ class PlaybackEngine(
     private var sleepCountedAt = 0L
     private var sleepCounting = false
 
+    /** The episode loaded in the player, as a Flow, so the engine notices it leaving the library (DATA-5). */
+    private val loaded = MutableStateFlow<Long?>(null)
+
     private var currentId: Long? = null
+        set(value) {
+            field = value
+            loaded.value = value
+        }
     private var currentFeedId: Long? = null
 
     /**
@@ -210,6 +218,17 @@ class PlaybackEngine(
         scope.launch {
             playlist.withLock { restore() }
             store.queue().collect { reconcile() }
+        }
+        // The queue and the downloads don't change when the show of a loaded but unqueued episode is unsubscribed
+        // (DATA-5): its own row going away unloads it. Reconciling runs apart, since it changes what is loaded and
+        // so restarts this watch.
+        scope.launch {
+            loaded.collectLatest { id ->
+                if (id != null) {
+                    store.episodeExists(id).first { !it }
+                    scope.launch { reconcile() }
+                }
+            }
         }
     }
 

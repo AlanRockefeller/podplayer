@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -29,6 +30,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.SQLiteMode
 import us.dikarya.podplayer.core.data.TestClock
+import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.appContext
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.EpisodeActionKind
@@ -95,6 +97,28 @@ class MigrationTest {
             } finally {
                 db.close()
             }
+        }
+    }
+
+    /** DATA-1 through the real start-up path, which checks and backs up the database before migrating it. */
+    @Test
+    @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun theAppOpensALibraryThatHasARowTooBigToRead() = runBlocking {
+        val layers = TestLayers(tmp.root, TestClock())
+        val file = layers.files.databaseFile.also { it.parentFile!!.mkdirs() }
+        SchemaFiles.create(file, 5)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            MigrationSeeds.byVersion.getValue(5).sql.forEach { raw.execSQL(it) }
+            raw.execSQL("UPDATE feeds SET description = replace(hex(zeroblob(1500000)), '00', '漢') WHERE id = 1")
+        }
+        val layer = layers.open()
+        try {
+            val repos = withTimeout(30_000) { layer.awaitRepositories() }
+            assertNotNull("the library opened: ${layer.state.value}", repos)
+            assertEquals(listOf("Show"), repos!!.feeds.feeds().first().map { it.title })
+            assertTrue(repos.feeds.get(1)!!.description!!.isNotEmpty())
+        } finally {
+            layer.close()
         }
     }
 

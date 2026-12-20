@@ -165,10 +165,11 @@ object RowLimits {
 
     /**
      * For a library Flow: a row too big to read (DATA-1) is repaired and the query runs again, and any other read
-     * failure shows [fallback] and is retried with a growing pause, instead of crashing the app. CLAUDE.md: bad
-     * input never crashes the app. The exception's message names no URL, but only its type is logged.
+     * failure is retried with a growing pause, instead of crashing the app (CLAUDE.md: bad input never crashes the
+     * app). Nothing stands in for the failed read: collectors keep the last value they had rather than an empty
+     * library, queue or a show that looks deleted. Only the exception's type is logged.
      */
-    internal fun <T> Flow<T>.repairingReads(db: PodDatabase, fallback: T): Flow<T> = retryWhen { cause, attempt ->
+    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = retryWhen { cause, attempt ->
         when {
             cause is CancellationException || cause !is SQLiteException -> false
             cause is SQLiteBlobTooBigException && attempt == 0L -> {
@@ -177,8 +178,7 @@ object RowLimits {
                 true
             }
             else -> {
-                Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); showing nothing and trying again")
-                emit(fallback)
+                Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); trying again")
                 delay(RETRY_MS * (1L shl attempt.coerceAtMost(MAX_BACKOFF_STEPS.toLong()).toInt()))
                 true
             }

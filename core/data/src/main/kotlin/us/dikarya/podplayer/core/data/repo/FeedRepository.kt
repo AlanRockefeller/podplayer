@@ -105,13 +105,13 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
 
     /** The library: subscribed shows. */
     fun feeds(): Flow<List<Feed>> =
-        db.feeds().observeSubscribed().map { rows -> rows.map { it.toModel() } }.repairingReads(db, emptyList())
+        db.feeds().observeSubscribed().map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     /** Every show, kept-aside ones too: for naming an episode's show in lists (queue, starred, downloads). */
     fun allFeeds(): Flow<List<Feed>> =
-        db.feeds().observeAll().map { rows -> rows.map { it.toModel() } }.repairingReads(db, emptyList())
+        db.feeds().observeAll().map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
-    fun feed(id: Long): Flow<Feed?> = db.feeds().observe(id).map { it?.toModel() }.repairingReads(db, null)
+    fun feed(id: Long): Flow<Feed?> = db.feeds().observe(id).map { it?.toModel() }.repairingReads(db)
 
     suspend fun get(id: Long): Feed? = db.feeds().get(id)?.toModel()
 
@@ -122,7 +122,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
     fun subscribedUrls(): Flow<Map<String, Long>> = db.feeds().observeSubscribedAddresses().map { rows ->
         // A current address wins over another show's previous one (moveUrl drops those, but a restore might not).
         rows.sortedBy { it.isCurrent }.associate { it.url to it.feedId }
-    }.repairingReads(db, emptyMap())
+    }.repairingReads(db)
 
     /** The stored show at [canonical]: its current address, or one it moved from (UI1-4). */
     private suspend fun findByUrl(canonical: String): FeedEntity? =
@@ -130,7 +130,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
 
     /** Each feed's newest episode date, by feed id; feeds without episodes are absent. */
     fun newestEpisodeDates(): Flow<Map<Long, Long>> =
-        db.episodes().observeNewestPerFeed().map { rows -> rows.associate { it.feedId to it.newest } }.repairingReads(db, emptyMap())
+        db.episodes().observeNewestPerFeed().map { rows -> rows.associate { it.feedId to it.newest } }.repairingReads(db)
 
     /**
      * Adds a subscription. The URL goes through the URL policy and is stored in canonical form.

@@ -12,7 +12,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -88,10 +91,13 @@ class RoomPlaybackStoreTest {
         val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
         repos.feeds.applyRefresh(feedId, feed(1))
         val id = repos.episodes.forFeed(feedId).first().single().id
-        assertTrue(store.episodeExists(id).first())
+        // One collection held open across the unsubscribe, as the engine holds it.
+        val seen = mutableListOf<Boolean>()
+        val gone = async { store.episodeExists(id).onEach { seen += it }.first { !it } }
+        withTimeout(10_000) { while (seen.isEmpty()) delay(10) }
+        assertEquals(listOf(true), seen.toList())
         repos.feeds.unsubscribe(feedId)
-        val exists = withTimeout(10_000) { store.episodeExists(id).first { !it } }
-        assertFalse(exists)
+        assertFalse(withTimeout(10_000) { gone.await() })
         assertEquals(null, store.episode(id))
     }
 }

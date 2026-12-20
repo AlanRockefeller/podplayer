@@ -405,10 +405,18 @@ interface FeedSettingsDao {
 /** What auto-download and clean-up read (SPEC §9). See DownloadRulesRepository for the rules. */
 @Dao
 interface DownloadRulesDao {
+    /**
+     * FEED-2, SPEC §9 "no flood on the first refresh": an item with no readable date is stored at its first-seen
+     * time (SPEC §4, publishedAt = firstSeenAt), which is after the owner subscribed. So the undated items of a
+     * show's first stored refresh (the earliest firstSeenAt) are back catalogue, not new; undated ones seen later
+     * are new, and dated ones always go by their own date.
+     */
     @Query(
         """SELECT e.* FROM episodes e JOIN feed_settings s ON s.feedId = e.feedId JOIN feeds f ON f.id = e.feedId
            WHERE f.subscribed = 1 AND s.autoDownloadSince IS NOT NULL AND e.publishedAt > s.autoDownloadSince AND e.inFeed = 1
              AND e.autoDownloadedAt IS NULL
+             AND NOT (e.publishedAt = e.firstSeenAt
+               AND e.firstSeenAt = (SELECT MIN(o.firstSeenAt) FROM episodes o WHERE o.feedId = e.feedId))
              AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.episodeId = e.id)
              AND NOT EXISTS (SELECT 1 FROM playback_records p WHERE p.episodeId = e.id AND p.played = 1)
            ORDER BY e.publishedAt, e.id LIMIT :limit""",

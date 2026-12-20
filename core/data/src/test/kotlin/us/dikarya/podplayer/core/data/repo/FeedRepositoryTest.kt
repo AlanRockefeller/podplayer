@@ -290,4 +290,23 @@ class FeedRepositoryTest {
         repos.feeds.applyRefresh(id, parsedFeed(catalogue + episode(5, publishedAt = null)))
         assertEquals(listOf("Episode 5"), repos.downloadRules.autoDownloadCandidates(10).map { it.title })
     }
+
+    /**
+     * FEED-2, CodeRabbit on PR 23: leaving the undated back catalogue out must not leave out a dated episode published
+     * after the owner subscribed, when the first refresh comes late (offline, or backing off after errors).
+     */
+    @Test
+    fun aDatedEpisodeFromBeforeALateFirstRefreshStaysNewBesideAnUndatedBackCatalogue() = runBlocking {
+        val id = (repos.feeds.subscribe(FEED_URL, ownerTyped = false, autoDownload = true) as SubscribeResult.Subscribed).feedId
+        val subscribedAt = clock.now
+        clock.advance(2 * 3_600_000)
+        val catalogue = (1..2).map { episode(it, publishedAt = null) } +
+            episode(3, publishedAt = subscribedAt + 3_600_000) + episode(4, publishedAt = subscribedAt - DAY)
+        repos.feeds.applyRefresh(id, parsedFeed(catalogue))
+        assertEquals(listOf("Episode 3"), repos.downloadRules.autoDownloadCandidates(10).map { it.title })
+
+        clock.advance(3_600_000)
+        repos.feeds.applyRefresh(id, parsedFeed(catalogue + episode(5, publishedAt = null)))
+        assertEquals(listOf("Episode 3", "Episode 5"), repos.downloadRules.autoDownloadCandidates(10).map { it.title })
+    }
 }

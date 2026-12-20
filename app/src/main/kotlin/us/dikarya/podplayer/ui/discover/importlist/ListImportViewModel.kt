@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -113,7 +112,8 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     val state: StateFlow<ListImportUiState> = combine(
         local,
         deps.online,
-        deps.withRepositories<Map<String, Long>>(emptyMap()) { repos -> repos.feeds.feeds().map { feeds -> feeds.associate { it.url to it.id } } },
+        // Every address of a subscribed show, the ones its feed moved from too (UI1-4).
+        deps.withRepositories<Map<String, Long>>(emptyMap()) { repos -> repos.feeds.subscribedUrls() },
     ) { state, online, subscribed -> state.copy(online = online, subscribedUrls = subscribed) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ListImportUiState())
 

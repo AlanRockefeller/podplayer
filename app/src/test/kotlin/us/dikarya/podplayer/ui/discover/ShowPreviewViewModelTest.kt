@@ -23,6 +23,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.data.repo.MoveResult
 import us.dikarya.podplayer.core.net.AddressPolicy
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.core.net.FetchResult
@@ -182,6 +183,16 @@ class ShowPreviewViewModelTest {
     @Test
     fun anAlreadySubscribedShowOpensWithoutFetching() = runBlocking {
         val id = env.show("Found Show", url = feedUrl)
+        val vm = preview()
+        assertEquals(id, awaitState(vm.opened) { it != null })
+        assertTrue(env.requests.isEmpty())
+    }
+
+    /** UI1-4: Apple keeps listing a feed's old address after a 301 moved the subscription; it opens the show. */
+    @Test
+    fun aShowWhoseFeedMovedOpensFromItsOldAddressWithoutFetching() = runBlocking {
+        val id = env.show("Found Show", url = feedUrl)
+        assertEquals(MoveResult.Moved, env.repos.feeds.moveUrl(id, "https://moved.example.com/feed.xml"))
         val vm = preview()
         assertEquals(id, awaitState(vm.opened) { it != null })
         assertTrue(env.requests.isEmpty())

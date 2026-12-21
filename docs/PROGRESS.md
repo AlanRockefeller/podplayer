@@ -149,7 +149,7 @@ its code.
     tapping one shows the host before the browser opens.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
-- PR: #PR_NUMBER.
+- PR: #37.
 
 ### M2-S6 Sound templates: capture and matching (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2 layer 2, the

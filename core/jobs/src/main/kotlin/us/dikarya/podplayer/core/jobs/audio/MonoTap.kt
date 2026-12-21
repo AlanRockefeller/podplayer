@@ -24,6 +24,11 @@ class MonoTap(private val downstream: PcmSink?, private val emit: (FloatArray, I
         downstream?.pcm(samples, frames)
     }
 
+    override fun pcm(samples: FloatArray, frames: Int, startUs: Long) {
+        resampler?.add(samples, frames, emit)
+        downstream?.pcm(samples, frames, startUs)
+    }
+
     override fun end() {
         resampler?.finish(emit)
         resampler = null

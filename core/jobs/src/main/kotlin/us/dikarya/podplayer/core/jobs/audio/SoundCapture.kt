@@ -38,10 +38,11 @@ class SoundCapture(
         val media = repos.media.get(episodeId)
         if (media == null || media.state != DownloadState.Complete) return SoundCaptureResult.NotDownloaded
         val episode = repos.episodes.get(episodeId) ?: return SoundCaptureResult.NotDownloaded
-        val file = paths.resolve(media.relativePath) ?: return SoundCaptureResult.NotDownloaded
         val window = SoundTemplateRules.captureWindow(positionMs, media.probedDurationMs ?: episode.durationMs)
             ?: return SoundCaptureResult.Failed(DecodeProblem.Unrecognized)
         return withContext(Dispatchers.IO) {
+            // Finding the file touches the disk (canonical paths), and the caller may be the UI's scope (CodeRabbit, PR 36).
+            val file = paths.resolve(media.relativePath) ?: return@withContext SoundCaptureResult.NotDownloaded
             val job = coroutineContext[Job]
             val limit = SoundTemplateRules.msToSamples(SoundTemplateRules.CAPTURE_MS)
             val pcm = FloatArray(limit)

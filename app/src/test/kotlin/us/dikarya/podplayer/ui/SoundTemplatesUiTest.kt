@@ -28,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.data.repo.AddSoundResult
+import us.dikarya.podplayer.core.data.repo.KeepAsideResult
 import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.CapturedSound
 import us.dikarya.podplayer.core.model.NewSoundTemplate
@@ -35,6 +36,9 @@ import us.dikarya.podplayer.core.model.SoundCaptureResult
 import us.dikarya.podplayer.core.model.SoundTemplateRules
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
+import us.dikarya.podplayer.ui.discover.PreviewOutcome
+import us.dikarya.podplayer.ui.discover.rss
+import us.dikarya.podplayer.ui.discover.success
 import us.dikarya.podplayer.ui.player.MarkSoundScreen
 import us.dikarya.podplayer.ui.player.MarkSoundViewModel
 import us.dikarya.podplayer.ui.player.PlayerScreen
@@ -44,6 +48,7 @@ import us.dikarya.podplayer.ui.player.TAG_MARK_SOUND_SAVE
 import us.dikarya.podplayer.ui.player.TAG_MARK_SOUND_WAVEFORM
 import us.dikarya.podplayer.ui.show.ShowScreen
 import us.dikarya.podplayer.ui.show.ShowViewModel
+import us.dikarya.podplayer.ui.show.TAG_SHOW_AUTO_DOWNLOAD
 import us.dikarya.podplayer.ui.theme.DarkTokens
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
 
@@ -131,5 +136,28 @@ class SoundTemplatesUiTest {
         compose.onNodeWithContentDescription(context.getString(R.string.show_sound_delete_description, "Bell")).performScrollTo().performClick()
         compose.waitInRealTime { !shown("Bell") }
         assertEquals(1, runBlocking { env.repos.soundTemplates.forShow(feed).first().size })
+    }
+
+    @Test
+    fun aShowKeptAsideListsItsSoundsWithDeleteToo() {
+        // Codex review (PR 36): an episode of a show kept aside from a preview can be downloaded and marked, but the
+        // page listed sounds only when subscribed, so they couldn't be seen or deleted (and the 20 could fill up).
+        val url = "https://aside.example.com/feed.xml"
+        env.answer = { success(rss("Aside", episodes = 1).toByteArray(), "application/rss+xml") }
+        val feed = runBlocking {
+            val parsed = env.deps.previewer.preview(url, ownerTyped = false) as PreviewOutcome.Ready
+            (env.repos.feeds.keepAside(url, parsed.preview.feed) as KeepAsideResult.Stored).feedId
+        }
+        runBlocking { env.repos.soundTemplates.add(NewSoundTemplate(feed, BreakCategory.PaidAd, "Bell", FloatArray(24_000), null, null)) as AddSoundResult.Added }
+        compose.setContent {
+            PodplayerTheme(DarkTokens) { ShowScreen(remember { ShowViewModel(env.deps, feed) }, onOpenEpisode = {}, onGone = {}) }
+        }
+        compose.waitInRealTime { shown(context.getString(R.string.show_not_subscribed)) }
+        compose.waitInRealTime { shown("Bell") }
+        // Automatic downloads stay for subscribed shows only.
+        compose.onNodeWithTag(TAG_SHOW_AUTO_DOWNLOAD).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.show_sound_delete_description, "Bell")).performScrollTo().performClick()
+        compose.waitInRealTime { !shown("Bell") }
+        assertEquals(0, runBlocking { env.repos.soundTemplates.forShow(feed).first().size })
     }
 }

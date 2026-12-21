@@ -41,11 +41,11 @@ interface PcmDecoder {
     fun queueEndOfStream(): Boolean
 
     /**
-     * Hands whatever PCM is ready to [out] (the buffer is only valid during the call). Returns [DRAINED_SOME] if
-     * anything came out, and [DRAINED_END] once the end of the stream came out. Whatever [out] throws comes out of
-     * here unchanged, never as a [DecoderFailure].
+     * Hands whatever PCM is ready to [out] with its presentation time in microseconds (the buffer is only valid during
+     * the call). Returns [DRAINED_SOME] if anything came out, and [DRAINED_END] once the end of the stream came out.
+     * Whatever [out] throws comes out of here unchanged, never as a [DecoderFailure].
      */
-    fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int
+    fun drain(out: (ByteBuffer, PcmFormat, Long) -> Unit): Int
 
     fun release()
 
@@ -75,6 +75,7 @@ internal class RawPcmDecoder private constructor(private val format: PcmFormat) 
     override val name = "raw"
     private var pending: ByteArray? = null
     private var pendingSize = 0
+    private var pendingTimeUs = 0L
     private var endQueued = false
     private var ended = false
 
@@ -82,6 +83,7 @@ internal class RawPcmDecoder private constructor(private val format: PcmFormat) 
         if (pending != null) return false
         pending = data
         pendingSize = size
+        pendingTimeUs = timeUs
         return true
     }
 
@@ -90,10 +92,10 @@ internal class RawPcmDecoder private constructor(private val format: PcmFormat) 
         return true
     }
 
-    override fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int {
+    override fun drain(out: (ByteBuffer, PcmFormat, Long) -> Unit): Int {
         var result = 0
         pending?.let {
-            out(ByteBuffer.wrap(it, 0, pendingSize).order(ByteOrder.LITTLE_ENDIAN), format)
+            out(ByteBuffer.wrap(it, 0, pendingSize).order(ByteOrder.LITTLE_ENDIAN), format, pendingTimeUs)
             pending = null
             result = PcmDecoder.DRAINED_SOME
         }
@@ -145,7 +147,7 @@ internal class MediaCodecPcmDecoder private constructor(
         true
     }
 
-    override fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int {
+    override fun drain(out: (ByteBuffer, PcmFormat, Long) -> Unit): Int {
         var result = 0
         while (true) {
             val index = guard { adapter.dequeueOutputBufferIndex(info) }
@@ -165,7 +167,7 @@ internal class MediaCodecPcmDecoder private constructor(
                 // Outside the codec guard: the callback's own exceptions (the reader's limits: too long, cancelled)
                 // must reach the reader as they are, not as a codec failure.
                 try {
-                    out(pcm, f)
+                    out(pcm, f, info.presentationTimeUs)
                 } catch (t: Throwable) {
                     try {
                         adapter.releaseOutputBuffer(index, false)

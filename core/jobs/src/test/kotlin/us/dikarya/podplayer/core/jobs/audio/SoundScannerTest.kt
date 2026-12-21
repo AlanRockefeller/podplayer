@@ -9,8 +9,11 @@ package us.dikarya.podplayer.core.jobs.audio
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -116,6 +119,78 @@ class SoundScannerTest {
         assertEquals("the thread's CPU time around the decode", 250L, scans.getValue(without).scan.cpuMs)
         assertEquals(2, scans.getValue(withChime).scan.matches)
         assertEquals("searched once", 0, scanner().scanPending())
+    }
+
+    @Test
+    fun aMatchAfterAGapInTheFilesTimestampsIsStoredAtItsTimeInTheFile() = runBlocking {
+        // M2-S6 review (CodeRabbit, PR 36): 8 s of talk at 0 s, then nothing until a 20 s cluster at 30 s with the chime
+        // 5 s into it. Decoded audio has no gap, so counting decoded frames put the match at 12.9 s; the player shows
+        // the chime at 35 s, and a break made from the match must be there.
+        val (id) = downloaded("/e1.wav" to episode(60.0, 12))
+        val second = F.mixIn(F.talkWithPauses(20.0, 13, 5.0, rate = rate), F.chime(rate), 5.0, rate = rate)
+        val mkv = TestMkv.clusteredPcm(rate, listOf(TestMkv.Cluster(0, F.talkWithPauses(8.0, 14, rate = rate)), TestMkv.Cluster(30_000, second)))
+        env.data.paths.resolve(env.repos().media.get(id)!!.relativePath)!!.writeBytes(mkv)
+        teach()
+        assertEquals(1, scanner().scanPending())
+        val found = env.repos().soundTemplates.matches(id).first()
+        assertEquals(found.toString(), 1, found.size)
+        assertEquals((35.0 - 0.1) * 1_000, found.single().startMs.toDouble(), 60.0)
+        assertEquals(1_700.0, (found.single().endMs - found.single().startMs).toDouble(), 1.0)
+    }
+
+    /** The thread's name without the coroutine debugger's " @coroutine#n". */
+    private fun thread() = Thread.currentThread().name.substringBefore(" @")
+
+    @Test
+    fun decodedTimeMapsToFileTimeAcrossGapsInFixedMemory() {
+        val sink = object : PcmSink {
+            override fun format(sampleRate: Int, channels: Int) = Unit
+            override fun pcm(samples: FloatArray, frames: Int) = Unit
+        }
+        val block = FloatArray(1_000)
+        val timeline = FileTimeline(sink)
+        timeline.format(1_000, 1)
+        timeline.pcm(block, 1_000, 0)
+        timeline.pcm(block, 1_000, 5_000_000)
+        timeline.pcm(block, 1_000, 6_000_001) // straight on, a microsecond of rounding
+        assertEquals(500_000L, timeline.fileUs(500_000))
+        assertEquals(5_500_000L, timeline.fileUs(1_500_000))
+        assertEquals(6_500_000L, timeline.fileUs(2_500_000))
+        // Hostile: more gaps than anchors. The last anchor takes the newest offset, so times stay in order.
+        val small = FileTimeline(sink, maxAnchors = 2)
+        small.format(1_000, 1)
+        for (i in 0 until 5) small.pcm(block, 1_000, i * 10_000_000L)
+        val mapped = (0 until 50).map { small.fileUs(it * 100_000L) }
+        assertEquals(mapped.sorted(), mapped)
+        assertEquals(40_500_000L, small.fileUs(4_500_000))
+        assertEquals(500_000L, small.fileUs(500_000))
+    }
+
+    @Test
+    fun soundsArePreparedOnTheAudioThreadInsideTheTimedPart() = runBlocking {
+        // M2-S6 review (CodeRabbit, PR 36): each sound's log-mel patch (an FFT per frame) was built on the caller's
+        // thread before the scan moved to the audio thread, so it ran beside a loudness measurement and outside the
+        // CPU time stored for the ROADMAP target.
+        downloaded("/e1.wav" to episode(10.0, 15, 5.0))
+        teach("One")
+        teach("Two")
+        val events = Collections.synchronizedList(ArrayList<String>())
+        val audio = Executors.newSingleThreadExecutor { Thread(it, "audio-test") }
+        try {
+            val scanner = SoundScanner(
+                { env.data.awaitRepositories() },
+                env.data.paths,
+                PcmReader(),
+                env.log,
+                threadCpuMs = { events += "cpu on ${thread()}"; cpu.addAndGet(250) },
+                dispatcher = audio.asCoroutineDispatcher(),
+                buildPatch = { id, pcm -> events += "patch on ${thread()}"; TemplatePatch.of(id, pcm) },
+            )
+            assertEquals(1, scanner.scanPending())
+        } finally {
+            audio.shutdown()
+        }
+        assertEquals(listOf("cpu on audio-test", "patch on audio-test", "patch on audio-test", "cpu on audio-test"), events.toList())
     }
 
     @Test

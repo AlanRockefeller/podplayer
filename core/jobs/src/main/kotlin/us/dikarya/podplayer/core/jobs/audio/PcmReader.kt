@@ -39,6 +39,14 @@ interface PcmSink {
     /** [frames] frames of [samples] (the array is reused after the call). */
     fun pcm(samples: FloatArray, frames: Int)
 
+    /**
+     * As [pcm], with the file time of the block's first frame in microseconds, from the samples' presentation
+     * timestamps (M2-S6 review): a gap in the file's timestamps is a jump between blocks, never inside one. Block times
+     * only move forward and each block starts at or after the end of the one before. A sink that needs times overrides
+     * this; the reader calls only this one.
+     */
+    fun pcm(samples: FloatArray, frames: Int, startUs: Long) = pcm(samples, frames)
+
     /** The whole file was decoded (not called after a failure). */
     fun end() = Unit
 }
@@ -99,8 +107,9 @@ class PcmReader(
      * Decodes [file] into [sink]. With a window ([startUs] to [endUs], M2-S6's "Mark ad sound"), only that part reaches
      * the sink: the reader seeks to it through the container's seek map when it has one (MP3s without a seek table use
      * constant-bitrate seeking), else decodes from the start and drops what comes before, and stops at [endUs]. Times
-     * come from the samples' own timestamps, so they are as exact as the file's seek map (frames for WAV and MP4,
-     * about a frame for constant-bitrate MP3).
+     * come from the decoded audio's own presentation timestamps, gaps included (a window inside a gap starts where the
+     * audio after it does), so they are as exact as the file's seek map (frames for WAV and MP4, about a frame for
+     * constant-bitrate MP3).
      */
     fun read(
         file: File,
@@ -157,9 +166,8 @@ class PcmReader(
         private var blocks = 0
         private val windowed = windowStartUs > 0 || windowEndUs != Long.MAX_VALUE
 
-        /** The first sample's time since the last seek (null until one is decoded), and decoded time since then. */
-        private var timelineStartUs: Long? = null
-        private var timelineUs = 0.0
+        /** A sample went to the decoder since the last seek (then seeking to the window is too late). */
+        private var fed = false
         private var deliveredStartUs: Long? = null
         private var seekTried = false
         private val heapBaseline = heapUsed()
@@ -175,25 +183,29 @@ class PcmReader(
                 channels = f.channels
                 sink.format(f.sampleRate, f.channels)
             },
-            onBlock = { block, n ->
+            onBlock = { block, n, startUs ->
                 val us = n * 1_000_000.0 / sampleRate
                 if (durationUs + us > limits.maxDurationUs) throw Stop(DecodeProblem.TooLong)
                 durationUs += us
-                if (windowed) deliverWindowed(block, n, us) else deliver(block, n)
+                if (windowed) deliverWindowed(block, n, us, startUs) else deliver(block, n, startUs)
                 if (++blocks % HEAP_SAMPLE_EVERY == 0) samplePeakHeap()
             },
+            // A timestamp can't place audio past the longest file accepted: hostile ones stay bounded.
+            maxTimeUs = limits.maxDurationUs,
         )
-        private val pcmOut: (ByteBuffer, PcmFormat) -> Unit = converter::accept
+        private val pcmOut: (ByteBuffer, PcmFormat, Long) -> Unit = converter::accept
 
-        private fun deliver(block: FloatArray, n: Int) {
+        private fun deliver(block: FloatArray, n: Int, startUs: Long) {
             frames += n
-            sink.pcm(block, n)
+            sink.pcm(block, n, startUs)
         }
 
-        /** The part of a block inside the window, by the timeline the samples' timestamps started. */
-        private fun deliverWindowed(block: FloatArray, n: Int, us: Double) {
-            val blockStart = (timelineStartUs ?: 0L) + timelineUs
-            timelineUs += us
+        /**
+         * The part of a block inside the window. [startUs] is the block's file time from the decoded audio's timestamps
+         * (CodeRabbit, PR 36: adding up decoded durations put everything after a gap too early).
+         */
+        private fun deliverWindowed(block: FloatArray, n: Int, us: Double, startUs: Long) {
+            val blockStart = startUs.toDouble()
             val blockEnd = blockStart + us
             if (blockStart >= windowEndUs) throw WindowEnd()
             if (blockEnd <= windowStartUs) return
@@ -201,9 +213,9 @@ class PcmReader(
             val to = if (blockEnd > windowEndUs) Math.ceil((windowEndUs - blockStart) * sampleRate / 1_000_000.0).toInt().coerceIn(from, n) else n
             if (deliveredStartUs == null && to > from) deliveredStartUs = Math.round(blockStart + from * 1_000_000.0 / sampleRate)
             if (from == 0 && to == n) {
-                deliver(block, n)
+                deliver(block, n, startUs)
             } else if (to > from) {
-                deliver(block.copyOfRange(from * channels, to * channels), to - from)
+                deliver(block.copyOfRange(from * channels, to * channels), to - from, Math.round(blockStart + from * 1_000_000.0 / sampleRate))
             }
             if (blockEnd >= windowEndUs) throw WindowEnd()
         }
@@ -291,7 +303,7 @@ class PcmReader(
                 while (true) {
                     val sample = output.peek() ?: break
                     if (!d.queueInput(sample.data, sample.data.size, sample.timeUs)) break
-                    if (timelineStartUs == null) timelineStartUs = sample.timeUs.coerceAtLeast(0)
+                    fed = true
                     output.pop()
                     progressed = true
                 }
@@ -319,15 +331,13 @@ class PcmReader(
         private fun seekToWindow(extractor: Extractor, length: Long): Long? {
             val map = output.seekMap ?: return null
             seekTried = true
-            if (!map.isSeekable || frames > 0 || timelineStartUs != null) return null
+            if (!map.isSeekable || frames > 0 || fed) return null
             val point = map.getSeekPoints(windowStartUs).first
             if (point.position !in 0..length || point.timeUs < 0 || point.timeUs > windowStartUs) return null
             extractor.seek(point.position, point.timeUs)
             output.clear()
             decoder?.release()
             decoder = null
-            timelineStartUs = null
-            timelineUs = 0.0
             return point.position
         }
 

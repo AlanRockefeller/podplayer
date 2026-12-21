@@ -7,16 +7,19 @@
 package us.dikarya.podplayer.core.jobs.audio
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.util.Collections
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.data.media.MediaPaths
 import us.dikarya.podplayer.core.jobs.Item
 import us.dikarya.podplayer.core.jobs.TestEnv
 import us.dikarya.podplayer.core.jobs.audio.SoundFixtures as F
@@ -88,6 +91,47 @@ class SoundCaptureTest {
         val sound = (capture.capture(id, positionMs = 2_000) as SoundCaptureResult.Captured).sound
         assertEquals(0L, sound.startMs)
         assertEquals(SoundTemplateRules.msToSamples(10_000).toDouble(), sound.pcm.size.toDouble(), 2.0)
+    }
+
+    @Test
+    fun afterAGapInTheFilesTimestampsTheCaptureIsWhereThePlayerWas() = runBlocking {
+        // M2-S6 review (CodeRabbit, PR 36): 5 s of noise at 0 s, then nothing until a 30 s cluster at 20 s with the chime
+        // 2 s into it (22 s in the file). Marking at 22.5 s asks for 13.5 to 23.5 s: the audio there starts at 20 s.
+        // Counting decoded audio instead put 13.5 s eight and a half seconds into the second cluster, past the chime,
+        // and the saved sound recorded the wrong place.
+        val id = episode()
+        val r = 16_000
+        val second = F.mixIn(F.noise(30.0, 0.01, 2, r), F.chime(r), 2.0, rate = r)
+        val mkv = TestMkv.clusteredPcm(r, listOf(TestMkv.Cluster(0, F.noise(5.0, 0.01, 3, r)), TestMkv.Cluster(20_000, second)))
+        env.data.paths.resolve(env.repos().media.get(id)!!.relativePath)!!.writeBytes(mkv)
+        val sound = (capture.capture(id, positionMs = 22_500) as SoundCaptureResult.Captured).sound
+        assertEquals(20_000.0, sound.startMs.toDouble(), 1.0)
+        assertEquals(SoundTemplateRules.msToSamples(3_500).toDouble(), sound.pcm.size.toDouble(), 2.0)
+        assertTrue(energy(sound.pcm, 2_050, 2_500) > 100 * energy(sound.pcm, 500, 1_900))
+    }
+
+    @Test
+    fun theFileIsLookedUpOffTheCallersThread() = runBlocking {
+        // M2-S6 review (CodeRabbit, PR 36): "Mark ad sound" calls this from the UI's scope, and finding the file touches
+        // the disk (canonical paths), so it belongs on the I/O dispatcher with the decode.
+        val id = episode()
+        val threads = Collections.synchronizedList(ArrayList<Thread>())
+        val paths = MediaPaths {
+            threads += Thread.currentThread()
+            env.files.filesDir
+        }
+        val caller = Thread.currentThread()
+        val result = SoundCapture({ env.data.awaitRepositories() }, paths, PcmReader()).capture(id, positionMs = 30_000)
+        assertTrue("$result", result is SoundCaptureResult.Captured)
+        assertTrue("looked up at least once", threads.isNotEmpty())
+        assertFalse("never on the caller's thread", threads.any { it === caller })
+        // And a path that isn't safe is still "not downloaded", now found out on the I/O thread.
+        val unsafe = MediaPaths {
+            threads += Thread.currentThread()
+            throw SecurityException("the files folder can't be read")
+        }
+        assertEquals(SoundCaptureResult.NotDownloaded, SoundCapture({ env.data.awaitRepositories() }, unsafe, PcmReader()).capture(id, positionMs = 30_000))
+        assertFalse(threads.any { it === caller })
     }
 
     @Test

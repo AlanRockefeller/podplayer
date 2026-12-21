@@ -178,7 +178,6 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                 }
                 if (feed.subscribed) {
                     AutoDownloadRow(state.autoDownload, viewModel::setAutoDownload)
-                    if (sounds.isNotEmpty()) ShowSounds(sounds, viewModel::deleteSound)
                 } else {
                     // Kept aside to play from a preview (SPEC §12): not in the library until subscribed.
                     Text(stringResource(R.string.show_not_subscribed), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
@@ -186,6 +185,9 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                         Text(stringResource(R.string.action_subscribe))
                     }
                 }
+                // A kept-aside show's episodes can be downloaded and marked too, so its sounds (and their Delete) show
+                // either way (Codex, PR 36).
+                if (sounds.isNotEmpty()) ShowSounds(sounds, viewModel::deleteSound)
             }
             HorizontalDivider()
         }

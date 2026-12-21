@@ -141,6 +141,34 @@ M2-S2 findings above. Every rule gets a test before its code.
   - Developer screen › Sound matches: check a few matches by seeking to them; note the scores of real matches and of
     any wrong ones (they decide the threshold).
   - Teach a second sound on another show and check its matches stay on that show.
+- Review fixes (CodeRabbit on #36). Each test was seen failing on the unfixed code for the finding's reason; the weak
+  restore test was seen failing with the `sound_scans.problem` check removed on purpose, then the check was put back.
+  1. Window and match times follow the file's timestamps, not the sum of decoded durations, so a gap between sample
+     timestamps (Matroska clusters at 0 s and 10 s) no longer moves everything after it earlier. `PcmDecoder.drain`
+     hands over each buffer's presentation time (the codec's, or the raw sample's); `PcmConverter` gives every block
+     the file time of its first frame and starts a new block at a gap (over 10 ms ahead). Hostile timestamps: one
+     before 0 is 0, one going back carries straight on, one past `PcmLimits.maxDurationUs` stops there, so block
+     times only move forward and stay bounded. `PcmSink.pcm(samples, frames, startUs)` carries the time; `SoundCapture`
+     gets the right `startMs` from the window. `SoundScanner` had the same offset problem (match start = frame × 20 ms):
+     `FileTimeline` maps decoded time to file time with one anchor per gap (at most 4,096; past that the last anchor
+     takes the newest offset, so memory stays fixed and times stay in order). Tests: `PcmReaderTest`
+     `aGapBetweenTimestampsMovesTheWindowWithIt`, `everyBlockCarriesItsTimeInTheFile`,
+     `hostileTimestampsOnlyMoveForwardAndStayBounded` (also seen failing with the backward and bound guards removed);
+     `SoundScannerTest.aMatchAfterAGapInTheFilesTimestampsIsStoredAtItsTimeInTheFile` (12.9 s before, 34.9 s now),
+     `decodedTimeMapsToFileTimeAcrossGapsInFixedMemory`; `SoundCaptureTest.afterAGapInTheFilesTimestampsTheCaptureIsWhereThePlayerWas`.
+     `TestMkv.clusteredPcm` builds the gapped files.
+  2. `SoundCapture` resolves the media path inside its `Dispatchers.IO` block (an unsafe path is still "not
+     downloaded"). Test: `SoundCaptureTest.theFileIsLookedUpOffTheCallersThread`.
+  3. `SoundScanner` builds the sounds' patches (FFT and log-mel) on the audio thread after the CPU clock starts; the
+     stored sounds are still read from the database first. Test:
+     `SoundScannerTest.soundsArePreparedOnTheAudioThreadInsideTheTimedPart` (a `buildPatch` seam records thread and order).
+  4. `HostileBackupTest`: the unknown scan problem now sits over a finished download and a sound that exist, so
+     'Gremlins' is the only thing wrong; `aSoundScanOverRowsThatExistIsAcceptedWithAProblemThisVersionKnows` restores
+     the same rows with a known problem.
+  5. Codex on #36: a show kept aside from a preview can have sounds (its episodes can be downloaded and marked), but
+     the show page listed them only when subscribed, so they couldn't be seen or deleted. The list now shows either
+     way; automatic downloads stay subscription-only. Test: `SoundTemplatesUiTest.aShowKeptAsideListsItsSoundsWithDeleteToo`
+     (failed first: "Bell" never shown).
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #36.

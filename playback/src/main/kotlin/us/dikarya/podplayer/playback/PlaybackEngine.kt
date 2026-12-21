@@ -1275,7 +1275,8 @@ class PlaybackEngine(
 
     /** SPEC §10: 98% of an episode counts as played, while it stays loaded until it ends or is left. */
     private fun checkNearlyFinished(id: Long, position: Long, duration: Long?) {
-        if (markedPlayed || duration == null) return
+        // An episode whose position and mark an Undo is putting back: a mark now would land after them (PR #33 review).
+        if (markedPlayed || duration == null || id == holdSavesOf) return
         if (PlaybackRecord.countsAsPlayed(position, duration)) {
             markedPlayed = true
             handoff.submit(persistScope) {

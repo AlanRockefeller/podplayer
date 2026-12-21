@@ -135,6 +135,9 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
      the move to an item's default position still skips a never-started episode's intro:
      `aControllersSeekToTheStartOfTheNextEpisodePlaysItsIntro`, plus
      `aControllersMoveToTheNextEpisodeWithoutAPositionStillSkipsItsIntro` (passed before too; guards that path).
+  6. CodeRabbit's second pass on these fixes: while Undo waits for its writes, the started episode's 98% mark is
+     held too, so it can't land after Undo put back its position and unplayed mark:
+     `theStartedEpisodeCrossingNinetyEightPercentWhileUndoWaitsStaysUnplayed`.
   - Manual check for the owner: from a watch or car, "play from the start" of the next item plays its intro.
 - Test fixes (CI run 50800502131 failed although `check` passed here):
   - `SkipIntroOutroTest` (3 tests) and `LoudnessStartTest` used Media3's auto-advancing fake clock, which the player's

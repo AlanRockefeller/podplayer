@@ -602,4 +602,30 @@ class SkipIntroOutroTest {
         assertAt("after the intro", 30_000, 30_000)
         assertEquals(SkipOffer(SkipKind.Intro, 2, offer()!!.serial), offer())
     }
+
+    @Test
+    fun theStartedEpisodeCrossingNinetyEightPercentWhileUndoWaitsStaysUnplayed() {
+        // CodeRabbit (second pass): while Undo waits for its writes, episode 2 plays on and crosses 98%; that mark must
+        // not land after Undo has put back its earlier position and unplayed mark.
+        h.store.add(1, durationMs = 60_000, feedId = 2)
+        h.store.add(2, durationMs = 1_200_000, feedId = 3)
+        h.store.positions[2] = 1_175_000
+        h.store.setSkips(2, ShowSkips(outroSeconds = 20))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        untilEpisode(2)
+        val writesHeld = CompletableDeferred<Unit>()
+        h.store.beforeSave = { id, _ -> if (id == 1L) writesHeld.await() }
+        h.engine.undoSkip(offer()!!.serial)
+        idle()
+        playUntil(1_177_000)
+        h.store.beforeSave = { _, _ -> }
+        writesHeld.complete(Unit)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertFalse("episode 2 unplayed, as before the skip", 2L in h.store.played)
+        untilEpisode(2)
+        assertEquals("episode 2 resumes where it was before the skip", 1_175_000L, startedAt(2))
+    }
 }

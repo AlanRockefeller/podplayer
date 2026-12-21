@@ -92,6 +92,11 @@ class AudioProbe(
         } catch (_: OutOfMemoryError) {
             log?.w(TAG, "A downloaded file declared a part too large for memory; it was refused (${file.length()} bytes on disk)")
             ProbeResult.Rejected(ProbeProblem.Unrecognized)
+        } catch (_: StackOverflowError) {
+            // Media3's ID3 decoder calls itself for the frames inside a CHAP or CTOC; a deep nest of them overflows
+            // the stack (CodeRabbit review, PR #31). The file is refused like any other one the extractors can't read.
+            log?.w(TAG, "A downloaded file nested its ID3 frames too deeply; it was refused")
+            ProbeResult.Rejected(ProbeProblem.Unrecognized)
         }
     }
 
@@ -148,6 +153,9 @@ class AudioProbe(
                     false
                 } catch (e: OutOfMemoryError) {
                     // Release them all before handing the error up (see probe()).
+                    candidates.forEach { it.release() }
+                    throw e
+                } catch (e: StackOverflowError) {
                     candidates.forEach { it.release() }
                     throw e
                 }

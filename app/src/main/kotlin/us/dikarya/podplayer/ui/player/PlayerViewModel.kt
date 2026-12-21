@@ -44,7 +44,7 @@ data class PlayerUiState(
     val bufferedMs: Long = 0,
     /**
      * The engine's length: the longer of the session's and the library's (the download probe's, else the feed's),
-     * [PlaybackRecord.lengthForRules]; the saved one while neither is known. Chapters, marks and the seek bar use it.
+     * [PlaybackRecord.lengthForRules], as chapters and marks use it; the saved one while neither is known (the seek bar).
      */
     val durationMs: Long? = null,
     val speed: Float = 1.0f,
@@ -133,8 +133,10 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
         )
         // The same length the engine's chapter commands and rules use, over the same two lengths, so a chapter shown is
         // one Next can reach and none it reaches is hidden (CodeRabbit review, PR #31).
+        // The seek bar falls back to the saved length when neither is known; chapters don't, as the engine doesn't.
         val libraryMs = item?.let { it.download?.probedDurationMs ?: it.episode.durationMs }
-        val durationMs = PlaybackRecord.lengthForRules(playback.durationMs, libraryMs) ?: item?.durationMs
+        val rulesMs = PlaybackRecord.lengthForRules(playback.durationMs, libraryMs)
+        val durationMs = rulesMs ?: item?.durationMs
         val chapters = library.chapters.takeIf { item != null }.orEmpty()
         return PlayerUiState(
             loading = false,
@@ -156,9 +158,9 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             bufferStats = playback.bufferStats,
             failed = playback.failed,
             seekable = playback.seekable,
-            chapters = ChapterList.listed(chapters, durationMs),
-            currentChapter = ChapterList.current(chapters, playback.positionMs, durationMs),
-            chapterMarks = ChapterList.marks(chapters, durationMs),
+            chapters = ChapterList.listed(chapters, rulesMs),
+            currentChapter = ChapterList.current(chapters, playback.positionMs, rulesMs),
+            chapterMarks = ChapterList.marks(chapters, rulesMs),
         )
     }
 

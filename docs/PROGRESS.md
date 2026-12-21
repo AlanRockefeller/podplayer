@@ -162,17 +162,23 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
       counted in the same frame, byte and time limits, and rejects the file as `Malformed` past 4 levels
       (`Id3ScanLimits.maxNesting`; real tags have 1). What it can't follow (a v2.3 tag unsynchronised as a whole, an
       unsynchronised v2.4 frame, a second tag) is caught: the reader turns a `StackOverflowError` from sniffing or
-      reading into `Malformed` (extractors released), so the last good chapters stay. Tests: `Id3ChapterEndsTest`
+      reading into `Malformed` (extractors released), so the last good chapters stay. `AudioProbe`, which reads a
+      finished download before its chapters are, overflowed on the same file and ended the download worker; it now
+      refuses it (`Unrecognized`, extractors released). Tests: `Id3ChapterEndsTest`
       (limit and limit + 1, v2.3, inside a `CTOC`, a grouped outer frame, a 1,000-byte element id, 200,000 levels
       refused reading at most 4 KiB, 1,000 real chapters with their frames still pass), `FileChapterReaderTest`
       (200,000 levels in MP3 and ADTS, and the unsynchronised v2.3 nest that really overflows inside Media3, all
-      `Malformed`; an extractor that overflows in sniff or read), and the seed `corpus/id3/nested-chapters.id3`.
+      `Malformed`; an extractor that overflows in sniff or read), `AudioProbeTest` (the 200,000-level MP3 refused, a
+      3-level one still audio), and the seed `corpus/id3/nested-chapters.id3`.
   11. `Id3ChapterEnds` asks the deadline once more after the walk, so a deadline that passed during the last read is
       `TooSlow`, not `Found` (`Id3ChapterEndsTest`).
   12. One length for the screen and the engine: `PlaybackRecord.lengthForRules` (`:core:model`, the longer of the
       player's and the library's, the probe's else the feed's) is what `PlaybackEngine.durationForRules` and
       `PlayerViewModel` use, so the chapter list, marks, current chapter and seek bar match what Next and Previous
-      reach. The seek bar uses the same length (before, the player's estimate won when known). `PlayedRuleTest`,
+      reach. The seek bar's total and remaining time use the same length, on every episode (before, the player's
+      estimate won when known); only when neither length is known does the seek bar fall back to the saved one (the
+      chapters don't, as the engine doesn't). Left: the engine reads the library's length when it loads the episode,
+      while the screen follows it live, so a probe finishing mid-play reaches the screen first. `PlayedRuleTest`,
       `PlayerViewModelTest` (player 20 min, feed 30: a chapter at 25 min is listed and marked).
   13. At widths under 304 dp of content (a 320 dp phone) the previous/next chapter buttons get their own row under
       the transport; at 360 dp nothing changed. `PlayerScreenUiTest` at `w320dp`: every transport control's target
@@ -2715,8 +2721,9 @@ Result:
 ## Known issues
 <!-- Bugs found but not yet fixed, with how to reproduce. -->
 - Deeply nested ID3 `CHAP`/`CTOC` frames (found in the #31 review, older than M2): Media3's ID3 decoder overflows the
-  stack on them outside the chapter reader too. `AudioProbe` (after a download) catches no `StackOverflowError`,
-  and ExoPlayer's loader rethrows an `Error` while playing such a file or stream. Reproduce: an MP3 starting with
-  `TestId3.nested(200_000)` (`core/jobs` tests). Fix: run `Id3ChapterEnds`' nesting check (or catch the error)
-  before probing and before playing.
+  stack on them, and while playing, Media3's `Loader` hands any `Error` on and rethrows it on its thread (seen in the
+  1.11.1 classes), which ends the app. A download of such a file is refused by the probe since #31, so it can't be
+  played from disk, but a stream can. Reproduce: stream an MP3 starting with `TestId3.nested(200_000)` (`core/jobs`
+  tests). Possible fix: an ID3 nesting check in the playback data path before the extractor, or a custom extractor
+  wrapper for MP3/ADTS that refuses such tags.
 - (Fixed in M1-S9b: the `LogExportTest` flake was `AppLog` losing a line to a folder-creation race.)

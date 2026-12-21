@@ -4,7 +4,7 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 to S5 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 to S5 done, S6 in progress, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
 - M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
@@ -24,6 +24,48 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2-S6 Sound templates: capture and matching (2026-12-21)
+Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2 layer 2, the
+M2-S2 findings above. Every rule gets a test before its code.
+0. Decisions taken up front:
+   - Matching over the read-ahead cache while streaming is not built. The M2-S2 numbers are from the desktop JVM; the
+     platform codec's speed on a phone is unmeasured. The read-ahead "cache" is ExoPlayer's in-memory buffer of
+     compressed bytes, so matching it would decode the stream a second time while it plays. Matching runs after a
+     download only; the Developer screen shows what a scan costs on the phone, and "Later" says when to revisit.
+   - Capture needs a downloaded episode, since `PcmReader` reads files. On a stream, "Mark ad sound" says so.
+   - Matches change nothing in playback in S6 (no break, no skip); M2-S7 turns them into breaks.
+1. Model (`:core:model` `SoundTemplates.kt`, tests first): `SoundTemplate`, `SoundMatch`, `SoundScan`,
+   `SoundTemplateRules` (capture window: 9 s before to 1 s after the position, held inside the episode; a trim of 1 to
+   4 s inside it; names cleaned and capped; at most 20 sounds per show; at most 100 matches per sound per episode),
+   `SoundCaptureResult`.
+2. Features (`:core:jobs` `audio/`, Android-free, plain JUnit tests first): `Fft` (radix-2; against a direct DFT and
+   hand-worked values), `MelFilterBank` (HTK mel scale; reference values; triangle shape and placement),
+   `LogMelSpectrogram` (16 kHz mono, 32 ms Hann window, 20 ms hop, 32 bands from 100 to 7,600 Hz, log with a
+   floor), streaming in fixed memory.
+3. Matching (`TemplateMatcher`, tests first): normalized cross-correlation of each sound's log-mel patch (zero-mean, so
+   a louder or quieter copy scores the same) against the episode's frames as they stream past; a match is a peak
+   above the threshold, at most one per sound length; work counted in multiply-adds so a test can bound it without a
+   clock. Synthetic episodes: noise and speech-like beds with a chime at known places, at different volumes and with
+   small speed changes; no match in an episode without that chime (another chime, speech, noise, silence).
+4. `PcmReader` window (tests first): `read(..., startUs, endUs)` seeks through the extractor's seek map when it can
+   (constant-bitrate seeking for MP3s without a seek table), else decodes from the start and drops what comes before;
+   it stops at `endUs`. Limits unchanged.
+5. Storage (`:core:data`, schema v13, tests first): `sound_templates` (per show, gone with the show: category, name,
+   the trimmed sound as 16-bit 16 kHz mono PCM, its length, where it came from), `sound_scans` (per download copy
+   and sound: when, CPU time, audio length, problem) and `sound_matches` (per download copy and sound: start, end,
+   score), both gone with the download; migration 12→13, a v13 seed, the new enum columns in the restore checks,
+   `SoundTemplateRepository` (reads tolerate damaged rows).
+6. Jobs (`:core:jobs`): `SoundCapture` (the window around a position, decoded to 16 kHz mono); `SoundScanner` and
+   `SoundScanWorker` (one unique chain, battery not low; one episode at a time on the same background thread as
+   loudness, so two decodes never run together; cancelable; `PcmLimits` for time and bytes; memory fixed, since
+   frames stream and sounds are at most 4 s), queued after each download, after a sound is saved, at start-up and with
+   housekeeping. Each scan stores its thread CPU time and the audio length, for the ROADMAP target.
+7. UI (`:app`): "Mark ad sound" on the player opens a screen that decodes the window, draws its waveform, trims 1 to
+   4 s with a range slider, picks a category and an optional name, and saves; the show page lists its sounds with
+   Delete; the Developer screen lists scans (CPU seconds per hour of audio) and matches with their scores.
+8. Tests per step, view-model and Compose tests, accessibility-audit cases; `./gradlew check`; PROGRESS; branch
+   `m2-s6-sound-templates`; PR.
 
 ### M2-S5 Ad skipping: modes and publisher ad chapters (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2, SPEC §10,

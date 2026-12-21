@@ -6,7 +6,7 @@ a reviewer reads it to see what was really done.
 ## Current state
 - Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
-- Next: M2-S1 to M2-S7 (`/batch`, owner, 2026-12-21). The bug-audit fixes (#23–#28, #30) are merged; the owner's
+- Next: M2-S1 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged; the owner's
   M2 planning questions are answered, so nothing gates S1.
 - Build status: `main` green in CI after #30 (2026-12-21).
 

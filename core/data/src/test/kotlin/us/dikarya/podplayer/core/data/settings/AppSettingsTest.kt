@@ -19,6 +19,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipSettings
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.PlaybackSettings
 
 class AppSettingsTest {
@@ -115,6 +118,37 @@ class AppSettingsTest {
         withSettings { it.setLevelLoudness(true) }
         assertTrue(withSettings { it.restore(snapshot) })
         assertEquals(false, withSettings { it.levelLoudness.first() })
+    }
+
+    /** M2-S5: ad skipping is off unless the owner turns it on; paid ads and promos are the categories on by default. */
+    @Test
+    fun adSkippingIsOffByDefaultPersistsAndTravelsWithABackup() {
+        assertEquals(AdSkipSettings(AdSkipMode.Off, setOf(BreakCategory.PaidAd, BreakCategory.CrossPromo)), withSettings { it.adSkip.first() })
+        val snapshot = withSettings {
+            it.setAdSkipDefaultMode(AdSkipMode.SkipButton)
+            it.setAdSkipCategory(BreakCategory.CreatorAppeal, true)
+            it.setAdSkipCategory(BreakCategory.CrossPromo, false)
+            it.snapshot()
+        }
+        val changed = AdSkipSettings(AdSkipMode.SkipButton, setOf(BreakCategory.PaidAd, BreakCategory.CreatorAppeal))
+        assertEquals(changed, withSettings { it.adSkip.first() })
+        withSettings {
+            it.setAdSkipDefaultMode(AdSkipMode.Off)
+            it.setAdSkipCategory(BreakCategory.PaidAd, false)
+        }
+        assertTrue(withSettings { it.restore(snapshot) })
+        assertEquals(changed, withSettings { it.adSkip.first() })
+    }
+
+    @Test
+    fun anUnknownStoredAdSkipModeReadsAsOff() {
+        val snapshot = withSettings {
+            it.setAdSkipDefaultMode(AdSkipMode.AutoSkip)
+            it.snapshot()
+        }
+        // A hand-edited backup with a mode this version doesn't know.
+        assertTrue(withSettings { it.restore(snapshot.replace("AutoSkip", "Always")) })
+        assertEquals(AdSkipMode.Off, withSettings { it.adSkip.first() }.defaultMode)
     }
 
     @Test

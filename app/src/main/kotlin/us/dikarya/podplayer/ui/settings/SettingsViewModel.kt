@@ -25,6 +25,9 @@ import kotlinx.coroutines.sync.withLock
 import us.dikarya.podplayer.core.data.settings.AppSettings
 import us.dikarya.podplayer.core.data.settings.CleanUpSettings
 import us.dikarya.podplayer.core.data.settings.RefreshSchedule
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipSettings
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.playback.SkipIntervals
@@ -56,6 +59,8 @@ data class SettingsUiState(
     val nextRefreshAt: Long? = null,
     /** M2-S2: downloaded episodes play at a similar loudness (on by default). */
     val levelLoudness: Boolean = true,
+    /** M2-S5: ad skipping's default mode and the kinds of breaks it skips. */
+    val adSkip: AdSkipSettings = AdSkipSettings(),
 )
 
 data class BluetoothDeviceUi(val name: String, val ignoreAutoPlay: Boolean)
@@ -88,7 +93,10 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
         val devices: List<BluetoothDeviceUi>,
         val refresh: RefreshInfo,
         val levelLoudness: Boolean,
+        val adSkip: AdSkipSettings,
     )
+
+    private class Extras(val devices: List<BluetoothDeviceUi>, val refresh: RefreshInfo, val levelLoudness: Boolean, val adSkip: AdSkipSettings)
 
     private class RefreshInfo(val schedule: RefreshSchedule, val lastAt: Long?, val nextAt: Long?)
 
@@ -101,7 +109,7 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
         RefreshInfo(schedule, last, next)
     }
 
-    private val devicesAndRefresh = combine(devices, refreshInfo, deps.settings.levelLoudness) { devices, refresh, level -> Triple(devices, refresh, level) }
+    private val devicesAndRefresh = combine(devices, refreshInfo, deps.settings.levelLoudness, deps.settings.adSkip, ::Extras)
 
     private val more = combine(
         deps.settings.autoDownloadNewShows,
@@ -109,7 +117,9 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
         deps.settings.cleanUp,
         deps.autoDownloadStoppedAt,
         devicesAndRefresh,
-    ) { newShows, wifiOnly, cleanUp, stoppedAt, (devices, refresh, level) -> More(newShows, wifiOnly, cleanUp, stoppedAt, devices, refresh, level) }
+    ) { newShows, wifiOnly, cleanUp, stoppedAt, extras ->
+        More(newShows, wifiOnly, cleanUp, stoppedAt, extras.devices, extras.refresh, extras.levelLoudness, extras.adSkip)
+    }
 
     val state: StateFlow<SettingsUiState> = combine(
         deps.settings.playback,
@@ -123,6 +133,7 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
             more.newShows, more.wifiOnly, more.cleanUp, more.stoppedAt, more.devices,
             refresh = more.refresh.schedule, lastRefreshAt = more.refresh.lastAt, nextRefreshAt = more.refresh.nextAt,
             levelLoudness = more.levelLoudness,
+            adSkip = more.adSkip,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), SettingsUiState())
 
@@ -133,6 +144,11 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
 
     /** M2-S2: playback follows at once; a playing episode ramps to or from its gain. */
     fun setLevelLoudness(on: Boolean) = write { deps.settings.setLevelLoudness(on) }
+
+    /** M2-S5: the ad-skip mode of every show without one of its own. */
+    fun setAdSkipDefaultMode(mode: AdSkipMode) = write { deps.settings.setAdSkipDefaultMode(mode) }
+
+    fun setAdSkipCategory(category: BreakCategory, on: Boolean) = write { deps.settings.setAdSkipCategory(category, on) }
 
     fun setRefreshOnWifi(minutes: Int) = write {
         deps.settings.setRefreshSchedule(deps.settings.refreshSchedule.first().copy(wifiMinutes = minutes))

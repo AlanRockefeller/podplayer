@@ -14,6 +14,10 @@ import java.io.File
 import java.io.IOException
 import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.ChapterProblem
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DecodeProblem
@@ -136,6 +140,10 @@ internal object SchemaCheck {
         Triple("chapter_sources", "source", ChapterSource.entries.map { it.name }),
         Triple("chapter_sources", "problem", ChapterProblem.entries.map { it.name }),
         Triple("loudness", "problem", DecodeProblem.entries.map { it.name }),
+        Triple("feed_settings", "adSkipMode", AdSkipMode.entries.map { it.name }),
+        Triple("ad_skips", "category", BreakCategory.entries.map { it.name }),
+        Triple("ad_skips", "source", BreakSource.entries.map { it.name }),
+        Triple("ad_skips", "skippedBy", AdSkipTrigger.entries.map { it.name }),
     )
 
     /**

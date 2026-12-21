@@ -35,9 +35,10 @@ import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.PositionCause
 
-enum class LogTab { App, Playback, Downloads, Refresh, Crashes }
+enum class LogTab { App, Playback, Skips, Downloads, Refresh, Crashes }
 
 /**
  * One line of a log as the viewer shows it. [subject] is the episode, show or crash file it is about; the typed
@@ -55,6 +56,8 @@ data class LogEntry(
     val refreshOutcome: RefreshOutcome? = null,
     val newEpisodes: Int = 0,
     val updatedEpisodes: Int = 0,
+    /** M2-S5: an ad skip (Skips tab). */
+    val adSkip: AdSkipRecord? = null,
 )
 
 sealed interface ExportState {
@@ -117,6 +120,13 @@ class LogsViewModel(private val deps: SettingsDeps) : ViewModel() {
                     )
                 }
                 (lines + positions).sortedByDescending { it.at ?: 0 }
+            }
+        }
+        // M2-S5: every ad skip, with its break, its kind and how it was skipped, and whether it was undone.
+        LogTab.Skips -> withRepositories { repos ->
+            repos.logs.adSkips(ROWS).map { rows ->
+                val titles = episodeTitles(repos, rows.map { it.episodeId })
+                rows.map { LogEntry(at = it.at, text = it.category.name, subject = titles[it.episodeId], adSkip = it) }
             }
         }
         LogTab.Downloads -> withRepositories { repos ->

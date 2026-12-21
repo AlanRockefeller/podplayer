@@ -25,7 +25,7 @@ class CrashReport(val name: String, val text: String)
 
 /**
  * Settings › Logs (SPEC §13): reads the app log and the crash files for the viewer, and writes the export the
- * owner shares. The export holds the app log, the crash files and the refresh, download and position logs.
+ * owner shares. The export holds the app log, the crash files and the refresh, download, position and ad skip logs.
  * Every line goes through `scrubUrls` again on the way out, so even text written before redaction existed
  * leaves the phone without queries, fragments or userinfo (CLAUDE.md: feed URLs are secrets).
  *
@@ -101,6 +101,19 @@ class LogExport(
                 writer.line("${stamp(change.at)} episode ${change.episodeId}: ${clockText(change.fromMs)} -> ${clockText(change.toMs)} ${change.cause} ($source)")
             }
         }
+        // M2-S5: the Skips tab's records, with what the position log can't hold (kind, source, trigger, Undo).
+        writer.heading(AD_SKIP_HEADING)
+        if (repos == null) {
+            writer.line(LIBRARY_CLOSED)
+        } else {
+            repos.logs.adSkips(LogRepository.KEEP_ROWS).first().forEach { skip ->
+                val undone = skip.undoneAt?.let { ", undone ${stamp(it)}" }.orEmpty()
+                writer.line(
+                    "${stamp(skip.at)} episode ${skip.episodeId}: ${clockText(skip.startMs)} -> ${clockText(skip.endMs)} ${skip.category} " +
+                        "from ${skip.source}, ${skip.trigger}, record ${skip.id}$undone",
+                )
+            }
+        }
         writer.finish()
     }
 
@@ -144,6 +157,7 @@ class LogExport(
         const val REFRESH_HEADING = "=== Refresh log ==="
         const val DOWNLOAD_HEADING = "=== Download log ==="
         const val POSITION_HEADING = "=== Position log ==="
+        const val AD_SKIP_HEADING = "=== Ad skip log ==="
         const val TRUNCATED = "[The export stops here: it reached its size limit.]"
         private const val LIBRARY_CLOSED = "(The library couldn't be opened.)"
 

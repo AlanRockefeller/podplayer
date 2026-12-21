@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 
 /** What the mini-player shows. Everything but the artwork comes from the session. */
@@ -31,6 +32,8 @@ data class MiniPlayerUi(
     val progress: Float?,
     val imageUrl: String? = null,
     val approvedHost: String? = null,
+    /** M2-S5: the break "Skip ad" skips now, if any. */
+    val adBreak: AdBreakNotice? = null,
 )
 
 /** The mini-player above the navigation (SPEC §12): shown while the session has an episode loaded. */
@@ -51,7 +54,7 @@ class MiniPlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
         }
     }
 
-    val state: StateFlow<MiniPlayerUi?> = combine(deps.playback.state, art) { playback, art ->
+    val state: StateFlow<MiniPlayerUi?> = combine(deps.playback.state, art, deps.playback.adBreak) { playback, art, ad ->
         val id = playback.episodeId ?: return@combine null
         val duration = playback.durationMs
         MiniPlayerUi(
@@ -64,11 +67,15 @@ class MiniPlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             progress = if (duration != null && duration > 0) (playback.positionMs.toFloat() / duration).coerceIn(0f, 1f) else null,
             imageUrl = art.imageUrl,
             approvedHost = art.approvedHost,
+            adBreak = ad?.takeIf { it.episodeId == id },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), null)
 
     /** Connects to the session if needed (the screens' side of it lives as long as the app). */
     fun connect() = deps.playback.connect()
+
+    /** M2-S5: skips the break the button was drawn for; the session ignores it once playback has left it. */
+    fun skipAd(notice: AdBreakNotice) = deps.playback.skipAdBreak(notice.episodeId, notice.startMs)
 
     /** After an error Play tries again (UI2-4). */
     fun togglePlay() {

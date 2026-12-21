@@ -35,6 +35,7 @@ import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.core.jobs.refresh.androidFeedParser
 import us.dikarya.podplayer.core.net.FetchResult
 import us.dikarya.podplayer.core.net.NetError
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.playback.PlaybackControls
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.playback.SkipOffer
@@ -58,6 +59,18 @@ class FakePlayback : PlaybackControls {
     override fun undoSkip(serial: Long) {
         commands += "undo skip $serial"
         if (skipOffer.value?.serial == serial) skipOffer.value = null
+    }
+
+    /** M2-S5: the break "Skip ad" would skip; a test sets it as the session would. */
+    override val adBreak = MutableStateFlow<AdBreakNotice?>(null)
+
+    override fun skipAdBreak(episodeId: Long, startMs: Long) {
+        commands += "skip ad $episodeId at $startMs"
+        if (adBreak.value?.let { it.episodeId == episodeId && it.startMs == startMs } == true) adBreak.value = null
+    }
+
+    override fun setScrubbing(active: Boolean) {
+        commands += "scrubbing $active"
     }
 
     override fun connect() = Unit

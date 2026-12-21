@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import us.dikarya.podplayer.core.imagesandbox.ArtworkBitmaps
+import us.dikarya.podplayer.core.model.BreakCategory
 
 /** What the app hands the playback service. The Application implements [PlaybackHost]. */
 class PlaybackDependencies(
@@ -81,10 +82,11 @@ class PlaybackService : MediaLibraryService() {
         val bufferStats = BufferStatsReporter(player, meter).also { it.start(scope) }
         // One bundle holds every extra: setSessionExtras replaces the whole set.
         scope.launch {
-            combine(engine.sleepTimer, bufferStats.stats, engine.skipNotice) { sleep, stats, skip ->
+            combine(engine.sleepTimer, bufferStats.stats, engine.skipNotice, engine.adBreak) { sleep, stats, skip, ad ->
                 sleepExtras(sleep).apply {
                     stats?.let { putAll(it.toBundle()) }
                     putAll(skipExtras(skip))
+                    putAll(adBreakExtras(ad))
                 }
             }.collect { session.setSessionExtras(it) }
         }
@@ -113,13 +115,43 @@ class PlaybackService : MediaLibraryService() {
         const val SLEEP_MINUTES = 1
         const val SLEEP_END_OF_EPISODE = 2
 
-        /** M2-S3: the skip whose Undo is offered (0: none, 1: intro, 2: outro), its episode and its serial. */
+        /**
+         * M2-S3: the skip whose Undo is offered (0: none, 1: intro, 2: outro, 3: an ad break, M2-S5), its episode and its
+         * serial; for an ad break, how much it skipped.
+         */
         const val EXTRA_SKIP_KIND = "skip_kind"
         const val EXTRA_SKIP_EPISODE = "skip_episode"
         const val EXTRA_SKIP_SERIAL = "skip_serial"
+        const val EXTRA_SKIP_SKIPPED_MS = "skip_skipped_ms"
         private const val SKIP_NONE = 0
         private const val SKIP_INTRO = 1
         private const val SKIP_OUTRO = 2
+        private const val SKIP_AD = 3
+
+        /** M2-S5: the break "Skip ad" would skip: its episode, start, end and category (by name); no episode: none. */
+        const val EXTRA_AD_EPISODE = "ad_episode"
+        const val EXTRA_AD_START = "ad_start_ms"
+        const val EXTRA_AD_END = "ad_end_ms"
+        const val EXTRA_AD_CATEGORY = "ad_category"
+
+        fun adBreakExtras(notice: AdBreakNotice?): Bundle = Bundle().apply {
+            putLong(EXTRA_AD_EPISODE, notice?.episodeId ?: -1)
+            if (notice == null) return@apply
+            putLong(EXTRA_AD_START, notice.startMs)
+            putLong(EXTRA_AD_END, notice.endMs)
+            putString(EXTRA_AD_CATEGORY, notice.category.name)
+        }
+
+        /** The break in [extras], or null when there is none or it doesn't make sense. */
+        fun adBreakFrom(extras: Bundle): AdBreakNotice? {
+            val episode = extras.getLong(EXTRA_AD_EPISODE, -1)
+            if (episode < 0) return null
+            val start = extras.getLong(EXTRA_AD_START, -1)
+            val end = extras.getLong(EXTRA_AD_END, -1)
+            val category = BreakCategory.entries.firstOrNull { it.name == extras.getString(EXTRA_AD_CATEGORY) } ?: return null
+            if (start < 0 || end <= start) return null
+            return AdBreakNotice(episode, start, end, category)
+        }
 
         /** The skip offer, for our screens, as session extras. */
         fun skipExtras(offer: SkipOffer?): Bundle = Bundle().apply {
@@ -127,9 +159,17 @@ class PlaybackService : MediaLibraryService() {
                 putInt(EXTRA_SKIP_KIND, SKIP_NONE)
                 return@apply
             }
-            putInt(EXTRA_SKIP_KIND, if (offer.kind == SkipKind.Intro) SKIP_INTRO else SKIP_OUTRO)
+            putInt(
+                EXTRA_SKIP_KIND,
+                when (offer.kind) {
+                    SkipKind.Intro -> SKIP_INTRO
+                    SkipKind.Outro -> SKIP_OUTRO
+                    SkipKind.Ad -> SKIP_AD
+                },
+            )
             putLong(EXTRA_SKIP_EPISODE, offer.episodeId)
             putLong(EXTRA_SKIP_SERIAL, offer.serial)
+            putLong(EXTRA_SKIP_SKIPPED_MS, offer.skippedMs)
         }
 
         /** The skip offer in [extras], or null when there is none (or the extras hold something else). */
@@ -137,9 +177,15 @@ class PlaybackService : MediaLibraryService() {
             val kind = when (extras.getInt(EXTRA_SKIP_KIND, SKIP_NONE)) {
                 SKIP_INTRO -> SkipKind.Intro
                 SKIP_OUTRO -> SkipKind.Outro
+                SKIP_AD -> SkipKind.Ad
                 else -> return null
             }
-            return SkipOffer(kind, extras.getLong(EXTRA_SKIP_EPISODE, -1), extras.getLong(EXTRA_SKIP_SERIAL, -1))
+            return SkipOffer(
+                kind,
+                extras.getLong(EXTRA_SKIP_EPISODE, -1),
+                extras.getLong(EXTRA_SKIP_SERIAL, -1),
+                extras.getLong(EXTRA_SKIP_SKIPPED_MS, 0).coerceAtLeast(0),
+            )
         }
 
         /** The sleep timer, for our screens, as session extras. */

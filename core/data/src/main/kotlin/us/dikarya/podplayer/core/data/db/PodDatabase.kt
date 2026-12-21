@@ -28,6 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChapterEntity::class,
         ChapterSourceEntity::class,
         LoudnessEntity::class,
+        AdSkipEntity::class,
     ],
     version = PodDatabase.VERSION,
     exportSchema = true,
@@ -67,7 +68,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 11
+        const val VERSION = 12
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -188,6 +189,19 @@ object Migrations {
         }
     }
 
+    /** M2-S5: each show's ad-skip mode (none yet: the global default, Off) and the record of ad skips (none yet). */
+    val V11_TO_V12 = object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `feed_settings` ADD COLUMN `adSkipMode` TEXT")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `ad_skips` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `episodeId` INTEGER NOT NULL, " +
+                    "`at` INTEGER NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, `category` TEXT NOT NULL, " +
+                    "`source` TEXT NOT NULL, `skippedBy` TEXT NOT NULL, `undoneAt` INTEGER)",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ad_skips_at` ON `ad_skips` (`at`)")
+        }
+    }
+
     val ALL: List<Migration> =
-        listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11)
+        listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11, V11_TO_V12)
 }

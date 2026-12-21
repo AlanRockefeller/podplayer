@@ -19,7 +19,7 @@ import us.dikarya.podplayer.playback.SkipKind
 import us.dikarya.podplayer.ui.browse.LocalSnackbars
 
 /**
- * M2-S3: "Skipped intro · Undo" or "Skipped outro · Undo" on whatever screen is open, shown exactly while the
+ * M2-S3: "Skipped intro · Undo" or "Skipped outro · Undo" (M2-S5: "Skipped 1:32 · Undo" for an ad break) on whatever screen is open, shown exactly while the
  * session offers it (its 10 s run on the session's clock, not a snackbar duration). Undo names the offer, so a late
  * tap can't undo a newer skip.
  */
@@ -31,7 +31,12 @@ fun SkipUndoBar(playback: PlaybackControls) {
     // A new offer, or none, cancels the bar on screen.
     LaunchedEffect(offer, snackbars) {
         val shown = offer ?: return@LaunchedEffect
-        val message = resources.getString(if (shown.kind == SkipKind.Intro) R.string.skipped_intro else R.string.skipped_outro)
+        val message = when (shown.kind) {
+            SkipKind.Intro -> resources.getString(R.string.skipped_intro)
+            SkipKind.Outro -> resources.getString(R.string.skipped_outro)
+            // M2-S5: "Skipped 1:32", how much of the ad break was left out.
+            SkipKind.Ad -> resources.getString(R.string.skipped_ad, clockText(shown.skippedMs))
+        }
         val result = snackbars.showSnackbar(message = message, actionLabel = resources.getString(R.string.undo), duration = SnackbarDuration.Indefinite)
         if (result == SnackbarResult.ActionPerformed) playback.undoSkip(shown.serial)
     }

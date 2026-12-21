@@ -89,6 +89,8 @@ class SessionCallback(
             Commands.NEXT_CHAPTER -> engine.nextChapter(args.getLong(Commands.ARG_EPISODE_ID, -1))
             Commands.PREVIOUS_CHAPTER -> engine.previousChapter(args.getLong(Commands.ARG_EPISODE_ID, -1))
             Commands.UNDO_SKIP -> engine.undoSkip(args.getLong(Commands.ARG_SERIAL, -1))
+            Commands.SKIP_AD_BREAK -> engine.skipAdBreak(args.getLong(Commands.ARG_EPISODE_ID, -1), args.getLong(Commands.ARG_START_MS, -1))
+            Commands.SET_SCRUBBING -> engine.setScrubbing(args.getBoolean(Commands.ARG_ACTIVE, false))
             else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
         }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -172,9 +174,15 @@ class SessionCallback(
 
         /** M2-S3: [ARG_SERIAL] names the skip offer; ignored unless that offer is still the one on offer. */
         const val UNDO_SKIP = "us.dikarya.podplayer.UNDO_SKIP"
+
+        /** M2-S5: "Skip ad": [ARG_EPISODE_ID] and [ARG_START_MS] name the break; ignored unless playback is in it. */
+        const val SKIP_AD_BREAK = "us.dikarya.podplayer.SKIP_AD_BREAK"
+
+        /** M2-S5: our seek bar is dragged ([ARG_ACTIVE] true) or let go: no ad or outro skip meanwhile. */
+        const val SET_SCRUBBING = "us.dikarya.podplayer.SET_SCRUBBING"
         val ALL = listOf(
             PLAY_EPISODE, SET_SPEED, SLEEP_MINUTES, SLEEP_END_OF_EPISODE, SLEEP_CANCEL, JUMP_TO_CHAPTER, NEXT_CHAPTER, PREVIOUS_CHAPTER,
-            UNDO_SKIP,
+            UNDO_SKIP, SKIP_AD_BREAK, SET_SCRUBBING,
         )
 
         const val ARG_EPISODE_ID = "episode_id"
@@ -188,6 +196,7 @@ class SessionCallback(
         const val ARG_FEED_ID = "feed_id"
         const val ARG_MINUTES = "minutes"
         const val ARG_SERIAL = "serial"
+        const val ARG_ACTIVE = "active"
     }
 
     companion object {

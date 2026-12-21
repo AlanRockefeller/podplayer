@@ -36,6 +36,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import us.dikarya.podplayer.core.model.AdBreaks
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipRecord
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.AdSpan
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterList
 import us.dikarya.podplayer.core.model.EpisodeActionKind
@@ -59,14 +66,21 @@ sealed interface SleepTimerState {
     data object EndOfEpisode : SleepTimerState
 }
 
-/** M2-S3: which skip an Undo offer is for. */
-enum class SkipKind { Intro, Outro }
+/** M2-S3: which skip an Undo offer is for (M2-S5: an ad break too). */
+enum class SkipKind { Intro, Outro, Ad }
 
 /**
  * A skip the owner can undo for [PlaybackEngine.UNDO_MS] ("Skipped intro · Undo"): [episodeId] is the episode the
- * skip happened in; [serial] tells one offer from the next, so an old snackbar can't undo a newer skip.
+ * skip happened in; [serial] tells one offer from the next, so an old snackbar can't undo a newer skip. [skippedMs]
+ * is how much an ad skip left out ("Skipped 1:32 · Undo"); 0 for the others.
  */
-data class SkipOffer(val kind: SkipKind, val episodeId: Long, val serial: Long)
+data class SkipOffer(val kind: SkipKind, val episodeId: Long, val serial: Long, val skippedMs: Long = 0)
+
+/**
+ * M2-S5: the ad break playing now that "Skip ad" would skip: in Skip button mode, or in Auto-skip mode when the owner
+ * chose to hear it (a seek into it). Never one the owner undid.
+ */
+data class AdBreakNotice(val episodeId: Long, val startMs: Long, val endMs: Long, val category: BreakCategory)
 
 /**
  * CLAUDE.md: never lose a position. Position writes land in the order they were made: each is its own transaction,
@@ -236,7 +250,11 @@ class PlaybackEngine(
 
     /** Set when the end-of-episode timer moved us to the next item. */
     private var advancingAfterPause = false
-    private var pendingCause: PositionCause? = null
+    /**
+     * The causes of our own seeks, in order, each taken by the next position discontinuity. A queue: two seeks made in
+     * one player callback (an intro skip, then the ad break it lands in) report their discontinuities only afterwards.
+     */
+    private val pendingCauses = ArrayDeque<PositionCause>()
     private var lastSaveAt = 0L
     private var pausedAt: Long? = null
     private var sample: Sample? = null
@@ -261,8 +279,54 @@ class PlaybackEngine(
     /** True while an outro skip moves to the next episode: an intro skip there offers no Undo of its own. */
     private var skippingOutro = false
 
+    /**
+     * The Undo of the outro skip that is moving to the next episode now (while [skippingOutro]). Both stay set until
+     * that move's transition is handled: inside a player callback, Media3 reports it only after the callback returns.
+     */
+    private var movingUndo: OutroUndo? = null
+
+    /**
+     * While a scrub hold suppresses the outro skip: the position of the last tick it didn't suppress, from which the
+     * crossing of the outro's start is checked once the hold ends. Cleared by any jump (the owner's scrub landing in
+     * the outro plays it) and when another episode loads.
+     */
+    private var outroFromMs: Long? = null
+
     /** An episode whose saved position an Undo is setting back: not saved from where the player has it meanwhile. */
     private var holdSavesOf: Long? = null
+
+    /** M2-S5: each show's ad-skip settings for the episodes in the player (the loaded one and the next), kept current. */
+    private val adConfigById = mutableMapOf<Long, AdSkipConfig>()
+
+    /** M2-S5: the stored chapters of the episodes in the player, read before each reaches it, so a break at 0:00 is known. */
+    private val adChaptersById = mutableMapOf<Long, List<Chapter>>()
+
+    /** Breaks the owner undid, by episode (their starts), while the service runs; the newest episodes are kept. */
+    private val adDisabled = object : LinkedHashMap<Long, MutableSet<Long>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, MutableSet<Long>>?) = size > MAX_DISABLED_EPISODES
+    }
+
+    /**
+     * Where playback of the loaded episode last landed by a seek, a resume or a chosen start (or a jump of our own): the
+     * break there plays ("seeking into a break plays it"). Null when it started from its beginning or played on.
+     */
+    private var landedAt: Long? = null
+
+    /** While the owner's finger is on our seek bar, no ad or outro skip; it ends on its own at this time. */
+    private var scrubbingUntil: Long? = null
+
+    private val adNow = MutableStateFlow<AdBreakNotice?>(null)
+
+    /** M2-S5: the break "Skip ad" would skip now, if any. */
+    val adBreak: StateFlow<AdBreakNotice?> = adNow
+
+    private class PlanInputs(val id: Long, val chapters: List<Chapter>, val lengthMs: Long?, val config: AdSkipConfig)
+
+    /** The episodes whose ad-skip inputs were last read ahead (see rememberAds): kept while the player catches up. */
+    private var adPinned: Set<Long> = emptySet()
+
+    private var planFor: PlanInputs? = null
+    private var plan: List<AdSpan> = emptyList()
 
     private val offer = MutableStateFlow<SkipOffer?>(null)
 
@@ -302,7 +366,56 @@ class PlaybackEngine(
         /** [next]'s played mark before it started: it may cross 98% while Undo is offered (PR #33 review). */
         @Volatile
         var nextPlayedBefore: Boolean? = null
+
+        /** M2-S5: the start of the ad break that ended the episode (Undo switches it off), or null for an outro. */
+        var adSpanStart: Long? = null
+
+        /** M2-S5: the ad skip's record, for Settings › Logs (null for an outro). */
+        var record: SkipRecord? = null
+
+        /**
+         * M2-S5: a pre-roll of [next] skipped while this skip moved to it (it offers no Undo of its own): this Undo
+         * switches that break off too and marks its record undone (PR #35 review).
+         */
+        var nextAd: AdUndo? = null
     }
+
+    /** M2-S5: an ad break skipped within the episode. */
+    private class AdUndo(
+        override val serial: Long,
+        val episode: Long,
+        val spanStart: Long,
+        /** Whether the 98% rule had marked it played in this load before the jump. */
+        val markedBefore: Boolean,
+    ) : PendingUndo {
+        override val loaded: Long get() = episode
+
+        /** Its played mark just before the jump, read in order with the writes the jump makes. */
+        @Volatile
+        var playedBefore: Boolean? = null
+
+        /** Its record, for Settings › Logs. */
+        var record: SkipRecord? = null
+    }
+
+    /**
+     * M2-S5: one ad skip's record for Settings › Logs: the id the store gave it once written, and whether its Undo came
+     * before that. Read and written only in the ordered writes ([handoff]).
+     */
+    private class SkipRecord(val record: AdSkipRecord) {
+        @Volatile
+        var id: Long? = null
+
+        @Volatile
+        var undone = false
+    }
+
+    /**
+     * M2-S5: records whose write failed (PR #35 review: every skip is recorded), oldest first, at most
+     * [MAX_UNRECORDED_AD_SKIPS]; each later write of a record, an Undo or a position tries them again first. Touched
+     * only in the ordered writes ([handoff]), one at a time.
+     */
+    private val unrecorded = ArrayDeque<SkipRecord>()
 
     fun start() {
         check(!started) { "start() once" }
@@ -369,6 +482,28 @@ class PlaybackEngine(
                 }
             }
         }
+        // M2-S5: the ad-skip settings of each episode in the player, kept current like the skips.
+        scope.launch {
+            inPlayer.collectLatest { ids ->
+                adConfigById.keys.retainAll(ids + adPinned)
+                coroutineScope {
+                    for (id in ids) {
+                        launch {
+                            store.adSkip(id)
+                                .catch { e ->
+                                    if (e is CancellationException) throw e
+                                    store.log("Episode $id: no ad-skip settings (${e.javaClass.simpleName})")
+                                    emit(AdSkipConfig())
+                                }
+                                .collect { config ->
+                                    val old = adConfigById.put(id, config)
+                                    if (old != config) adInputsChanged(id)
+                                }
+                        }
+                    }
+                }
+            }
+        }
         // M2-S1: the loaded episode's chapters, loaded when it loads (never the next one's: no bulk fetches).
         scope.launch {
             loaded.collectLatest { id ->
@@ -388,6 +523,8 @@ class PlaybackEngine(
                 store.chapters(id).collect { list ->
                     chapters = list
                     updateChapter()
+                    // M2-S5: the ad breaks follow the stored chapters; ones that come while inside a break don't jump.
+                    if (currentId == id && adChaptersById.put(id, list) != list) adInputsChanged(id)
                 }
             }
         }
@@ -403,6 +540,7 @@ class PlaybackEngine(
         player.removeAnalyticsListener(loads)
         sleep.value = SleepTimerState.Off
         clearUndo()
+        adNow.value = null
     }
 
     // --- Commands ---
@@ -549,6 +687,7 @@ class PlaybackEngine(
         val episode = store.episode(id) ?: return null
         val next = queue.firstOrNull { it != id }?.let { store.episode(it) }
         rememberSkips(episode.id, next?.id)
+        rememberAds(listOfNotNull(episode.id, next?.id))
         awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(
             listOfNotNull(itemFor(episode), next?.let(::itemFor)),
@@ -567,6 +706,7 @@ class PlaybackEngine(
         val start = store.startPosition(episode.id)
         if (start > 0) logPosition(episode.id, 0, start, PositionCause.Restore)
         rememberSkips(episode.id, next?.id)
+        rememberAds(listOfNotNull(episode.id, next?.id))
         awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
     }
@@ -701,6 +841,7 @@ class PlaybackEngine(
         nextSaved = next?.let { it.id to store.startPosition(it.id) }
         nextKnown = next?.let { it.id to it.durationMs }
         rememberSkips(id, next?.id)
+        rememberAds(listOfNotNull(id, next?.id))
         // A measured download plays at its gain from its first sample (M2-S2): the last suspension before the player
         // gets the item, so nothing between here and setMediaItems can drop the value again.
         awaitGain(episode)
@@ -719,6 +860,8 @@ class PlaybackEngine(
         val introTo = if (playing && introArmed == id) SkipRules.introEnd(skipsById[id] ?: ShowSkips(), known) else null
         if (playing) introArmed = null
         if (introTo != null) start = introTo
+        // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
+        landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -744,6 +887,8 @@ class PlaybackEngine(
             logPosition(id, 0, start, PositionCause.Restore)
         }
         store.setCurrentEpisodeId(id)
+        // M2-S5: a break where it starts (0:00 too) is skipped now if it plays, else when it starts.
+        if (playing) maybeSkipAd() else updateAdNotice()
         applySpeed()
         updateWakeMode()
         fetchMissingArtwork(episode)
@@ -832,11 +977,18 @@ class PlaybackEngine(
             val wantedEpisode = wantedId?.let { store.episode(it) }
             val wanted = wantedEpisode?.let(::itemFor)
             val wantedSkips = wantedId?.let { firstSkips(it) }
+            val wantedAds = wantedId?.let { firstAdConfig(it) to firstChapters(it) }
             // The episode may have ended during the lookups; the saved position changes only with the item it is for.
             if (released || currentId != current || player.mediaItemCount == 0) return
             nextSaved = wantedSaved
             nextKnown = wantedEpisode?.let { it.id to it.durationMs }
             if (wantedId != null && wantedSkips != null) skipsById[wantedId] = wantedSkips
+            if (wantedId != null && wantedAds != null) {
+                adPinned = setOf(current, wantedId)
+                adChaptersById.keys.retainAll(adPinned)
+                adConfigById[wantedId] = wantedAds.first
+                adChaptersById[wantedId] = wantedAds.second
+            }
             val existing = if (player.mediaItemCount > 1) player.getMediaItemAt(1) else null
             if (sameSource(existing, wanted) && player.mediaItemCount <= 2) return
             rebuilding = true
@@ -874,6 +1026,10 @@ class PlaybackEngine(
             currentKnownMs = null
             introArmed = null
             outroKeptFor = null
+            landedAt = null
+            outroFromMs = null
+            // An outro skip's move to another episode than this one is over (it was handled, or never came).
+            if (movingUndo?.next != id) endMove()
             // An Undo applies only while the episode it was offered with stays loaded.
             pendingUndo?.let { if (it.loaded != id) clearUndo() }
         }
@@ -998,6 +1154,12 @@ class PlaybackEngine(
      */
     private fun maybeSkipOutro(fromMs: Long, toMs: Long): Boolean {
         val id = currentId ?: return false
+        if (scrubbing()) {
+            // Held while the owner scrubs: the crossing is checked from here once the hold ends (PR #35 review).
+            if (outroFromMs == null) outroFromMs = fromMs
+            return false
+        }
+        outroFromMs = null
         if (outroKeptFor == id || player.mediaItemCount == 0) return false
         // The player's own length must be known: a length only the feed claims (hostile input) never cuts audio.
         val playerMs = player.duration
@@ -1012,7 +1174,7 @@ class PlaybackEngine(
      * Episode [id] reached its show's outro at [atMs]: it ends here as if it had ended (played, out of Up Next, the
      * next one starts; the end-of-episode sleep timer stops at this boundary), and Undo is offered.
      */
-    private fun skipOutro(id: Long, atMs: Long) {
+    private fun skipOutro(id: Long, atMs: Long, ad: AdSkip? = null) {
         val next = if (player.mediaItemCount > 1) player.getMediaItemAt(1).mediaId.toLongOrNull() else null
         val nextStart = nextSaved?.takeIf { it.first == next }?.second ?: 0
         val timerStops = sleep.value == SleepTimerState.EndOfEpisode
@@ -1032,11 +1194,20 @@ class PlaybackEngine(
             undo.playedBefore = store.playedNow(id)
             if (next != null) undo.nextPlayedBefore = store.playedNow(next)
         }
-        offerUndo(undo, SkipKind.Outro, id)
+        val cause = if (ad == null) PositionCause.SkipOutro else PositionCause.AdSkip
+        if (ad == null) {
+            offerUndo(undo, SkipKind.Outro, id)
+        } else {
+            // M2-S5: a break that runs to the end (or into the outro) ends the episode; Undo comes back to its start.
+            undo.adSpanStart = ad.span.startMs
+            undo.record = recordAdSkip(id, ad)
+            offerUndo(undo, SkipKind.Ad, id, skippedMs = (ad.span.endMs - ad.fromMs).coerceAtLeast(0))
+        }
         skippingOutro = true
+        movingUndo = undo
         try {
             if (next != null) {
-                logPosition(id, atMs, durationForRules() ?: atMs, PositionCause.SkipOutro)
+                logPosition(id, ad?.fromMs ?: atMs, durationForRules() ?: atMs, cause)
                 if (timerStops) {
                     cancelSleepTimer()
                     player.playWhenReady = false
@@ -1046,18 +1217,27 @@ class PlaybackEngine(
                 player.seekTo(1, nextStart)
             } else {
                 // The last episode: to its end, where the player stops and the episode is finished (STATE_ENDED).
-                seekWithCause(playerEnd(), PositionCause.SkipOutro)
+                seekWithCause(playerEnd(), cause)
             }
         } finally {
-            skippingOutro = false
+            // Inside a player callback the move to the next episode is reported only after that callback: its context
+            // stays until onTransition takes it (PR #35 review). Otherwise it was handled already, or never comes.
+            val moveQueued = next != null && currentId == id && player.currentMediaItem?.mediaId == next.toString()
+            if (!moveQueued) endMove()
         }
+    }
+
+    /** An outro skip's move to the next episode is over. */
+    private fun endMove() {
+        skippingOutro = false
+        movingUndo = null
     }
 
     private fun playerEnd(): Long = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: player.currentPosition
 
-    private fun offerUndo(undo: PendingUndo, kind: SkipKind, episodeId: Long) {
+    private fun offerUndo(undo: PendingUndo, kind: SkipKind, episodeId: Long, skippedMs: Long = 0) {
         pendingUndo = undo
-        offer.value = SkipOffer(kind, episodeId, undo.serial)
+        offer.value = SkipOffer(kind, episodeId, undo.serial, skippedMs)
         handler.postDelayed({ if (pendingUndo?.serial == undo.serial) clearUndo() }, UNDO_MS)
     }
 
@@ -1081,6 +1261,7 @@ class PlaybackEngine(
         clearUndo()
         when (undo) {
             is IntroUndo -> if (currentId == undo.episode && player.mediaItemCount > 0) seekWithCause(0, PositionCause.UndoSkip)
+            is AdUndo -> undoAd(undo)
             is OutroUndo -> {
                 // A Pause from now on wins over the play state Undo keeps (PR #33 review): Undo waits for writes.
                 val pausesBefore = pauseRequests
@@ -1099,6 +1280,9 @@ class PlaybackEngine(
             return
         }
         if (released) return
+        // M2-S5: the break that ended it plays from now on, and its record shows the Undo.
+        undo.adSpanStart?.let { disableAdSpan(id, it) }
+        markUndone(undo.record)
         if (currentId == id && player.mediaItemCount > 0) {
             // The last episode in Up Next: still loaded, stopped at its end.
             handoff.submit(persistScope) {
@@ -1118,6 +1302,13 @@ class PlaybackEngine(
         val playing = player.playWhenReady
         val started = currentId?.takeIf { it == undo.next }
         val startedWasPlayed = undo.nextPlayedBefore
+        // M2-S5: a pre-roll skipped as it started is put back with it: that break plays from now on, its record shows
+        // the Undo (read in order with the writes: the record's id arrives through them).
+        val nextAd = undo.nextAd?.takeIf { started != null && it.episode == started }
+        if (nextAd != null) {
+            disableAdSpan(nextAd.episode, nextAd.spanStart)
+            markUndone(nextAd.record)
+        }
         // The started episode's position is set back below; it isn't saved from where it is now (load would).
         holdSavesOf = started
         try {
@@ -1145,6 +1336,293 @@ class PlaybackEngine(
             holdSavesOf = null
         }
         if (currentId == id) outroKeptFor = id
+    }
+
+    // --- Ad breaks (M2-S5) ---
+
+    /** One ad skip in the making: the break, where playback was when it was skipped, and who skipped it. */
+    private class AdSkip(val span: AdSpan, val fromMs: Long, val trigger: AdSkipTrigger)
+
+    /**
+     * Reads the ad-skip settings and stored chapters of [ids] (the episode about to load and the one after it) before
+     * they reach the player, so a break at 0:00 is known when the episode starts. No fetch: stored chapters only.
+     */
+    private suspend fun rememberAds(ids: List<Long>) {
+        val read = ids.distinct().map { Triple(it, firstAdConfig(it), firstChapters(it)) }
+        adPinned = read.map { it.first }.toSet()
+        adChaptersById.keys.retainAll(adPinned)
+        for ((id, config, list) in read) {
+            adConfigById[id] = config
+            adChaptersById[id] = list
+        }
+    }
+
+    private suspend fun firstAdConfig(id: Long): AdSkipConfig = try {
+        store.adSkip(id).first()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        store.log("Episode $id: no ad-skip settings (${e.javaClass.simpleName})")
+        AdSkipConfig()
+    }
+
+    private suspend fun firstChapters(id: Long): List<Chapter> = try {
+        store.chapters(id).first()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        store.log("Episode $id: no stored chapters (${e.javaClass.simpleName})")
+        emptyList()
+    }
+
+    /** The loaded episode's breaks to skip, from its chapters, its length for the rules and its show's settings. */
+    private fun currentPlan(): List<AdSpan> {
+        val id = currentId ?: return emptyList()
+        val list = adChaptersById[id] ?: emptyList()
+        val lengthMs = durationForRules()
+        val config = adConfigById[id] ?: AdSkipConfig()
+        val cached = planFor
+        if (cached != null && cached.id == id && cached.chapters === list && cached.lengthMs == lengthMs && cached.config == config) {
+            return plan
+        }
+        planFor = PlanInputs(id, list, lengthMs, config)
+        plan = AdBreaks.plan(list, lengthMs, config)
+        // Only stored data past every chapter limit (a restored backup) gets here; it plans nothing (PR #35 review).
+        if (config.mode != AdSkipMode.Off && list.size > AdBreaks.MAX_PLANNED_CHAPTERS) {
+            store.log("Episode $id: ${list.size} stored chapters, over the limit of ${AdBreaks.MAX_PLANNED_CHAPTERS}: no ad breaks")
+        }
+        return plan
+    }
+
+    private fun currentMode(): AdSkipMode = currentId?.let { adConfigById[it]?.mode } ?: AdSkipMode.Off
+
+    /**
+     * Episode [id]'s chapters or show settings changed. Breaks that appear where playback already is never jump (late
+     * chapters, or the mode turned on during a break): that break plays, as after a seek into it. An episode waiting
+     * paused at 0:00 still skips a break there when it starts.
+     */
+    private fun adInputsChanged(id: Long) {
+        if (id != currentId || player.mediaItemCount == 0) return
+        val position = player.currentPosition
+        // The first seconds of an episode started from its beginning: its chapters are usually fetched just now.
+        val early = landedAt == null && position < LATE_START_GRACE_MS
+        if (!early && (player.playWhenReady || position > 0)) {
+            val span = AdBreaks.spanAt(currentPlan(), position)
+            if (span != null && landedAt?.let { it in span } != true) landedAt = position
+        }
+        if (early) maybeSkipAd() else updateAdNotice()
+    }
+
+    private fun isDisabled(id: Long, span: AdSpan) = adDisabled[id]?.contains(span.startMs) == true
+
+    private fun disableAdSpan(id: Long, startMs: Long) {
+        adDisabled.getOrPut(id) { mutableSetOf() } += startMs
+    }
+
+    private fun scrubbing(): Boolean {
+        val until = scrubbingUntil ?: return false
+        if (clock.elapsedRealtime() < until) return true
+        scrubbingUntil = null
+        return false
+    }
+
+    /**
+     * Our seek bar is being dragged ([active]) or let go. Meanwhile no ad or outro skip happens, so the episode doesn't
+     * jump away under the owner's finger; a drag whose end never arrives holds them [SCRUB_HOLD_MS] at most.
+     */
+    fun setScrubbing(active: Boolean) {
+        scrubbingUntil = if (active) clock.elapsedRealtime() + SCRUB_HOLD_MS else null
+    }
+
+    /**
+     * Auto-skip: playing (or starting) inside a break that the owner didn't choose to hear and didn't undo, it jumps
+     * to the break's end. A break that runs to the end of the episode, or into its outro, ends the episode like an
+     * outro skip. True when it skipped.
+     */
+    private fun maybeSkipAd(): Boolean {
+        updateAdNotice()
+        val id = currentId ?: return false
+        if (player.mediaItemCount == 0 || !player.playWhenReady || currentMode() != AdSkipMode.AutoSkip || scrubbing()) return false
+        val position = player.currentPosition
+        val span = AdBreaks.spanAt(currentPlan(), position) ?: return false
+        if (landedAt?.let { it in span } == true || isDisabled(id, span)) return false
+        if (span.endMs - position < AD_MIN_LEFT_MS) return false
+        return skipAd(id, AdSkip(span, position, AdSkipTrigger.Auto))
+    }
+
+    /**
+     * "Skip ad" on our screens: skips the break starting at [startMs] of [episodeId] if playback is in it now, in any
+     * player state (paused stays paused). Anything else (another episode, another break, one gone) is ignored.
+     */
+    fun skipAdBreak(episodeId: Long, startMs: Long) {
+        if (!isLoaded(episodeId, "skip an ad break")) return
+        val position = player.currentPosition
+        val span = AdBreaks.spanAt(currentPlan(), position)
+        if (span == null || span.startMs != startMs || isDisabled(episodeId, span)) {
+            store.log("Ignored Skip ad in episode $episodeId: playback isn't in that break")
+            return
+        }
+        skipAd(episodeId, AdSkip(span, position, AdSkipTrigger.Button))
+    }
+
+    /**
+     * Whether a jump within the loaded episode lands where it is sent: not in a stream the player can't seek in (UI2-8),
+     * where Media3 would start it over. Before the player knows (a placeholder), a jump only sets where it starts.
+     */
+    private fun canJumpInEpisode(): Boolean {
+        if (player.mediaItemCount == 0) return false
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return true
+        val window = timeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+        return window.isPlaceholder || window.isSeekable
+    }
+
+    private fun skipAd(id: Long, ad: AdSkip): Boolean {
+        if (!canJumpInEpisode()) return false
+        val lengthMs = durationForRules()
+        val outroStart = if (outroKeptFor == id) null else SkipRules.outroStart(skipsById[id] ?: ShowSkips(), lengthMs)
+        val toEnd = (lengthMs != null && ad.span.endMs >= lengthMs - AD_END_SLACK_MS) || (outroStart != null && ad.span.endMs >= outroStart)
+        if (toEnd) {
+            // Ending the episode needs the player's own length: one only the feed claims (hostile input) never ends it.
+            val playerMs = player.duration
+            if (playerMs == C.TIME_UNSET || playerMs <= 0 || skippingOutro) return false
+            skipOutro(id, ad.span.startMs, ad)
+            return true
+        }
+        val undo = AdUndo(++lastSerial, id, ad.span.startMs, markedBefore = markedPlayed)
+        // Its played mark before the jump, in order with the writes the jump makes (it may cross 98%).
+        handoff.submit(persistScope) { undo.playedBefore = store.playedNow(id) }
+        landedAt = ad.span.endMs
+        seekWithCause(ad.span.endMs, PositionCause.AdSkip)
+        undo.record = recordAdSkip(id, ad)
+        // After an outro skip, that skip's Undo stays on offer: undoing it puts this episode back as it was, switches
+        // this break off and marks its record undone (PR #35 review).
+        val moving = movingUndo
+        if (skippingOutro && moving != null && moving.next == id) {
+            moving.nextAd = undo
+        } else if (!skippingOutro) {
+            offerUndo(undo, SkipKind.Ad, id, skippedMs = (ad.span.endMs - ad.fromMs).coerceAtLeast(0))
+        }
+        updateAdNotice()
+        return true
+    }
+
+    /**
+     * Records the skip for Settings › Logs, in order with the other writes. Playback never waits for it: a record that
+     * can't be written is kept for the next write to try again (a few, in memory, while the service runs).
+     */
+    private fun recordAdSkip(id: Long, ad: AdSkip): SkipRecord {
+        val skip = SkipRecord(
+            AdSkipRecord(
+                episodeId = id,
+                at = clock.currentTimeMillis(),
+                startMs = ad.span.startMs,
+                endMs = ad.span.endMs,
+                category = ad.span.category,
+                source = ad.span.source,
+                trigger = ad.trigger,
+            ),
+        )
+        handoff.submit(persistScope) {
+            retryUnrecorded()
+            // Behind records still waiting, it waits too: the log keeps the order the skips happened in.
+            if (unrecorded.isNotEmpty() || !writeRecord(skip, firstTry = true)) keepUnrecorded(skip)
+        }
+        return skip
+    }
+
+    /** Writes [skip]'s record (and its Undo, if that came first); false when it couldn't be written. In the writes. */
+    private suspend fun writeRecord(skip: SkipRecord, firstTry: Boolean): Boolean {
+        val episode = skip.record.episodeId
+        val why = try {
+            val id = store.recordAdSkip(skip.record)
+            if (id != null) {
+                skip.id = id
+                if (!firstTry) store.log("Episode $episode: an ad skip that couldn't be recorded before is recorded now")
+                if (skip.undone) markStoredUndone(episode, id)
+                return true
+            }
+            "no library"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.javaClass.simpleName
+        }
+        if (firstTry) store.log("Episode $episode: the ad skip wasn't recorded ($why); trying again with the next write")
+        return false
+    }
+
+    /** Keeps [skip] for a later try; past the limit the oldest kept record is dropped, and the log says so. */
+    private fun keepUnrecorded(skip: SkipRecord) {
+        unrecorded.addLast(skip)
+        if (unrecorded.size > MAX_UNRECORDED_AD_SKIPS) {
+            val dropped = unrecorded.removeFirst()
+            store.log("Episode ${dropped.record.episodeId}: an ad skip that couldn't be recorded was dropped (${unrecorded.size} still waiting)")
+        }
+    }
+
+    /** Writes the records kept after a failure, oldest first, until one fails again. In the writes. */
+    private suspend fun retryUnrecorded() {
+        while (unrecorded.isNotEmpty()) {
+            if (!writeRecord(unrecorded.first(), firstTry = false)) return
+            unrecorded.removeFirst()
+        }
+    }
+
+    /** The owner undid the skip [skip] records: its row says so, now or when a later try writes it. */
+    private fun markUndone(skip: SkipRecord?) {
+        if (skip == null) return
+        handoff.submit(persistScope) {
+            retryUnrecorded()
+            val id = skip.id
+            if (id != null) markStoredUndone(skip.record.episodeId, id) else skip.undone = true
+        }
+    }
+
+    private suspend fun markStoredUndone(episode: Long, recordId: Long) {
+        try {
+            store.markAdSkipUndone(recordId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            store.log("Episode $episode: an ad skip's Undo wasn't recorded (${e.javaClass.simpleName})")
+        }
+    }
+
+    /** Undo of an ad skip within the episode: back to the break's start, which plays from now on in this episode. */
+    private fun undoAd(undo: AdUndo) {
+        val id = undo.episode
+        if (currentId != id || player.mediaItemCount == 0) return
+        disableAdSpan(id, undo.spanStart)
+        val markedByJump = markedPlayed && !undo.markedBefore
+        markedPlayed = undo.markedBefore
+        handoff.submit(persistScope) {
+            // Marked played by the jump (past 98%): unplayed again, as it was.
+            if (markedByJump && undo.playedBefore == false) store.markUnplayed(id)
+        }
+        markUndone(undo.record)
+        seekWithCause(undo.spanStart, PositionCause.UndoSkip)
+        updateAdNotice()
+    }
+
+    /**
+     * The break "Skip ad" would skip now: in Skip button mode any break playback is in; in Auto-skip mode one the owner
+     * chose to hear (a seek or a resume into it). Never one the owner undid, and nothing in mode Off.
+     */
+    private fun updateAdNotice() {
+        val id = currentId
+        val mode = currentMode()
+        val notice = if (id == null || player.mediaItemCount == 0 || mode == AdSkipMode.Off || !canJumpInEpisode()) {
+            null
+        } else {
+            val span = AdBreaks.spanAt(currentPlan(), player.currentPosition)
+            when {
+                span == null || isDisabled(id, span) -> null
+                mode == AdSkipMode.AutoSkip && landedAt?.let { it in span } != true -> null
+                else -> AdBreakNotice(id, span.startMs, span.endMs, span.category)
+            }
+        }
+        if (adNow.value != notice) adNow.value = notice
     }
 
     // --- Episode boundaries ---
@@ -1228,7 +1706,20 @@ class PlaybackEngine(
             endedNaturally -> armIntro(newId, saved)
             else -> armIntro(newId, player.currentPosition)
         }
-        if (player.playWhenReady) maybeSkipIntro()
+        // M2-S5: like the intro, a break at its start is skipped; a resume or an explicit position plays the break there.
+        landedAt = when {
+            explicitStart -> player.currentPosition
+            endedNaturally -> saved.takeIf { it > 0 }
+            else -> player.currentPosition.takeIf { it > 0 }
+        }
+        if (player.playWhenReady) {
+            maybeSkipIntro()
+            maybeSkipAd()
+        } else {
+            updateAdNotice()
+        }
+        // An outro skip's move to this episode (reported now, or after the callback that made it) is over.
+        endMove()
     }
 
     /**
@@ -1268,7 +1759,11 @@ class PlaybackEngine(
         val position = player.currentPosition
         val duration = durationForRules()
         lastSaveAt = clock.elapsedRealtime()
-        val write = handoff.submit(on) { store.savePosition(id, position, duration) }
+        val write = handoff.submit(on) {
+            store.savePosition(id, position, duration)
+            // M2-S5: ad-skip records that couldn't be written yet get another try, after the position.
+            retryUnrecorded()
+        }
         checkNearlyFinished(id, position, duration)
         return write
     }
@@ -1287,7 +1782,7 @@ class PlaybackEngine(
     }
 
     private fun seekWithCause(positionMs: Long, cause: PositionCause) {
-        pendingCause = cause
+        pendingCauses.addLast(cause)
         player.seekTo(positionMs)
     }
 
@@ -1348,7 +1843,9 @@ class PlaybackEngine(
                     currentId?.let { logPosition(it, previous.positionMs, player.currentPosition, PositionCause.Unexplained) }
                 }
                 resample()
-                if (previous != null && maybeSkipOutro(previous.positionMs, player.currentPosition)) {
+                // After a scrub hold, the outro's crossing counts from the last tick the hold didn't suppress.
+                val outroFrom = outroFromMs ?: previous?.positionMs
+                if (maybeSkipAd() || (outroFrom != null && maybeSkipOutro(outroFrom, player.currentPosition))) {
                     stepSleepTimer(now)
                     ensureTicking()
                     return
@@ -1406,8 +1903,9 @@ class PlaybackEngine(
                     scope.launch { switchToFile() }
                 }
             } else if (id != null) {
-                // M2-S3: the episode starts playing; still at its start, it skips its intro (once).
+                // M2-S3: the episode starts playing; still at its start, it skips its intro (once). M2-S5: then a break.
                 maybeSkipIntro()
+                maybeSkipAd()
                 scope.launch { store.appendAction(id, EpisodeActionKind.Play, player.currentPosition, null) }
             }
         }
@@ -1451,6 +1949,9 @@ class PlaybackEngine(
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             // A jump moves the position without audio: the silence watch starts again from here.
             silence.reset()
+            // The outro crossing a scrub hold kept counts from where playback went, not from before the jump.
+            outroFromMs = null
+            val cause = pendingCauses.removeFirstOrNull()
             val id = currentId
             val left = oldPosition.mediaItem?.mediaId
             if (!rebuilding && id != null && left == id.toString() && newPosition.mediaItem?.mediaId != left &&
@@ -1466,9 +1967,13 @@ class PlaybackEngine(
             if (!rebuilding && id != null && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
                 when (reason) {
                     Player.DISCONTINUITY_REASON_SEEK -> {
-                        logPosition(id, oldPosition.positionMs, newPosition.positionMs, pendingCause ?: PositionCause.Seek)
+                        logPosition(id, oldPosition.positionMs, newPosition.positionMs, cause ?: PositionCause.Seek)
                         // Any seek before the episode starts (a seek to 0 too) means it doesn't start from the top.
                         introArmed = null
+                        // M2-S5: a break where a seek lands plays (the owner chose to hear it, or our jump landed
+                        // there: no chains of jumps). An intro skip and a rewind after a pause are ours and choose
+                        // nothing: one that lands in a break skips it.
+                        if (cause != PositionCause.SkipIntro && cause != PositionCause.RewindAfterPause) landedAt = newPosition.positionMs
                         // A seek (never our own reload, which rebuilds) makes a spot that recovered before worth
                         // reloading again if the sound drops there.
                         silentReloadAt = null
@@ -1485,9 +1990,9 @@ class PlaybackEngine(
                         logPosition(id, oldPosition.positionMs, newPosition.positionMs, PositionCause.Player)
                 }
             }
-            pendingCause = null
             resample()
             updateChapter()
+            updateAdNotice()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1574,6 +2079,27 @@ class PlaybackEngine(
 
         /** M2-S3: how long a skip's Undo is offered. */
         const val UNDO_MS = 10_000L
+
+        /** M2-S5: a scrub of our seek bar holds ad and outro skips at most this long, if its end never comes. */
+        const val SCRUB_HOLD_MS = 30_000L
+
+        /** M2-S5: less than this left of a break, auto-skip lets it play out. */
+        const val AD_MIN_LEFT_MS = 1_000L
+
+        /** M2-S5: a break ending this close to the episode's end runs to its end. */
+        const val AD_END_SLACK_MS = 1_000L
+
+        /**
+         * M2-S5: chapters or a mode that arrive this early in an episode started from its beginning still skip the break
+         * there (the chapters are usually fetched as the episode starts); later ones let it play.
+         */
+        const val LATE_START_GRACE_MS = 5_000L
+
+        /** M2-S5: ad-skip records that couldn't be written are kept for a retry, this many at most (the newest). */
+        const val MAX_UNRECORDED_AD_SKIPS = 20
+
+        /** M2-S5: undone breaks are remembered for this many episodes. */
+        const val MAX_DISABLED_EPISODES = 50
 
         /**
          * An episode armed at 0:00 (see armIntro) still skips its intro when the play callback finds it this far in:

@@ -32,6 +32,10 @@ import us.dikarya.podplayer.core.data.openDatabase
 import us.dikarya.podplayer.core.data.parsedFeed
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
+import us.dikarya.podplayer.core.model.AdSkipRecord
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.core.model.PositionChange
 
@@ -101,9 +105,45 @@ class LogExportTest {
         assertTrue(text, "Couldn't reach https://feeds.example.com/x" in text)
         assertTrue(text, "HTTP 403 from https://cdn.example.com/1.mp3" in text)
         assertTrue(text, "SkipBack" in text && "1:10" in text && "0:55" in text)
-        for (heading in listOf(LogExport.APP_HEADING, LogExport.CRASH_HEADING, LogExport.REFRESH_HEADING, LogExport.DOWNLOAD_HEADING, LogExport.POSITION_HEADING)) {
+        for (heading in listOf(LogExport.APP_HEADING, LogExport.CRASH_HEADING, LogExport.REFRESH_HEADING, LogExport.DOWNLOAD_HEADING, LogExport.POSITION_HEADING, LogExport.AD_SKIP_HEADING)) {
             assertTrue("missing $heading", heading in text)
         }
+    }
+
+    /** M2-S5 (PR #35 review): the Skips log is exported too, with its kind, source, trigger and Undo. */
+    @Test
+    fun theExportHoldsTheAdSkipLog() = runBlocking {
+        val auto = repos.logs.addAdSkip(
+            AdSkipRecord(episodeId = episodeId, at = 0, startMs = 300_000, endMs = 392_000, category = BreakCategory.PaidAd, source = BreakSource.Chapter, trigger = AdSkipTrigger.Auto),
+        )
+        clock.advance(5_000)
+        val undoneAt = clock()
+        repos.logs.markAdSkipUndone(auto)
+        clock.advance(60_000)
+        repos.logs.addAdSkip(
+            AdSkipRecord(episodeId = episodeId, at = 0, startMs = 600_000, endMs = 660_000, category = BreakCategory.CrossPromo, source = BreakSource.Chapter, trigger = AdSkipTrigger.Button),
+        )
+
+        val text = export()
+
+        val section = text.substringAfter(LogExport.AD_SKIP_HEADING, missingDelimiterValue = "")
+        assertTrue("missing ${LogExport.AD_SKIP_HEADING}:\n$text", section.isNotEmpty())
+        val lines = section.lines().filter { "episode $episodeId:" in it }
+        assertEquals(text, 2, lines.size)
+        val undone = lines.single { "PaidAd" in it }
+        assertTrue(undone, "5:00 -> 6:32" in undone && "Chapter" in undone && "Auto" in undone)
+        assertTrue(undone, "undone ${LogExport.stamp(undoneAt)}" in undone)
+        val button = lines.single { "CrossPromo" in it }
+        assertTrue(button, "10:00 -> 11:00" in button && "Button" in button && "undone" !in button)
+    }
+
+    @Test
+    fun withTheLibraryClosedTheAdSkipLogSaysSo() {
+        val out = ByteArrayOutputStream()
+        runBlocking { LogExport(log, { crashDir }, { null }, "t", clock).writeTo(out) }
+        val text = out.toString(Charsets.UTF_8.name())
+        assertTrue(text, LogExport.AD_SKIP_HEADING in text)
+        assertTrue(text, text.substringAfter(LogExport.AD_SKIP_HEADING).trimStart().startsWith("(The library couldn't be opened.)"))
     }
 
     @Test

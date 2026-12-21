@@ -15,6 +15,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ShowSkips
 
@@ -73,6 +75,12 @@ class CommandMatrixTest {
         // M2-S3: Undo of the skip on offer (an intro or an outro skip, where the state made one), and a stale one.
         "undoSkip" to { it.undoSkip(it.skipNotice.value?.serial ?: 1) },
         "undoStaleSkip" to { it.undoSkip(-1) },
+        // M2-S5: Skip ad (the break playing, another one, another episode's) and the seek bar's scrub signal.
+        "skipAdBreak" to { it.skipAdBreak(1, it.adBreak.value?.startMs ?: 4_000) },
+        "skipOtherAdBreak" to { it.skipAdBreak(1, 99_000) },
+        "skipAdBreakOfAnotherEpisode" to { it.skipAdBreak(2, 4_000) },
+        "scrubStart" to { it.setScrubbing(true) },
+        "scrubEnd" to { it.setScrubbing(false) },
     )
 
     /** Puts a fresh [h] into [state]. Setup can fail too (an error that never comes): the caller releases [h]. */
@@ -80,9 +88,11 @@ class CommandMatrixTest {
         h.store.add(1, durationMs = 20_000)
         h.store.add(2)
         h.store.add(3, durationMs = 10_000)
-        h.store.setChapters(1, listOf(Chapter(0, title = "One"), Chapter(8_000, title = "Two"), Chapter(12_000, title = "Three")))
+        // "Sponsor" is an 11 s ad break (4-15 s), auto-skipped (M2-S5).
+        h.store.setChapters(1, listOf(Chapter(0, title = "One"), Chapter(4_000, title = "Sponsor"), Chapter(15_000, title = "Three")))
         // Intro and outro skips on, so every command also meets an episode that skipped (M2-S3).
         h.store.setSkips(1, ShowSkips(introSeconds = 2, outroSeconds = 3))
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
         when (state) {
             State.NothingLoaded -> h.start()
             State.LoadedNotStarted -> {

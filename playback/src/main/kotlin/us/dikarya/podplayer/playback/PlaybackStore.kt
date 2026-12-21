@@ -12,6 +12,8 @@ import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -174,4 +176,16 @@ interface PlaybackStore {
 
     /** M2-S3: the intro and outro skips of [id]'s show (none for an unknown episode), as they change. */
     fun skips(id: Long): Flow<ShowSkips> = flowOf(ShowSkips())
+
+    /**
+     * M2-S5: the ad-skip mode of [id]'s show (its own, else the global default) and the switched-on categories, as
+     * they change. Off for an unknown episode.
+     */
+    fun adSkip(id: Long): Flow<AdSkipConfig> = flowOf(AdSkipConfig())
+
+    /** M2-S5: records one ad skip for Settings › Logs; its id, or null when it couldn't be stored. */
+    suspend fun recordAdSkip(skip: AdSkipRecord): Long? = null
+
+    /** M2-S5: the owner undid ad skip [recordId]. */
+    suspend fun markAdSkipUndone(recordId: Long) = Unit
 }

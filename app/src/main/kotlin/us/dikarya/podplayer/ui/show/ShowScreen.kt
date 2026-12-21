@@ -71,6 +71,7 @@ import us.dikarya.podplayer.ui.browse.textRoom
 import us.dikarya.podplayer.ui.player.speedText
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.feed.notes.RichStyle
+import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
 import kotlin.math.roundToInt
@@ -142,6 +143,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                     LoudnessPicker(state.loudness, viewModel::setLoudness)
                     SkipPicker(R.string.show_skip_intro, state.skips.introSeconds, viewModel::setIntroSkip)
                     SkipPicker(R.string.show_skip_outro, state.skips.outroSeconds, viewModel::setOutroSkip)
+                    AdSkipPicker(state.adSkipMode, state.defaultAdSkipMode, viewModel::setAdSkipMode)
                     IconButton(onClick = viewModel::refresh) {
                         Icon(painterResource(R.drawable.ic_refresh), contentDescription = stringResource(R.string.action_refresh_show))
                     }
@@ -341,6 +343,44 @@ private fun SkipPicker(@StringRes label: Int, seconds: Int, onChange: (Int) -> U
         }
     }
 }
+
+@Composable
+internal fun adSkipModeText(mode: AdSkipMode): String = stringResource(
+    when (mode) {
+        AdSkipMode.Off -> R.string.ad_skip_off
+        AdSkipMode.SkipButton -> R.string.ad_skip_button
+        AdSkipMode.AutoSkip -> R.string.ad_skip_auto
+    },
+)
+
+/**
+ * M2-S5: a show's ad skipping: the default from Settings (named, so the owner sees what it is), Off, a Skip button
+ * during breaks, or skipping them automatically. Breaks come from the show's own ad chapters.
+ */
+@Composable
+private fun AdSkipPicker(mode: AdSkipMode?, default: AdSkipMode, onChange: (AdSkipMode?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val defaultText = stringResource(R.string.ad_skip_default, adSkipModeText(default))
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.testTag(TAG_AD_SKIP_PICKER)) {
+            Text(stringResource(R.string.show_ad_skip, if (mode == null) defaultText else adSkipModeText(mode)))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            (listOf<AdSkipMode?>(null) + AdSkipMode.entries).forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(if (choice == null) defaultText else adSkipModeText(choice)) },
+                    leadingIcon = { RadioButton(selected = choice == mode, onClick = null) },
+                    onClick = {
+                        open = false
+                        onChange(choice)
+                    },
+                )
+            }
+        }
+    }
+}
+
+internal const val TAG_AD_SKIP_PICKER = "ad_skip_picker"
 
 /** Unsubscribing failed: the page stayed; say so, with Try again. */
 @Composable

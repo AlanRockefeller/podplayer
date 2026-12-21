@@ -83,8 +83,11 @@ enum class PositionCause {
     /** The show's outro was reached, so the episode ended there and the next one started (M2-S3). */
     SkipOutro,
 
-    /** The owner undid a skip: back to where it began (M2-S3). */
+    /** The owner undid a skip: back to where it began (M2-S3; M2-S5's ad Undo too). */
     UndoSkip,
+
+    /** An ad break was skipped: by Auto-skip, or the owner's "Skip ad" (M2-S5). */
+    AdSkip,
 }
 
 /** One row of the position log. [episodeId] has no foreign key: the log outlives an unsubscribe. */

@@ -29,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.imagesandbox.ArtworkBitmaps
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.net.NetConfig
 import us.dikarya.podplayer.core.net.NetGate
 
@@ -98,7 +99,7 @@ class PlaybackServiceTest {
     /** M2-S3: a skip's Undo offer travels to our screens in the session extras and back out unchanged. */
     @Test
     fun aSkipOfferRoundTripsThroughTheSessionExtras() {
-        for (offer in listOf(SkipOffer(SkipKind.Intro, 7, 3), SkipOffer(SkipKind.Outro, 12, 99))) {
+        for (offer in listOf(SkipOffer(SkipKind.Intro, 7, 3), SkipOffer(SkipKind.Outro, 12, 99), SkipOffer(SkipKind.Ad, 4, 5, skippedMs = 92_000))) {
             assertEquals(offer, PlaybackService.skipOfferFrom(PlaybackService.skipExtras(offer)))
         }
         assertNull(PlaybackService.skipOfferFrom(PlaybackService.skipExtras(null)))
@@ -108,6 +109,19 @@ class PlaybackServiceTest {
             putLong(PlaybackService.EXTRA_SKIP_SERIAL, 1)
         }
         assertNull("an unknown kind is no offer", PlaybackService.skipOfferFrom(junk))
+    }
+
+    /** M2-S5: the break "Skip ad" would skip travels the same way; anything malformed is no break. */
+    @Test
+    fun anAdBreakRoundTripsThroughTheSessionExtras() {
+        val notice = AdBreakNotice(3, 300_000, 392_000, BreakCategory.CrossPromo)
+        assertEquals(notice, PlaybackService.adBreakFrom(PlaybackService.adBreakExtras(notice)))
+        assertNull(PlaybackService.adBreakFrom(PlaybackService.adBreakExtras(null)))
+        assertNull("no break in other extras", PlaybackService.adBreakFrom(PlaybackService.sleepExtras(SleepTimerState.Off)))
+        val junk = PlaybackService.adBreakExtras(notice).apply { putString(PlaybackService.EXTRA_AD_CATEGORY, "Weather") }
+        assertNull("an unknown category is no break", PlaybackService.adBreakFrom(junk))
+        val backwards = PlaybackService.adBreakExtras(notice).apply { putLong(PlaybackService.EXTRA_AD_END, 1) }
+        assertNull("an end before the start is no break", PlaybackService.adBreakFrom(backwards))
     }
 
     @Test

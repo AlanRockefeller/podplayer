@@ -47,6 +47,8 @@ import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.ui.browse.CenteredMessage
 import us.dikarya.podplayer.ui.browse.Loading
@@ -60,6 +62,7 @@ fun logExportAuthority(context: Context) = "${context.packageName}.logexport"
 private fun LogTab.label(): Int = when (this) {
     LogTab.App -> R.string.logs_tab_app
     LogTab.Playback -> R.string.logs_tab_playback
+    LogTab.Skips -> R.string.logs_tab_skips
     LogTab.Downloads -> R.string.logs_tab_downloads
     LogTab.Refresh -> R.string.logs_tab_refresh
     LogTab.Crashes -> R.string.logs_tab_crashes
@@ -82,6 +85,15 @@ private fun PositionCause.label(): Int = when (this) {
     PositionCause.SkipIntro -> R.string.logs_cause_skip_intro
     PositionCause.SkipOutro -> R.string.logs_cause_skip_outro
     PositionCause.UndoSkip -> R.string.logs_cause_undo_skip
+    PositionCause.AdSkip -> R.string.logs_cause_ad_skip
+}
+
+@StringRes
+private fun BreakCategory.label(): Int = when (this) {
+    BreakCategory.PaidAd -> R.string.ad_category_paid
+    BreakCategory.CrossPromo -> R.string.ad_category_promo
+    BreakCategory.CreatorAppeal -> R.string.ad_category_appeal
+    BreakCategory.IntroOutro -> R.string.ad_category_intro_outro
 }
 
 @StringRes
@@ -178,7 +190,18 @@ private fun Entry(entry: LogEntry, tab: LogTab) {
         val cause = entry.cause
         val event = entry.downloadEvent
         val outcome = entry.refreshOutcome
+        val adSkip = entry.adSkip
         when {
+            adSkip != null -> {
+                val how = if (adSkip.trigger == AdSkipTrigger.Auto) R.string.logs_ad_skipped_auto else R.string.logs_ad_skipped_button
+                Text(stringResource(how), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    stringResource(R.string.logs_ad_break, clockText(adSkip.startMs), clockText(adSkip.endMs), stringResource(adSkip.category.label())),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                )
+                adSkip.undoneAt?.let { Text(stringResource(R.string.logs_ad_undone, formatTime(context, it)), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary) }
+            }
             cause != null -> {
                 val source = stringResource(if (entry.streaming == true) R.string.logs_from_stream else R.string.logs_from_file)
                 Text(stringResource(cause.label()), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)

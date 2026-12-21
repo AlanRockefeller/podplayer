@@ -32,6 +32,7 @@ import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.Feed
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackRecord
+import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
@@ -63,6 +64,9 @@ data class ShowUiState(
     val loudness: ShowLoudness = ShowLoudness(),
     /** M2-S3: the show's intro and outro skips. */
     val skips: ShowSkips = ShowSkips(),
+    /** M2-S5: the show's own ad-skip mode, or null for [defaultAdSkipMode]. */
+    val adSkipMode: AdSkipMode? = null,
+    val defaultAdSkipMode: AdSkipMode = AdSkipMode.Off,
 )
 
 /** A show's page (SPEC §12): its episodes, sort, per-show speed, refresh and unsubscribe. */
@@ -81,7 +85,11 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
         val autoDownload: Boolean,
         val loudness: ShowLoudness,
         val skips: ShowSkips,
+        val adSkipMode: AdSkipMode?,
+        val defaultAdSkipMode: AdSkipMode,
     )
+
+    private class ShowPrefs(val auto: Boolean, val loudness: ShowLoudness, val skips: ShowSkips, val adSkipMode: AdSkipMode?, val defaultAdSkipMode: AdSkipMode)
 
     private fun header(repos: Repositories) = combine(
         repos.feeds.feed(feedId),
@@ -90,8 +98,17 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
             .flowOn(Dispatchers.Default),
         repos.feedSettings.speed(feedId),
         deps.settings.playback,
-        combine(repos.feedSettings.autoDownload(feedId), repos.feedSettings.loudness(feedId), repos.feedSettings.skips(feedId), ::Triple),
-    ) { feed, description, speed, global, (auto, loudness, skips) -> Header(feed, description, speed, global, auto, loudness, skips) }
+        combine(
+            repos.feedSettings.autoDownload(feedId),
+            repos.feedSettings.loudness(feedId),
+            repos.feedSettings.skips(feedId),
+            repos.feedSettings.adSkipMode(feedId),
+            deps.settings.adSkip.map { it.defaultMode }.distinctUntilChanged(),
+            ::ShowPrefs,
+        ),
+    ) { feed, description, speed, global, prefs ->
+        Header(feed, description, speed, global, prefs.auto, prefs.loudness, prefs.skips, prefs.adSkipMode, prefs.defaultAdSkipMode)
+    }
 
     val state: StateFlow<ShowUiState> = deps.withRepositories(ShowUiState(loading = false, gone = true)) { repos ->
         val rows = combine(
@@ -123,6 +140,8 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
                 online = online,
                 loudness = header.loudness,
                 skips = header.skips,
+                adSkipMode = header.adSkipMode,
+                defaultAdSkipMode = header.defaultAdSkipMode,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), ShowUiState())
@@ -168,6 +187,11 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
 
     /** M2-S3: the seconds before the end where this show's episodes count as ended (0: none, up to 5 min). */
     fun setOutroSkip(seconds: Int) = changeSkips { it.copy(outroSeconds = seconds) }
+
+    /** M2-S5: this show's ad-skip mode; null goes back to the default in Settings. Playback follows the stored setting. */
+    fun setAdSkipMode(mode: AdSkipMode?) {
+        actions.writes.launch(viewModelScope, "Show ad skipping") { deps.repositories()?.feedSettings?.setAdSkipMode(feedId, mode) }
+    }
 
     private fun changeSkips(change: (ShowSkips) -> ShowSkips) {
         actions.writes.launch(viewModelScope, "Show skips") { deps.repositories()?.feedSettings?.updateSkips(feedId, change) }

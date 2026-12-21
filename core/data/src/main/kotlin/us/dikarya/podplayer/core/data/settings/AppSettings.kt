@@ -19,6 +19,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import java.io.IOException
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipSettings
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -181,6 +184,29 @@ class AppSettings(private val store: DataStore<Preferences>) {
 
     suspend fun setLevelLoudness(on: Boolean) {
         store.edit { it[LEVEL_LOUDNESS] = on }
+    }
+
+    /**
+     * M2-S5: ad skipping's global settings (Settings › Playback): the mode of shows with none of their own (Off by
+     * default) and one switch per category. A mode this version doesn't know reads as Off.
+     */
+    val adSkip: Flow<AdSkipSettings> = data
+        .map { prefs ->
+            AdSkipSettings(
+                defaultMode = AdSkipMode.fromStored(prefs.read<String>(AD_SKIP_DEFAULT_MODE)) ?: AdSkipMode.Off,
+                categories = BreakCategory.entries.filter { category ->
+                    prefs.read<Boolean>(adSkipCategoryKey(category)) ?: (category in AdSkipSettings.DEFAULT_CATEGORIES)
+                }.toSet(),
+            )
+        }
+        .distinctUntilChanged()
+
+    suspend fun setAdSkipDefaultMode(mode: AdSkipMode) {
+        store.edit { it[AD_SKIP_DEFAULT_MODE] = mode.name }
+    }
+
+    suspend fun setAdSkipCategory(category: BreakCategory, on: Boolean) {
+        store.edit { it[adSkipCategoryKey(category)] = on }
     }
 
     /** Background refresh intervals, normalized on read. */
@@ -357,6 +383,10 @@ class AppSettings(private val store: DataStore<Preferences>) {
         private val CLEAN_UP_UNPLAYED_DAYS = intPreferencesKey("clean_up_unplayed_days")
         private val KEEP_STARRED_DOWNLOADED = booleanPreferencesKey("keep_starred_downloaded")
         private val LEVEL_LOUDNESS = booleanPreferencesKey("level_loudness")
+        private val AD_SKIP_DEFAULT_MODE = stringPreferencesKey("ad_skip_default_mode")
+
+        /** One key per category, by its name (renaming a category needs these keys moved). */
+        private fun adSkipCategoryKey(category: BreakCategory) = booleanPreferencesKey("ad_skip_category_" + category.name)
 
         /**
          * Decimal gigabytes, the unit Android shows sizes in ("35 GB free"): a 10 GB limit reads "10 GB", not the

@@ -8,7 +8,6 @@ package us.dikarya.podplayer.playback
 
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
 import kotlinx.coroutines.awaitCancellation
@@ -20,10 +19,16 @@ import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.PositionCause
 
-/** M2-S1: chapter jumps in every player state, the cause they are logged with, and the session's metadata. */
+/**
+ * M2-S1: chapter jumps in every player state, the cause they are logged with, and the session's metadata. On a clock
+ * only the test moves ([manualClock]): on Media3's auto-advancing clock a playing player ran on past a jump's target
+ * before the test read it (CI, PR #35: 13.2 s after a jump to 12 s).
+ */
 @RunWith(AndroidJUnit4::class)
 class ChapterPlaybackTest {
     private enum class State { LoadedNotStarted, Buffering, Playing, Paused, Ended, Error }
+
+    private fun harness() = Harness(clock = manualClock())
 
     private val chapters = listOf(Chapter(0, title = "Intro"), Chapter(5_000, title = "Main"), Chapter(12_000, title = "Outro"))
 
@@ -46,7 +51,7 @@ class ChapterPlaybackTest {
             State.Playing, State.Paused -> {
                 h.start()
                 h.engine.playEpisode(1)
-                run(h.player).untilPositionAtLeast(1_000)
+                h.advanceUntil { h.player.currentPosition >= 1_000 }
                 if (state == State.Paused) h.engine.sessionPlayer.pause()
                 idle()
             }
@@ -55,14 +60,14 @@ class ChapterPlaybackTest {
                 h.start()
                 h.engine.playEpisode(1)
                 h.engine.sessionPlayer.seekTo(19_500)
-                run(h.player).untilPlayWhenReadyIs(false)
+                h.advanceUntil { !h.player.playWhenReady }
                 idle()
             }
             State.Error -> {
                 h.sources.brokenStreams += 1L
                 h.start()
                 h.engine.playEpisode(1)
-                run(h.player).untilPlayerError()
+                h.advanceUntil { h.player.playerError != null }
                 idle()
             }
         }
@@ -72,7 +77,7 @@ class ChapterPlaybackTest {
     fun aChapterJumpWorksInEveryStateAndIsLoggedAsAChapterJump() {
         val failures = mutableListOf<String>()
         for (state in State.entries) {
-            val h = Harness()
+            val h = harness()
             try {
                 enter(h, state)
                 h.store.positionLog.clear()
@@ -94,7 +99,7 @@ class ChapterPlaybackTest {
 
     @Test
     fun aJumpForAnEpisodeThatIsntLoadedDoesNothing() {
-        val h = Harness()
+        val h = harness()
         try {
             enter(h, State.Paused)
             val before = h.player.currentPosition
@@ -113,7 +118,7 @@ class ChapterPlaybackTest {
 
     @Test
     fun nextAndPreviousChapter() {
-        val h = Harness()
+        val h = harness()
         try {
             enter(h, State.LoadedNotStarted)
             h.engine.jumpToChapter(1, 6_000)
@@ -147,7 +152,7 @@ class ChapterPlaybackTest {
     fun storedChaptersDontWaitForTheLoad() {
         val loads: List<suspend (Long) -> Unit> = listOf({ awaitCancellation() }, { throw IllegalStateException("no") })
         for (load in loads) {
-            val h = Harness()
+            val h = harness()
             try {
                 h.store.chapterLoad = load
                 enter(h, State.LoadedNotStarted)
@@ -170,7 +175,7 @@ class ChapterPlaybackTest {
 
     @Test
     fun onlyTheLoadedEpisodeLoadsItsChapters() {
-        val h = Harness()
+        val h = harness()
         try {
             enter(h, State.Paused)
             assertEquals("the next episode, loaded in the player too, isn't asked for", listOf(1L), h.store.chapterLoads.distinct())
@@ -214,7 +219,7 @@ class ChapterPlaybackTest {
 
     @Test
     fun metadataEventsCarryTheChapter() {
-        val h = Harness()
+        val h = harness()
         try {
             enter(h, State.LoadedNotStarted)
             val seen = mutableListOf<MediaMetadata>()
@@ -238,7 +243,7 @@ class ChapterPlaybackTest {
      */
     @Test
     fun aChapterChangeWhilePausedReachesOnEventsListeners() {
-        val h = Harness()
+        val h = harness()
         try {
             enter(h, State.Paused)
             val seen = mutableListOf<String?>()

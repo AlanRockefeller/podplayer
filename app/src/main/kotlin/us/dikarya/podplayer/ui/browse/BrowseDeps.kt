@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.flowOf
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.data.settings.AppSettings
+import us.dikarya.podplayer.core.jobs.audio.SoundCapturer
+import us.dikarya.podplayer.core.model.SoundCaptureResult
 import us.dikarya.podplayer.playback.PlaybackControls
 import us.dikarya.podplayer.ui.discover.AppleSearch
 import us.dikarya.podplayer.ui.discover.FeedPreviewer
@@ -65,6 +67,10 @@ class BrowseDeps(
     val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** M2-S1: loads one episode's chapters if due (the feed's file through the gate); returns at once. */
     val loadChapters: (episodeId: Long) -> Unit = {},
+    /** M2-S6: decodes the 10 s around a position of a downloaded episode, for "Mark ad sound". */
+    val captureSound: SoundCapturer = SoundCapturer { _, _ -> SoundCaptureResult.NotDownloaded },
+    /** M2-S6: a sound was saved; its show's downloads are searched for it in the background. */
+    val soundSaved: () -> Unit = {},
 ) {
     /**
      * [block] over the open library, or [closed] while the library is closed (DataLayer). It keeps following the

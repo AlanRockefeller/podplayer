@@ -101,8 +101,9 @@ object SoundTemplateRules {
 
     /**
      * The normalized cross-correlation a match needs. Tuned on the synthetic episodes in TemplateMatcherTest: the chime
-     * scores 0.9 and up at any volume and about 0.75 at 3 % speed; speech-like audio, noise and another chime stay
-     * under 0.45. M2-S7 raises it per sound after corrections.
+     * in a pause scores about 0.92 and up from -14 dB to +6 dB, about 0.87 at 3 % faster or slower, and about 0.75 over
+     * continuing talk; speech-like audio, noise and another chime stay near 0.3 (the tests require under 0.45). Real
+     * shows may need it tuned: the Developer screen lists every match with its score.
      */
     const val MATCH_THRESHOLD = 0.6f
 

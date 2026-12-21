@@ -4,14 +4,15 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 to S5 done, S6 in progress, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 to S6 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
 - M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
 - M2-S3 (skip intro and outro) done on branch `m2-s3-skip-intro-outro`; schema is v10.
 - M2-S4 (inbox on Home: dismiss, swipe, Dismiss all) done on branch `m2-s4-home-triage`; schema is v11.
 - M2-S5 (ad skipping: modes and publisher ad chapters) done on branch `m2-s5-ad-modes-chapters`; schema is v12.
-- Next: M2-S6 and M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
+- M2-S6 (sound templates: capture and matching) done on branch `m2-s6-sound-templates`; schema is v13.
+- Next: M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -66,6 +67,83 @@ M2-S2 findings above. Every rule gets a test before its code.
    Delete; the Developer screen lists scans (CPU seconds per hour of audio) and matches with their scores.
 8. Tests per step, view-model and Compose tests, accessibility-audit cases; `./gradlew check`; PROGRESS; branch
    `m2-s6-sound-templates`; PR.
+
+- Done: all eight steps.
+  - `:core:model`: `SoundTemplates.kt` (`SoundTemplate`, `NewSoundTemplate`, `SoundMatch`, `SoundScan`,
+    `CapturedSound`, `SoundCaptureResult`, `SoundTemplateRules`, `SoundPcm` 16-bit little-endian storage).
+  - `:core:jobs` `audio/`, Android-free except the scanner's CPU clock: `Fft.kt` (own radix-2 complex FFT and a real
+    FFT through a half-size complex one), `LogMel.kt` (HTK mel filter bank, streaming `LogMelSpectrogram`: 512-sample
+    Hann window, 20 ms hop, 32 bands 100 to 7,600 Hz, natural log over a floor), `TemplateMatcher.kt` (normalized
+    cross-correlation of each sound's zero-mean log-mel patch against a running window of frames, peak picking with
+    one sound length of suppression, best 100 per sound, multiply-add counter, silent windows skipped).
+    `PcmReader.read(..., startUs, endUs)` seeks through the extractor's seek map (constant-bitrate seeking on for MP3s
+    without a seek table), else decodes from the start and drops what comes before, and stops at `endUs`.
+    `SoundCapture` (the 10 s window of a finished download, 16 kHz mono), `SoundScanner` (every pending sound of a
+    download in one decode; thread CPU time and audio length stored per scan), `SoundScanWorker` (unique chain
+    "sound-scan", battery not low, never fails), queued after each download, after a sound is saved, at start-up and
+    with housekeeping. `AudioThread`: loudness and sound scans now share one background-priority thread, so two decodes
+    never run together.
+  - `:core:data`: schema v13 (`sound_templates` gone with the show; `sound_scans` and `sound_matches` per download copy
+    and sound, gone with either), `V12_TO_V13`, the two new enum columns in the restore checks,
+    `SoundTemplateRepository` (add with the 20-sound and 1–4 s checks, list, delete, pending scans newest first,
+    `storeScan` only while that copy is the finished download, matches of the current copy, Developer lists).
+  - `:app`: "Mark ad sound" on the full player opens a screen (route `MarkSoundRoute`) that decodes the window, draws
+    its waveform (shading the trim, TalkBack reads "Sound from 0:52.0 to 0:55.0, 3.0 seconds selected"), starts the
+    trim at the 3 s before the position, holds a range slider to 1 to 4 s, offers the four categories and an optional
+    name, and saves; a stream gets "Only a downloaded episode can be used…". The show page lists its "Ad sounds"
+    (name or "Sound 2", category, length) with Delete. The Developer screen (debug only) lists sound searches (matches,
+    problem, CPU seconds per hour of audio) with "Search waiting downloads now", and matches with their scores.
+- Tests added:
+  - `SoundTemplateRulesTest` (7): capture window and its fit inside the episode, trim bounds, name cleaning (controls,
+    bidi and zero-width characters; capped at 60 code points without splitting an emoji), PCM round trip and refusal of damaged blobs.
+  - `FftTest` (6, against a direct DFT and hand-worked values), `LogMelTest` (8; HTK scale and band edges against values
+    computed separately; triangle shape and overlap; a tone lands in its band; silence is the floor; frames don't
+    depend on how the stream is cut; NaN and out-of-range samples).
+  - `TemplateMatcherTest` (14, synthetic episodes of speech-like audio with pauses and noise; work in multiply-adds,
+    no clock): every chime found at its place (within one frame), at -14 to +6 dB, at ±3 % speed, over talk when it
+    stands out, with a loose trim; nothing in talk, noise, silence or another chime; two sounds each only where they
+    play; one match per playing and never closer than a sound length; a sound everywhere keeps the best 100; one dot
+    product per frame and sound; silence skips the work.
+  - `PcmReaderTest` (+4): a window from its start, a window over the end, a file without a seek map cut after decoding,
+    an MP3 without a seek table seeking by its constant bitrate.
+  - `SoundScannerTest` (8, real WAV downloads at 22.05 kHz): matches stored at the right places with score ≥ 0.85, none
+    in an episode without the chime; CPU time from an injected clock; searched once; shows without sounds not decoded;
+    a new sound searched in a download already searched; no decoder recorded once with why (log without addresses); a
+    file too long for the limits and a file turned to junk; a missing file; stopping leaves it for next time; a damaged
+    stored sound recorded while the others are still searched. `SoundCaptureTest` (4): the window's content and start
+    from a 44.1 kHz stereo file, near the start, a stream, a missing file. `SoundScanWorkerTest` (3).
+  - `:core:data`: `SoundTemplateRepositoryTest` (15), `MigrationTest` (the v12 seed migrates with no sounds; a v13
+    seed), `HostileBackupTest` (+2: unknown category and problem refused).
+  - `:app`: `MarkSoundViewModelTest` (9: default trim, trim bounds, save stores the trimmed slice with its category,
+    cleaned name and source and asks for a search, the 20-sound limit keeps the screen, stream and decode failures,
+    the waveform's peaks, tenths text, the show page's list and Delete), `SoundTemplatesUiTest` (4, Compose: the
+    player's button opens the screen at the position; save and back; the stream message; the show page's list and
+    Delete), `SoundStatsPanelTest` (3, debug), `AccessibilityAuditUiTest` `markSound` and `showWithSounds` at 100% and
+    200%.
+- Deviations from the spec, and why:
+  - No matching over the read-ahead cache while streaming (the session made it optional "if the M2-S2 numbers allow").
+    Those numbers are desktop JVM; the phone's codec speed is unmeasured, and matching the stream would decode it a
+    second time while it plays. Only downloads are searched. Added to "Later" with what to check first.
+  - "Mark ad sound" needs a downloaded episode (`PcmReader` reads files); on a stream the screen says so.
+  - Matches change nothing in playback yet; M2-S7 turns them into breaks.
+  - Loudness and sound scans decode a download separately (one after the other, on one thread), not in one shared
+    decode. Simpler and each can fail alone; "Later" says when to merge them.
+  - Global zero-mean normalization of the patch, not per band: per-band normalization was tried and scored talk
+    higher. The threshold (0.6) is tuned on synthetic audio only; the Developer screen lists every score for tuning.
+  - Tests were written before each rule's code but, in Kotlin, first compile against the finished API.
+- Manual checks for the owner (phone):
+  - On a downloaded episode of a show with a chime around its ads, play to just after the chime and tap "Mark ad
+    sound" under the player. The waveform should show the chime inside the shaded 3 s; trim it to the chime, pick a
+    category and save. The show page then lists it under "Ad sounds".
+  - Developer screen › Sound searches: each download of that show gets a line once it is searched (tap "Search waiting
+    downloads now" to skip the wait for the worker). The ROADMAP target is under 30 s of CPU per hour of audio; please
+    note the "per hour of audio" figure for a long MP3 and a long AAC episode.
+  - Developer screen › Sound matches: check a few matches by seeking to them; note the scores of real matches and of
+    any wrong ones (they decide the threshold).
+  - Teach a second sound on another show and check its matches stay on that show.
+- Questions for owner: none.
+- Dependencies: none added; no version catalog, Gradle or verification-metadata change.
+- PR: #PRNUM.
 
 ### M2-S5 Ad skipping: modes and publisher ad chapters (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2, SPEC §10,
@@ -3340,6 +3418,11 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- Sound templates (M2-S6): matching while streaming (over what ExoPlayer has buffered) once the phone's
+  "CPU per hour of audio" on the Developer screen is known to leave room for a second decode during playback; one
+  shared decode for loudness and sound matching if those numbers show the two decodes cost too much; "Mark ad sound"
+  from a stream (a ranged fetch of the 10 s through the gated client); a per-sound threshold; playing a saved sound
+  back on its show page.
 - Flaky CI tests seen on PR #34's review-fix commit, both outside M2-S4's code (green on the third attempt):
   `SessionCallbackTest.onlyOurScreensCanUndoASkip` (position not below 30 s right after Undo; passes locally) and
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's

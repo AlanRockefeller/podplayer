@@ -77,6 +77,8 @@ import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.ui.player.ChaptersSheetContent
+import us.dikarya.podplayer.ui.player.MarkSoundScreen
+import us.dikarya.podplayer.ui.player.MarkSoundViewModel
 import us.dikarya.podplayer.ui.player.PlayerScreen
 import us.dikarya.podplayer.ui.player.PlayerViewModel
 import us.dikarya.podplayer.ui.queue.QueueScreen
@@ -189,6 +191,24 @@ class AccessibilityAuditUiTest {
     @Test fun chaptersSheet() = audit(withLibrary = false) { ChaptersSheetContent(LONG_CHAPTERS, LONG_CHAPTERS[1], onJump = {}) }
 
     @Test fun show() = audit { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
+
+    /** M2-S6: the Mark ad sound screen (waveform, trim, categories, name, Save) and a show page with sounds. */
+    @Test fun markSound() = audit(seed = { ids ->
+        env.browse.capture = { id, _ ->
+            val pcm = FloatArray(us.dikarya.podplayer.core.model.SoundTemplateRules.msToSamples(10_000)) { ((it % 40) - 20) / 40f }
+            us.dikarya.podplayer.core.model.SoundCaptureResult.Captured(us.dikarya.podplayer.core.model.CapturedSound(id, ids.first, 590_000, pcm))
+        }
+    }) { ids -> MarkSoundScreen(remember { MarkSoundViewModel(browse, ids.second, 600_000) }, onDone = {}) }
+
+    @Test fun showWithSounds() = audit(seed = { ids ->
+        runBlocking {
+            for (name in listOf("The long sponsor chime they play before every single advertisement", null)) {
+                env.browse.repos.soundTemplates.add(
+                    us.dikarya.podplayer.core.model.NewSoundTemplate(ids.first, BreakCategory.CreatorAppeal, name, FloatArray(40_000), null, null),
+                )
+            }
+        }
+    }) { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
 
     @Test fun episode() = audit { ids -> EpisodeScreen(remember { EpisodeViewModel(browse, ids.second) }, onOpenShow = {}) }
 

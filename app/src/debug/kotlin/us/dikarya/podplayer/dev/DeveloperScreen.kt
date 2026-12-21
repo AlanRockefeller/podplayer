@@ -70,6 +70,7 @@ import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.imagesandbox.ArtworkResult
 import us.dikarya.podplayer.core.imagesandbox.CacheUsage
 import us.dikarya.podplayer.core.jobs.audio.LoudnessTask
+import us.dikarya.podplayer.core.jobs.audio.SoundScanTask
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.Feed
@@ -108,6 +109,8 @@ private fun DeveloperContent(repos: Repositories) {
     val downloadLog by repos.logs.downloadLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val positionLog by repos.logs.positionLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val loudness by repos.loudness.all(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
+    val soundScans by repos.soundTemplates.scans(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
+    val soundMatches by repos.soundTemplates.allMatches(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val queue by repos.queue.episodes().collectAsStateWithLifecycle(emptyList())
     val keyboard = LocalSoftwareKeyboardController.current
     val wifiOnly by graph.settings.downloadsWifiOnly.collectAsStateWithLifecycle(true)
@@ -271,6 +274,15 @@ private fun DeveloperContent(repos: Repositories) {
         }
         if (loudness.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
         items(loudness, key = { "l-${it.measurement.episodeId}" }) { LoudnessStatsRow(it) }
+        item {
+            Heading(R.string.dev_sound_scans)
+            OutlinedButton(onClick = { scanSoundsNow(scope, graph.jobs.soundScanner) }) {
+                Text(stringResource(R.string.dev_sound_scan_now))
+            }
+        }
+        if (soundScans.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
+        items(soundScans, key = { "s-${it.scan.episodeId}-${it.scan.templateId}" }) { SoundScanRow(it) }
+        logSection(R.string.dev_sound_matches, soundMatches, key = { "m-${it.match.episodeId}-${it.match.templateId}-${it.match.startMs}" }) { SoundMatchRow(it) }
         logSection(R.string.dev_position_log, positionLog, key = { "p-${it.id}" }) { PositionLogRow(it) }
         logSection(R.string.dev_refresh_log, refreshLog, key = { "r-${it.id}" }) { RefreshLogRow(it, feeds) }
         logSection(R.string.dev_download_log, downloadLog, key = { "d-${it.id}" }) { DownloadLogRow(it) }
@@ -428,3 +440,7 @@ private const val LOG_ROWS = 50
  */
 internal fun measureLoudnessNow(scope: CoroutineScope, task: LoudnessTask): Job =
     scope.launch(Dispatchers.IO) { task.measurePending { !isActive } }
+
+/** The "Search waiting downloads now" button (M2-S6), stopped like [measureLoudnessNow] when the screen goes. */
+internal fun scanSoundsNow(scope: CoroutineScope, task: SoundScanTask): Job =
+    scope.launch(Dispatchers.IO) { task.scanPending { !isActive } }

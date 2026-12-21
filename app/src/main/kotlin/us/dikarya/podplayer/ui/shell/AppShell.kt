@@ -75,6 +75,8 @@ import us.dikarya.podplayer.ui.library.LibraryScreen
 import us.dikarya.podplayer.ui.library.LibraryViewModel
 import us.dikarya.podplayer.ui.player.MiniPlayerBar
 import us.dikarya.podplayer.ui.player.MiniPlayerViewModel
+import us.dikarya.podplayer.ui.player.MarkSoundScreen
+import us.dikarya.podplayer.ui.player.MarkSoundViewModel
 import us.dikarya.podplayer.ui.player.PlayerScreen
 import us.dikarya.podplayer.ui.player.PlayerViewModel
 import us.dikarya.podplayer.ui.player.SkipUndoBar
@@ -147,6 +149,10 @@ data object ImportListRoute
 @Serializable
 data object DebugRoute
 
+/** M2-S6: "Mark ad sound" at [positionMs] in [episodeId]. */
+@Serializable
+data class MarkSoundRoute(val episodeId: Long, val positionMs: Long)
+
 private enum class TopLevelDestination(
     val route: Any,
     val routeClass: KClass<*>,
@@ -185,7 +191,8 @@ fun AppShell(themeMode: ThemeMode, onThemeModeChange: (ThemeMode) -> Unit, brows
     val onImportList = destination.isOn(ImportListRoute::class)
     val onDownloads = destination.isOn(DownloadsRoute::class)
     val onShowPreview = destination.isOn(ShowPreviewRoute::class)
-    val onSubScreen = onSettings || onLogs || onLicenses || onPlayer || onDebug
+    val onMarkSound = destination.isOn(MarkSoundRoute::class)
+    val onSubScreen = onSettings || onLogs || onLicenses || onPlayer || onDebug || onMarkSound
     val canGoBack = onSubScreen || onShow || onEpisode || onStarred || onImportList || onDownloads || onShowPreview
     val snackbars = remember { SnackbarHostState() }
     val current = TopLevelDestination.entries.firstOrNull { destination.isOn(it.routeClass) }
@@ -226,6 +233,7 @@ fun AppShell(themeMode: ThemeMode, onThemeModeChange: (ThemeMode) -> Unit, brows
                         onLogs -> R.string.logs_title
                         onLicenses -> R.string.settings_licenses
                         onPlayer -> R.string.player_title
+                        onMarkSound -> R.string.mark_sound_title
                         onDebug && debugScreen != null -> debugScreen.title
                         onShow -> R.string.show_title
                         onEpisode -> R.string.episode_title
@@ -325,7 +333,16 @@ fun AppShell(themeMode: ThemeMode, onThemeModeChange: (ThemeMode) -> Unit, brows
             }
             composable<QueueRoute> { QueueScreen(viewModel { QueueViewModel(browse) }, onOpenEpisode = openEpisode) }
             composable<PlayerRoute> {
-                PlayerScreen(viewModel { PlayerViewModel(browse) }, onOpenEpisode = openEpisode, onOpenQueue = openQueue)
+                PlayerScreen(
+                    viewModel { PlayerViewModel(browse) },
+                    onOpenEpisode = openEpisode,
+                    onOpenQueue = openQueue,
+                    onMarkSound = { id, positionMs -> navController.navigate(MarkSoundRoute(id, positionMs)) { launchSingleTop = true } },
+                )
+            }
+            composable<MarkSoundRoute> { backStack ->
+                val route = backStack.toRoute<MarkSoundRoute>()
+                MarkSoundScreen(viewModel { MarkSoundViewModel(browse, route.episodeId, route.positionMs) }, onDone = { navController.popBackStack() })
             }
             composable<ShowRoute> { backStack ->
                 val route = backStack.toRoute<ShowRoute>()

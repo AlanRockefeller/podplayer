@@ -1,0 +1,1 @@
+{"version":"1.2.0","chapters":[{"startTime":-5,"title":"Negative"},{"title":"Missing"},{"startTime":null,"title":"Null"},{"startTime":"abc","title":"Text"},{"startTime":1e300,"title":"Absurd"},{"startTime":true,"title":"Boolean"},{"startTime":[1],"title":"Array"},{"startTime":"42.5","title":"Number in a string"},{"startTime":99999,"title":"Past any end"},"not an object",7,null]}

@@ -178,6 +178,7 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
   - TalkBack on the seek bar says how many ad breaks are marked.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
+- PR: #35.
 
 ### M2-S4 Inbox on Home (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Owner (2026-12-20): no separate

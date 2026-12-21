@@ -198,6 +198,9 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
     Undo (still the only offer) switches that break off for the next episode and marks its record undone, when it puts
     that episode back. Test: `AdSkipTest.undoingAnOutroSkipAlsoUndoesTheNextEpisodesPreRollSkip`.
   - CodeRabbit's two architecture notes and its unverified pre-roll note are under "Later".
+  - CI on the review-fix commit failed `ChapterPlaybackTest.aChapterJumpWorksInEveryStateAndIsLoggedAsAChapterJump`
+    (Playing: 13.2 s read after a jump to 12 s; M2-S1's test, on Media3's auto-advancing clock, not listed as flaky).
+    The whole class now runs on `manualClock`, so nothing plays between the jump and the check.
 
 ### M2-S4 Inbox on Home (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Owner (2026-12-20): no separate

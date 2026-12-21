@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.dikarya.podplayer.BuildTypeSetup
 import us.dikarya.podplayer.R
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.artwork.Artwork
 import us.dikarya.podplayer.ui.browse.CenteredMessage
@@ -99,11 +100,12 @@ fun PlayerScreen(viewModel: PlayerViewModel, onOpenEpisode: (Long) -> Unit, onOp
     when (sheet) {
         Sheet.Speed -> SpeedSheet(state, viewModel, onDismiss = { sheet = Sheet.None })
         Sheet.Sleep -> SleepSheet(state.sleep, viewModel, onDismiss = { sheet = Sheet.None })
+        Sheet.Chapters -> ChaptersSheet(state, viewModel, onDismiss = { sheet = Sheet.None })
         Sheet.None -> Unit
     }
 }
 
-private enum class Sheet { None, Speed, Sleep }
+private enum class Sheet { None, Speed, Sleep, Chapters }
 
 @Composable
 private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpisode: (Long) -> Unit, onOpenQueue: () -> Unit, onSheet: (Sheet) -> Unit) {
@@ -126,6 +128,20 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
         state.showTitle?.let {
             Text(it, style = MaterialTheme.typography.bodyLarge, color = colors.textSecondary, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        // M2-S1: the current chapter under the episode title.
+        state.currentChapter?.let { chapter ->
+            val title = chapterTitle(chapter, state.chapters)
+            val description = stringResource(R.string.player_chapter, title)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.accent,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp).semantics { contentDescription = description }.testTag(TAG_CURRENT_CHAPTER),
+            )
+        }
         Spacer(Modifier.height(16.dp))
         SeekBar(state, viewModel::seekTo)
         if (state.failed) {
@@ -135,7 +151,13 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
         val stats = state.bufferStats
         val panel = BuildTypeSetup.bufferStatsPanel
         if (state.buffering && stats != null && panel != null) panel(stats)
+        val hasChapters = state.chapters.isNotEmpty()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            if (hasChapters) {
+                IconButton(onClick = viewModel::previousChapter) {
+                    Icon(painterResource(R.drawable.ic_skip_previous), contentDescription = stringResource(R.string.player_chapter_previous))
+                }
+            }
             IconButton(onClick = viewModel::skipBack, modifier = Modifier.size(64.dp)) {
                 NumberedSkipIcon(
                     R.drawable.ic_replay,
@@ -157,6 +179,11 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
                     pluralStringResource(R.plurals.player_skip_forward, state.skipForwardSeconds, state.skipForwardSeconds),
                 )
             }
+            if (hasChapters) {
+                IconButton(onClick = viewModel::nextChapter) {
+                    Icon(painterResource(R.drawable.ic_skip_next), contentDescription = stringResource(R.string.player_chapter_next))
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         // Wraps at large font sizes, so the speed label can grow without squeezing the buttons under 48 dp.
@@ -170,6 +197,11 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
                 SleepUi.Off -> stringResource(R.string.player_sleep)
                 is SleepUi.Minutes -> stringResource(R.string.player_sleep_minutes_left, clockText(sleep.remainingMs))
                 SleepUi.EndOfEpisode -> stringResource(R.string.player_sleep_end)
+            }
+            if (hasChapters) {
+                IconButton(onClick = { onSheet(Sheet.Chapters) }) {
+                    Icon(painterResource(R.drawable.ic_list), contentDescription = stringResource(R.string.player_chapters))
+                }
             }
             IconButton(onClick = { onSheet(Sheet.Sleep) }) {
                 Icon(
@@ -220,6 +252,9 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
         val shown = dragging ?: (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
         val available = state.availableFraction
         val bufferedColor = MaterialTheme.colorScheme.primary.copy(alpha = BUFFERED_ALPHA)
+        // M2-S1: chapter starts are cut into the track in the screen's background colour.
+        val marks = state.chapterMarks.map { (it.toFloat() / duration).coerceIn(0f, 1f) }
+        val markColor = colors.background
         Slider(
             value = shown,
             onValueChange = { drag.move(it, episodeId) },
@@ -242,6 +277,15 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
                                     color = bufferedColor,
                                     topLeft = Offset(start, 0f),
                                     size = Size(size.width * available - start, size.height),
+                                    blendMode = BlendMode.SrcAtop,
+                                )
+                            }
+                            val markWidth = CHAPTER_MARK_WIDTH.toPx()
+                            for (mark in marks) {
+                                drawRect(
+                                    color = markColor,
+                                    topLeft = Offset(size.width * mark - markWidth / 2, 0f),
+                                    size = Size(markWidth, size.height),
                                     blendMode = BlendMode.SrcAtop,
                                 )
                             }
@@ -382,6 +426,41 @@ private fun SheetTitle(@StringRes text: Int) {
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChaptersSheet(state: PlayerUiState, viewModel: PlayerViewModel, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        ChaptersSheetContent(state.chapters, state.currentChapter) { chapter ->
+            viewModel.jumpToChapter(chapter)
+            onDismiss()
+        }
+    }
+}
+
+/** The Chapters sheet's list: each chapter's start and title, the current one selected; a tap jumps there. */
+@Composable
+internal fun ChaptersSheetContent(chapters: List<Chapter>, current: Chapter?, onJump: (Chapter) -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        SheetTitle(R.string.chapters_sheet_title)
+        Column(Modifier.selectableGroup()) {
+            chapters.forEach { chapter ->
+                val text = stringResource(R.string.chapter_row, clockText(chapter.startMs), chapterTitle(chapter, chapters))
+                ChoiceRow(text, selected = chapter == current) { onJump(chapter) }
+            }
+        }
+    }
+}
+
+/** A chapter's title, or "Chapter n" by its place in the list when it has none. */
+@Composable
+private fun chapterTitle(chapter: Chapter, listed: List<Chapter>): String =
+    chapter.title ?: stringResource(R.string.chapter_untitled, listed.indexOf(chapter) + 1)
+
+internal const val TAG_CURRENT_CHAPTER = "current_chapter"
+
+/** How wide a chapter mark is cut into the seek bar's track. */
+private val CHAPTER_MARK_WIDTH = 2.dp
 
 /** The buffered part of the seek bar: the played colour, faded, over the unplayed track. */
 private const val BUFFERED_ALPHA = 0.4f

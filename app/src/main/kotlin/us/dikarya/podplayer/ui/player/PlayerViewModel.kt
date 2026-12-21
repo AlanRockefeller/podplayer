@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterList
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.playback.BufferStats
 import us.dikarya.podplayer.playback.PlaybackUiState
@@ -55,6 +57,12 @@ data class PlayerUiState(
     val failed: Boolean = false,
     /** Whether the session can seek in this episode (UI2-8); the seek bar is disabled when it can't. */
     val seekable: Boolean = true,
+    /** M2-S1: the chapter list (table-of-contents chapters inside the episode), sorted by start. */
+    val chapters: List<Chapter> = emptyList(),
+    /** The listed chapter the position is in, if any. */
+    val currentChapter: Chapter? = null,
+    /** Where chapters start on the seek bar (every chapter inside the episode, after 0). */
+    val chapterMarks: List<Long> = emptyList(),
 ) {
     val remainingMs: Long? get() = durationMs?.let { (it - positionMs).coerceAtLeast(0) }
 
@@ -77,7 +85,7 @@ fun availableFraction(positionMs: Long, bufferedMs: Long, durationMs: Long?, dow
 class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
     val actions = EpisodeActions(deps, viewModelScope)
 
-    private class Library(val item: EpisodeItem?, val showSpeed: Float?)
+    private class Library(val item: EpisodeItem?, val showSpeed: Float?, val chapters: List<Chapter> = emptyList())
 
     private fun library(repos: Repositories, id: Long?): Flow<Library> {
         if (id == null) return flowOf(Library(null, null))
@@ -92,7 +100,7 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             ) { feed, record, media, queued, showSpeed ->
                 // The playback fields are filled in below from the live session state.
                 Library(EpisodeItem.of(episode, feed, record, media, queued, PlaybackUiState(episodeId = id)), showSpeed)
-            }
+            }.combine(repos.chapters.chosen(id)) { library, chapters -> Library(library.item, library.showSpeed, chapters) }
         }
     }
 
@@ -119,6 +127,8 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             playing = playing,
             livePositionMs = playback.positionMs,
         )
+        val durationMs = playback.durationMs ?: item?.durationMs
+        val chapters = library.chapters.takeIf { item != null }.orEmpty()
         return PlayerUiState(
             loading = false,
             episodeId = id,
@@ -128,7 +138,7 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             buffering = playback.buffering,
             positionMs = playback.positionMs,
             bufferedMs = playback.bufferedPositionMs,
-            durationMs = playback.durationMs ?: item?.durationMs,
+            durationMs = durationMs,
             speed = playback.speed,
             showSpeed = library.showSpeed.takeIf { item != null },
             globalSpeed = settings.speed,
@@ -139,6 +149,9 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             bufferStats = playback.bufferStats,
             failed = playback.failed,
             seekable = playback.seekable,
+            chapters = ChapterList.listed(chapters, durationMs),
+            currentChapter = ChapterList.current(chapters, playback.positionMs, durationMs),
+            chapterMarks = ChapterList.marks(chapters, durationMs),
         )
     }
 
@@ -185,6 +198,20 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
     }
 
     private fun shownFeedId(): Long? = state.value.item?.episode?.feedId
+
+    /** M2-S1: chapter commands name the episode on screen, so a late tap can't move another episode. */
+    fun jumpToChapter(chapter: Chapter) {
+        val id = state.value.episodeId ?: return
+        deps.playback.jumpToChapter(id, chapter.startMs)
+    }
+
+    fun nextChapter() {
+        state.value.episodeId?.let(deps.playback::nextChapter)
+    }
+
+    fun previousChapter() {
+        state.value.episodeId?.let(deps.playback::previousChapter)
+    }
 
     fun sleepAfter(minutes: Int) = deps.playback.sleepAfterMinutes(minutes)
 

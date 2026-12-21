@@ -232,6 +232,13 @@
     <string name="player_sleep">Sleep timer</string>
     <string name="player_sleep_minutes_left">Sleep timer, %1$s left</string>
     <string name="player_sleep_end">Sleep timer, end of episode</string>
+    <string name="player_chapter">Chapter: %1$s</string>
+    <string name="player_chapter_previous">Previous chapter</string>
+    <string name="player_chapter_next">Next chapter</string>
+    <string name="player_chapters">Chapters</string>
+    <string name="chapters_sheet_title">Chapters</string>
+    <string name="chapter_untitled">Chapter %1$d</string>
+    <string name="chapter_row">%1$s · %2$s</string>
     <string name="speed_sheet_title">Playback speed</string>
     <string name="speed_for_all">Every show</string>
     <string name="speed_for_show">This show only</string>
@@ -356,6 +363,7 @@
     <string name="logs_cause_player">Adjusted by the player</string>
     <string name="logs_cause_unexplained">Unexplained jump</string>
     <string name="logs_cause_silent_recovery">Reloaded: it was playing without sound</string>
+    <string name="logs_cause_chapter">Chapter</string>
     <string name="logs_event_queued">Queued</string>
     <string name="logs_event_started">Started</string>
     <string name="logs_event_resumed">Resumed</string>

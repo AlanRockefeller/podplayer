@@ -63,6 +63,8 @@ class BrowseDeps(
     val refreshRunning: (feedId: Long?) -> Flow<Boolean> = { flowOf(false) },
     /** Where screens parse large untrusted input (import files, a previewed feed's episodes), off the main thread. */
     val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** M2-S1: loads one episode's chapters if due (the feed's file through the gate); returns at once. */
+    val loadChapters: (episodeId: Long) -> Unit = {},
 ) {
     /**
      * [block] over the open library, or [closed] while the library is closed (DataLayer). It keeps following the

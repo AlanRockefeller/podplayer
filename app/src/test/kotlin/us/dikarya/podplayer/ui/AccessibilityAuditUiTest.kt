@@ -71,6 +71,9 @@ import us.dikarya.podplayer.ui.home.HomeScreen
 import us.dikarya.podplayer.ui.home.HomeViewModel
 import us.dikarya.podplayer.ui.library.LibraryScreen
 import us.dikarya.podplayer.ui.library.LibraryViewModel
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterSource
+import us.dikarya.podplayer.ui.player.ChaptersSheetContent
 import us.dikarya.podplayer.ui.player.PlayerScreen
 import us.dikarya.podplayer.ui.player.PlayerViewModel
 import us.dikarya.podplayer.ui.queue.QueueScreen
@@ -157,6 +160,13 @@ class AccessibilityAuditUiTest {
 
     @Test fun player() = audit { PlayerScreen(remember { PlayerViewModel(browse) }, onOpenEpisode = {}, onOpenQueue = {}) }
 
+    /** M2-S1: the player with chapters (previous and next chapter, the Chapters button), and the Chapters sheet's list. */
+    @Test fun playerWithChapters() = audit(seed = { ids ->
+        runBlocking { env.browse.repos.chapters.saveChapters(ids.second, ChapterSource.Feed, LONG_CHAPTERS, url = "https://c.example.com/c.json") }
+    }) { PlayerScreen(remember { PlayerViewModel(browse) }, onOpenEpisode = {}, onOpenQueue = {}) }
+
+    @Test fun chaptersSheet() = audit(withLibrary = false) { ChaptersSheetContent(LONG_CHAPTERS, LONG_CHAPTERS[1], onJump = {}) }
+
     @Test fun show() = audit { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
 
     @Test fun episode() = audit { ids -> EpisodeScreen(remember { EpisodeViewModel(browse, ids.second) }, onOpenShow = {}) }
@@ -229,12 +239,16 @@ class AccessibilityAuditUiTest {
     @Composable
     private fun <T> remember(make: () -> T): T = androidx.compose.runtime.remember(make)
 
-    private fun audit(withLibrary: Boolean = true, content: @Composable (Pair<Long, Long>) -> Unit) {
-        assertEquals(emptyList<String>(), collect(withLibrary, content))
+    private fun audit(withLibrary: Boolean = true, seed: (Pair<Long, Long>) -> Unit = {}, content: @Composable (Pair<Long, Long>) -> Unit) {
+        assertEquals(emptyList<String>(), collect(withLibrary, seed, content))
     }
 
-    private fun collect(withLibrary: Boolean = true, content: @Composable (Pair<Long, Long>) -> Unit): List<String> {
-        val ids = if (withLibrary) seedLibrary() else 0L to 0L
+    private fun collect(
+        withLibrary: Boolean = true,
+        seed: (Pair<Long, Long>) -> Unit = {},
+        content: @Composable (Pair<Long, Long>) -> Unit,
+    ): List<String> {
+        val ids = (if (withLibrary) seedLibrary() else 0L to 0L).also(seed)
         var fontScale by mutableFloatStateOf(1f)
         compose.setContent {
             val base = LocalDensity.current
@@ -408,6 +422,14 @@ class AccessibilityAuditUiTest {
     private fun dp(px: Float, root: SemanticsNode) = (px / root.layoutInfo.density.density).toInt()
 
     private companion object {
+        /** Chapters with long titles, one untitled, for the player and the Chapters sheet (M2-S1). */
+        val LONG_CHAPTERS = listOf(
+            Chapter(0, title = "Introduction and housekeeping for this extraordinarily long weekly episode"),
+            Chapter(300_000, title = "The main interview with a guest whose name and affiliation take up a lot of room"),
+            Chapter(900_000),
+            Chapter(1_500_000, title = "Listener questions"),
+        )
+
         const val MAX_SCROLLS = 30
         const val SETTLE_MS = 300L
 

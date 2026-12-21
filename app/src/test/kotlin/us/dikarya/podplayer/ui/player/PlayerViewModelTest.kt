@@ -20,6 +20,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.playback.SleepUi
@@ -46,6 +48,49 @@ class PlayerViewModelTest {
         env.playback.playEpisode(episode)
         awaitState(vm.state) { it.episodeId == episode && it.item != null }
         return episode to vm
+    }
+
+    /** M2-S1: the chapter list, the current chapter and the seek-bar marks come from the library and the position. */
+    @Test
+    fun chaptersAreListedMarkedAndFollowThePosition() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 70_000, durationMs = 1_000_000)
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(
+                Chapter(0, title = "Intro"),
+                Chapter(60_000, title = "News"),
+                Chapter(90_000, title = "Picture change", toc = false),
+                Chapter(500_000, title = "Interview"),
+                Chapter(2_000_000, title = "Past the end"),
+            ),
+            url = "https://show.example.com/c.json",
+        )
+        val state = awaitState(vm.state) { it.chapters.isNotEmpty() }
+        assertEquals(listOf("Intro", "News", "Interview"), state.chapters.map { it.title })
+        assertEquals("News", state.currentChapter?.title)
+        assertEquals(listOf(60_000L, 90_000L, 500_000L), state.chapterMarks)
+
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 600_000)
+        assertEquals("Interview", awaitState(vm.state) { it.positionMs == 600_000L }.currentChapter?.title)
+
+        vm.nextChapter()
+        vm.previousChapter()
+        vm.jumpToChapter(state.chapters[1])
+        assertEquals(
+            listOf("next chapter $episode", "previous chapter $episode", "chapter $episode at 60000"),
+            env.playback.commands.takeLast(3),
+        )
+    }
+
+    @Test
+    fun withoutChaptersThereIsNothingToShow() {
+        val (_, vm) = playing()
+        val state = vm.state.value
+        assertTrue(state.chapters.isEmpty())
+        assertNull(state.currentChapter)
+        assertTrue(state.chapterMarks.isEmpty())
     }
 
     @Test

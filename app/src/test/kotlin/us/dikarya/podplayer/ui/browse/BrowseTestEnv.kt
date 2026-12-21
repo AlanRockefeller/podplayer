@@ -98,6 +98,18 @@ class FakePlayback : PlaybackControls {
         commands += "sleep off"
         state.value = state.value.copy(sleep = SleepUi.Off)
     }
+
+    override fun jumpToChapter(episodeId: Long, startMs: Long) {
+        commands += "chapter $episodeId at $startMs"
+    }
+
+    override fun nextChapter(episodeId: Long) {
+        commands += "next chapter $episodeId"
+    }
+
+    override fun previousChapter(episodeId: Long) {
+        commands += "previous chapter $episodeId"
+    }
 }
 
 class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadActions {

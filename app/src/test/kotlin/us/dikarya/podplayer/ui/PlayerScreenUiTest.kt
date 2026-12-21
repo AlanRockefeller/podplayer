@@ -12,7 +12,15 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterSource
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
@@ -50,6 +58,35 @@ class PlayerScreenUiTest {
         val seek = resources.getString(R.string.player_seek)
         compose.waitInRealTime { compose.onAllNodesWithContentDescription(seek).fetchSemanticsNodes().isNotEmpty() }
         return vm
+    }
+
+    /** M2-S1: the current chapter, previous and next buttons, and the Chapters sheet, only with chapters. */
+    @Test
+    fun chaptersShowAndJump() {
+        show()
+        val next = resources.getString(R.string.player_chapter_next)
+        assertTrue(compose.onAllNodesWithContentDescription(next).fetchSemanticsNodes().isEmpty())
+        val episode = env.playback.state.value.episodeId!!
+        runBlocking {
+            env.repos.chapters.saveChapters(
+                episode,
+                ChapterSource.File,
+                listOf(Chapter(0, title = "Opening"), Chapter(30_000, title = "Main part"), Chapter(120_000)),
+            )
+        }
+        compose.waitInRealTime { compose.onAllNodesWithContentDescription(next).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(resources.getString(R.string.player_chapter, "Main part")).assertExists()
+        compose.onNodeWithContentDescription(next).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(resources.getString(R.string.player_chapter_previous)).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(resources.getString(R.string.player_chapters)).performScrollTo().performClick()
+        val untitled = resources.getString(R.string.chapter_row, "2:00", resources.getString(R.string.chapter_untitled, 3))
+        compose.waitInRealTime { compose.onAllNodesWithText(untitled).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(untitled).performClick()
+        compose.waitForIdle()
+        assertEquals(
+            listOf("next chapter $episode", "previous chapter $episode", "chapter $episode at 120000"),
+            env.playback.commands.takeLast(3),
+        )
     }
 
     @Test

@@ -13,6 +13,7 @@ import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import us.dikarya.podplayer.core.model.ChapterSource
 
 /*
  * DATA-7: list queries re-run whenever their tables change (media_files every second while a download runs), so
@@ -508,4 +509,54 @@ interface LogDao {
 
     @Query("DELETE FROM position_log WHERE id NOT IN (SELECT id FROM position_log ORDER BY id DESC LIMIT :keep)")
     suspend fun trimPositions(keep: Int): Int
+}
+
+/** The feed's chapters address for an episode, as stored with it. */
+data class ChapterAddressRow(val chaptersUrl: String?, val chaptersType: String?)
+
+@Dao
+interface ChapterDao {
+    @Query("SELECT * FROM chapters WHERE episodeId = :episodeId AND source = :source ORDER BY idx")
+    suspend fun chapters(episodeId: Long, source: ChapterSource): List<ChapterEntity>
+
+    /** The chapters of the source marked chosen, in order; empty when none is. */
+    @Query(
+        """SELECT c.* FROM chapters c JOIN chapter_sources s ON s.episodeId = c.episodeId AND s.source = c.source
+           WHERE c.episodeId = :episodeId AND s.chosen = 1 ORDER BY c.idx""",
+    )
+    fun observeChosen(episodeId: Long): Flow<List<ChapterEntity>>
+
+    @Query(
+        """SELECT c.* FROM chapters c JOIN chapter_sources s ON s.episodeId = c.episodeId AND s.source = c.source
+           WHERE c.episodeId = :episodeId AND s.chosen = 1 ORDER BY c.idx""",
+    )
+    suspend fun chosen(episodeId: Long): List<ChapterEntity>
+
+    @Query("SELECT COUNT(*) FROM chapters WHERE episodeId = :episodeId AND source = :source")
+    suspend fun count(episodeId: Long, source: ChapterSource): Int
+
+    @Query("DELETE FROM chapters WHERE episodeId = :episodeId AND source = :source")
+    suspend fun deleteChapters(episodeId: Long, source: ChapterSource)
+
+    @Insert
+    suspend fun insertChapters(rows: List<ChapterEntity>)
+
+    @Query("SELECT * FROM chapter_sources WHERE episodeId = :episodeId AND source = :source")
+    suspend fun source(episodeId: Long, source: ChapterSource): ChapterSourceEntity?
+
+    @Query("SELECT source FROM chapter_sources WHERE episodeId = :episodeId AND chosen = 1")
+    suspend fun chosenSource(episodeId: Long): ChapterSource?
+
+    @Upsert
+    suspend fun upsertSource(row: ChapterSourceEntity)
+
+    @Query("DELETE FROM chapter_sources WHERE episodeId = :episodeId AND source = :source")
+    suspend fun deleteSource(episodeId: Long, source: ChapterSource)
+
+    /** Marks [source] chosen and every other source of the episode not; null marks none. */
+    @Query("UPDATE chapter_sources SET chosen = CASE WHEN source = :source THEN 1 ELSE 0 END WHERE episodeId = :episodeId")
+    suspend fun choose(episodeId: Long, source: ChapterSource?)
+
+    @Query("SELECT chaptersUrl, chaptersType FROM episodes WHERE id = :episodeId")
+    suspend fun address(episodeId: Long): ChapterAddressRow?
 }

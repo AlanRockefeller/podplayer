@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.jobs.TestAudio
+import us.dikarya.podplayer.core.jobs.chapters.TestId3
 
 /** A tiny ISO BMFF file whose one leaf atom declares [size] bytes it doesn't have. Built in code, no binary committed. */
 internal object HostileMp4 {
@@ -184,6 +185,19 @@ class AudioProbeTest {
         val tracks = listOf(ProbedTrack(C.TRACK_TYPE_AUDIO, MimeTypes.AUDIO_MPEG))
         assertEquals(ProbeResult.Rejected(ProbeProblem.NoDuration), AudioProbe.classify(tracks, C.TIME_UNSET))
         assertEquals(ProbeResult.Rejected(ProbeProblem.NoDuration), AudioProbe.classify(tracks, 0))
+    }
+
+    /**
+     * CodeRabbit review, PR #31: Media3's ID3 decoder calls itself for the frames inside a CHAP, so a deep nest
+     * overflows the stack. The probe reads a finished download before its chapters are, so it refuses such a file
+     * instead of letting the StackOverflowError end the download worker.
+     */
+    @Test
+    fun aDeepNestOfId3ChapterFramesIsRefusedNotACrash() {
+        val result = AudioProbe().probe(fileOf(TestId3.nested(200_000) + TestAudio.mp3(400)))
+        assertEquals(ProbeResult.Rejected(ProbeProblem.Unrecognized), result)
+        // A shallow nest is an ordinary MP3.
+        assertTrue(AudioProbe().probe(fileOf(TestId3.nested(3) + TestAudio.mp3(400))) is ProbeResult.Audio)
     }
 
     @Test

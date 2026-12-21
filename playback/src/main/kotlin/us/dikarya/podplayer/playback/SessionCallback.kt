@@ -85,6 +85,9 @@ class SessionCallback(
             Commands.SLEEP_MINUTES -> engine.sleepAfterMinutes(args.getInt(Commands.ARG_MINUTES, 0))
             Commands.SLEEP_END_OF_EPISODE -> engine.sleepAtEndOfEpisode()
             Commands.SLEEP_CANCEL -> engine.cancelSleepTimer()
+            Commands.JUMP_TO_CHAPTER -> engine.jumpToChapter(args.getLong(Commands.ARG_EPISODE_ID, -1), args.getLong(Commands.ARG_START_MS, -1))
+            Commands.NEXT_CHAPTER -> engine.nextChapter(args.getLong(Commands.ARG_EPISODE_ID, -1))
+            Commands.PREVIOUS_CHAPTER -> engine.previousChapter(args.getLong(Commands.ARG_EPISODE_ID, -1))
             else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
         }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -158,11 +161,20 @@ class SessionCallback(
         const val SLEEP_MINUTES = "us.dikarya.podplayer.SLEEP_MINUTES"
         const val SLEEP_END_OF_EPISODE = "us.dikarya.podplayer.SLEEP_END_OF_EPISODE"
         const val SLEEP_CANCEL = "us.dikarya.podplayer.SLEEP_CANCEL"
-        val ALL = listOf(PLAY_EPISODE, SET_SPEED, SLEEP_MINUTES, SLEEP_END_OF_EPISODE, SLEEP_CANCEL)
+
+        /** M2-S1: [ARG_EPISODE_ID] and [ARG_START_MS]; ignored unless that episode is the loaded one. */
+        const val JUMP_TO_CHAPTER = "us.dikarya.podplayer.JUMP_TO_CHAPTER"
+
+        /** M2-S1: [ARG_EPISODE_ID]; ignored unless that episode is the loaded one. */
+        const val NEXT_CHAPTER = "us.dikarya.podplayer.NEXT_CHAPTER"
+        const val PREVIOUS_CHAPTER = "us.dikarya.podplayer.PREVIOUS_CHAPTER"
+        val ALL = listOf(
+            PLAY_EPISODE, SET_SPEED, SLEEP_MINUTES, SLEEP_END_OF_EPISODE, SLEEP_CANCEL, JUMP_TO_CHAPTER, NEXT_CHAPTER, PREVIOUS_CHAPTER,
+        )
 
         const val ARG_EPISODE_ID = "episode_id"
 
-        /** Optional with [PLAY_EPISODE]: start there instead of at the saved position. */
+        /** Optional with [PLAY_EPISODE]: start there instead of at the saved position. Required with [JUMP_TO_CHAPTER]. */
         const val ARG_START_MS = "start_ms"
         const val ARG_SPEED = "speed"
         const val ARG_FOR_SHOW = "for_show"

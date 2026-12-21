@@ -21,6 +21,8 @@ dependencies {
     // UrlPolicy and redact(): one copy of the URL rules for the whole app.
     implementation(project(":core:net"))
     implementation(libs.jsoup)
+    // Podcasting 2.0 chapters JSON (M2-S1): the JSON tree only, no serialization plugin.
+    implementation(libs.kotlinx.serialization.json)
     // The org.xmlpull.v1 interface the parsers are written against (SPEC §4). Android provides it at
     // runtime as part of the platform, so it is compile-only here and never ships in the app.
     compileOnly(libs.kxml2)
@@ -47,6 +49,11 @@ val fuzzSeeds = tasks.register<Sync>("fuzzSeeds") {
     from(testingResources.resolve("corpus/opml")) { into("$pkg/OpmlParserFuzzTestInputs") }
     from(testingResources.resolve("samples/opml")) { into("$pkg/OpmlParserFuzzTestInputs") }
     from(file("src/fuzz/findings/opml")) { into("$pkg/OpmlParserFuzzTestInputs") }
+    from(testingResources.resolve("corpus/chapters")) { into("$pkg/ChaptersParserFuzzTestInputs") }
+    from(testingResources.resolve("samples/chapters")) { into("$pkg/ChaptersParserFuzzTestInputs") }
+    from(file("src/fuzz/findings/chapters")) { into("$pkg/ChaptersParserFuzzTestInputs") }
+    from(testingResources.resolve("corpus/id3")) { into("$pkg/Id3ChapterEndsFuzzTestInputs") }
+    from(file("src/fuzz/findings/id3")) { into("$pkg/Id3ChapterEndsFuzzTestInputs") }
 }
 fuzz.resources.srcDir(fuzzSeeds)
 
@@ -76,7 +83,12 @@ tasks.named(LifecycleBasePlugin.CHECK_TASK_NAME) { dependsOn(fuzzRegression) }
 // Fuzzing mode: Jazzer fuzzes one target per JVM, so each target has its own task. Never up to date.
 // Length: -PfuzzDuration=10m (default 60s). See README "Fuzzing".
 val fuzzDuration = providers.gradleProperty("fuzzDuration").orElse("60s")
-val fuzzTargets = mapOf("fuzzFeed" to "FeedParserFuzzTest", "fuzzOpml" to "OpmlParserFuzzTest")
+val fuzzTargets = mapOf(
+    "fuzzFeed" to "FeedParserFuzzTest",
+    "fuzzOpml" to "OpmlParserFuzzTest",
+    "fuzzChapters" to "ChaptersParserFuzzTest",
+    "fuzzId3Chapters" to "Id3ChapterEndsFuzzTest",
+)
 fuzzTargets.forEach { (name, target) ->
     tasks.register<Test>(name) {
         description = "Fuzzes $target with Jazzer for -PfuzzDuration (default 60s)."

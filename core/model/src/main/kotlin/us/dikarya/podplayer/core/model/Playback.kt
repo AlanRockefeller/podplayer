@@ -73,6 +73,9 @@ enum class PositionCause {
 
     /** It was playing without sound, so the episode was loaded again from where the sound stopped. */
     SilentRecovery,
+
+    /** The owner jumped to a chapter: from the chapter list, or the next or previous chapter button (M2-S1). */
+    Chapter,
 }
 
 /** One row of the position log. [episodeId] has no foreign key: the log outlives an unsubscribe. */

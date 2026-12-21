@@ -94,6 +94,20 @@ data class PlaybackRecord(
         /** True from [PLAYED_FRACTION] of a known, positive [durationMs] on. */
         fun countsAsPlayed(positionMs: Long, durationMs: Long?): Boolean =
             durationMs != null && durationMs > 0 && positionMs >= durationMs * PLAYED_FRACTION
+
+        /**
+         * The episode's length for our rules and screens: the longer of the player's [reportedMs] and the library's
+         * [knownMs] (the download probe's, else the feed's), ignoring one that isn't positive. A stream's length is
+         * Media3's estimate from the first frame's bitrate, which a VBR file or an inserted ad can make far too short
+         * (PLAY-4); a length too long only delays the 98% mark to the real end. The playback engine and the player
+         * screen both use this, so a chapter the screen shows is one Next can reach, and the other way round
+         * (CodeRabbit review, PR #31).
+         */
+        fun lengthForRules(reportedMs: Long?, knownMs: Long?): Long? {
+            val reported = reportedMs?.takeIf { it > 0 }
+            val known = knownMs?.takeIf { it > 0 }
+            return if (reported != null && known != null) maxOf(reported, known) else reported ?: known
+        }
     }
 }
 

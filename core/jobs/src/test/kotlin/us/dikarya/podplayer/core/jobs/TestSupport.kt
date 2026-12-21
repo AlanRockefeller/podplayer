@@ -131,18 +131,26 @@ internal data class Item(
     val length: Long? = 1234,
     val type: String = "audio/mpeg",
     val pubDate: String? = "Sat, 07 Nov 2026 10:00:00 GMT",
+    /** A podcast:chapters address (M2-S1). */
+    val chapters: String? = null,
+    val chaptersType: String = "application/json+chapters",
 )
 
 internal fun feedXml(items: List<Item>, title: String = "Test Show"): String = buildString {
     append("""<?xml version="1.0" encoding="UTF-8"?>""")
-    append("""<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>""")
+    append("""<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" """)
+    append("""xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>""")
     append("<title>").append(title).append("</title><link>https://show.example.test/</link>")
     for (item in items) {
         append("<item><guid>").append(item.guid).append("</guid><title>").append(item.title).append("</title>")
         item.pubDate?.let { append("<pubDate>").append(it).append("</pubDate>") }
         append("<enclosure url=\"").append(item.url.replace("&", "&amp;")).append("\" type=\"").append(item.type).append('"')
         item.length?.let { append(" length=\"").append(it).append('"') }
-        append("/></item>")
+        append("/>")
+        item.chapters?.let {
+            append("<podcast:chapters url=\"").append(it.replace("&", "&amp;")).append("\" type=\"").append(item.chaptersType).append("\"/>")
+        }
+        append("</item>")
     }
     append("</channel></rss>")
 }
@@ -236,6 +244,7 @@ internal class TestEnv(
     stallPolicy: StallPolicy = StallPolicy(window = 3.seconds, minBytes = 1),
     sinkFactory: (File) -> DownloadSink = ::FileDownloadSink,
     probe: AudioProbe = AudioProbe(),
+    onComplete: suspend (Long) -> Unit = {},
 ) : Closeable {
     val clock = TestClock()
     val routes = Routes()
@@ -275,6 +284,7 @@ internal class TestEnv(
         locks = locks,
         clock = clock,
         sinkFactory = sinkFactory,
+        onComplete = onComplete,
     )
 
     fun repos(): Repositories = runBlocking {

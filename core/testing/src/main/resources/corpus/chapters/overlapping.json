@@ -1,0 +1,1 @@
+{"version":"1.2.0","chapters":[{"startTime":0,"endTime":500,"title":"Long first"},{"startTime":60,"endTime":30,"title":"Ends before it starts"},{"startTime":60,"title":"Same start, listed second"},{"startTime":120,"endTime":120,"title":"Ends where it starts"}]}

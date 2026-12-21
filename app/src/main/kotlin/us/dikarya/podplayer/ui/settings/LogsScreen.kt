@@ -78,6 +78,7 @@ private fun PositionCause.label(): Int = when (this) {
     PositionCause.Player -> R.string.logs_cause_player
     PositionCause.Unexplained -> R.string.logs_cause_unexplained
     PositionCause.SilentRecovery -> R.string.logs_cause_silent_recovery
+    PositionCause.Chapter -> R.string.logs_cause_chapter
 }
 
 @StringRes

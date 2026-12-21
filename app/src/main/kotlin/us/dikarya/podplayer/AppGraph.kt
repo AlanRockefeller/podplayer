@@ -129,7 +129,9 @@ class AppGraph(context: Context) {
                 data,
                 log,
                 fetchArtwork = { url, approvedHost -> images.artworkUri(url, approvedHost) },
-            ) { url -> images.cachedArtworkUri(url) },
+                artwork = { url -> images.cachedArtworkUri(url) },
+                loadChapters = { id -> withContext(Dispatchers.IO) { jobs.chapters.ensure(id) } },
+            ),
             callFactoryFor = { host -> netGate.callFactory(if (host == null) AddressPolicy.Default else AddressPolicy.approvingHosts(host)) },
             artwork = images,
             playGate = playGate,
@@ -176,6 +178,8 @@ class AppGraph(context: Context) {
                 jobs.refreshNow(feedId)
             },
             log = log,
+            // M2-S1: in the process scope, so leaving the page doesn't cut a fetch short; one episode at a time.
+            loadChapters = { id -> appScope.launch(Dispatchers.IO) { jobs.chapters.ensure(id) } },
         )
     }
 

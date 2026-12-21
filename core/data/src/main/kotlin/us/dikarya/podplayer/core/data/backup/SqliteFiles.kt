@@ -14,6 +14,8 @@ import java.io.File
 import java.io.IOException
 import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
+import us.dikarya.podplayer.core.model.ChapterProblem
+import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
@@ -129,6 +131,9 @@ internal object SchemaCheck {
         Triple("download_log", "event", DownloadEvent.entries.map { it.name }),
         Triple("refresh_log", "outcome", RefreshOutcome.entries.map { it.name }),
         Triple("position_log", "cause", PositionCause.entries.map { it.name }),
+        Triple("chapters", "source", ChapterSource.entries.map { it.name }),
+        Triple("chapter_sources", "source", ChapterSource.entries.map { it.name }),
+        Triple("chapter_sources", "problem", ChapterProblem.entries.map { it.name }),
     )
 
     /**

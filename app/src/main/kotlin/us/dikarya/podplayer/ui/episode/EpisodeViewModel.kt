@@ -60,6 +60,11 @@ data class EpisodeUiState(
 class EpisodeViewModel(private val deps: BrowseDeps, private val episodeId: Long) : ViewModel() {
     val actions = EpisodeActions(deps, viewModelScope)
 
+    init {
+        // M2-S1: opening an episode loads its chapters (if due), so they are there when it plays.
+        deps.loadChapters(episodeId)
+    }
+
     val state: StateFlow<EpisodeUiState> = deps.withRepositories(EpisodeUiState(loading = false, libraryClosed = true)) { repos ->
         val episode = repos.episodes.observe(episodeId)
         // Room re-emits the row on any write to the episodes table (any show's refresh, a star): the notes follow

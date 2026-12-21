@@ -258,6 +258,23 @@ class HostileBackupTest {
             RestoreProblem.UnexpectedContent,
             with(BackupArchive.DATABASE, tamperedDatabase("INSERT INTO episode_actions (kind, at, deviceId, synced) VALUES ('Teleport', 0, 'x', 0)")),
         )
+        // M2-S1: chapter sources and problems are enums too.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO chapters (episodeId, source, idx, startMs, toc) SELECT id, 'Radio', 0, 0, 1 FROM episodes LIMIT 1"),
+            ),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase(
+                    "INSERT INTO chapter_sources (episodeId, source, attemptAt, problem, chosen) SELECT id, 'Feed', 0, 'Exploded', 0 FROM episodes LIMIT 1",
+                ),
+            ),
+        )
         // Codex review (PR 3): an unknown position-log cause passed, and reading the log back then failed.
         refused(
             RestoreProblem.UnexpectedContent,

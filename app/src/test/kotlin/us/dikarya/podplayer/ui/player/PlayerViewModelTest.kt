@@ -20,6 +20,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.playback.SleepUi
@@ -48,6 +50,76 @@ class PlayerViewModelTest {
         return episode to vm
     }
 
+    /** M2-S1: the chapter list, the current chapter and the seek-bar marks come from the library and the position. */
+    @Test
+    fun chaptersAreListedMarkedAndFollowThePosition() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 70_000, durationMs = 1_000_000)
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(
+                Chapter(0, title = "Intro"),
+                Chapter(60_000, title = "News"),
+                Chapter(90_000, toc = false),
+                Chapter(500_000, title = "Interview"),
+                Chapter(2_000_000, title = "Past the end"),
+            ),
+            url = "https://show.example.com/c.json",
+        )
+        val state = awaitState(vm.state) { it.chapters.isNotEmpty() }
+        assertEquals(listOf("Intro", "News", "Interview"), state.chapters.map { it.title })
+        assertEquals("News", state.currentChapter?.title)
+        assertEquals(listOf(60_000L, 90_000L, 500_000L), state.chapterMarks)
+
+        // Inside a chapter that is only a mark (untitled, toc false): still the listed one before it.
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 95_000)
+        assertEquals("News", awaitState(vm.state) { it.positionMs == 95_000L }.currentChapter?.title)
+
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 600_000)
+        assertEquals("Interview", awaitState(vm.state) { it.positionMs == 600_000L }.currentChapter?.title)
+
+        vm.nextChapter()
+        vm.previousChapter()
+        vm.jumpToChapter(state.episodeId!!, state.chapters[1])
+        assertEquals(
+            listOf("next chapter $episode", "previous chapter $episode", "chapter $episode at 60000"),
+            env.playback.commands.takeLast(3),
+        )
+    }
+
+    /**
+     * CodeRabbit review, PR #31: a tap in the Chapters sheet names the episode whose rows were shown, so if playback
+     * moved on before the sheet redrew, the old chapter's time can't land on the new episode.
+     */
+    @Test
+    fun aChapterTapNamesTheEpisodeItsRowsCameFrom() = runBlocking {
+        val feed = env.show("Beta", episodes = 2)
+        val (first, second) = env.episodeIds(feed)
+        val vm = PlayerViewModel(env.deps)
+        env.playback.playEpisode(first)
+        env.repos.chapters.saveChapters(
+            first,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Intro"), Chapter(60_000, title = "News")),
+            url = "https://show.example.com/c.json",
+        )
+        val shown = awaitState(vm.state) { it.episodeId == first && it.chapters.size == 2 }
+        env.playback.playEpisode(second)
+        awaitState(vm.state) { it.episodeId == second }
+        vm.jumpToChapter(shown.episodeId!!, shown.chapters[1])
+        assertEquals("chapter $first at 60000", env.playback.commands.last())
+    }
+
+    @Test
+    fun withoutChaptersThereIsNothingToShow() {
+        val (_, vm) = playing()
+        val state = vm.state.value
+        assertTrue(state.chapters.isEmpty())
+        assertNull(state.currentChapter)
+        assertTrue(state.chapterMarks.isEmpty())
+    }
+
     @Test
     fun withNothingLoadedThePlayerSaysSo() {
         env.show("Alpha")
@@ -69,6 +141,30 @@ class PlayerViewModelTest {
         assertEquals("Episode $episode", closed.title)
         assertTrue(closed.playing)
         assertFalse(closed.loading)
+    }
+
+    /**
+     * CodeRabbit review, PR #31: the screen took the player's length over the library's, while the engine's chapter
+     * commands use the longer of the two. A stream the player thinks is 20 minutes long, of an episode the feed says
+     * is 30, hid a chapter at 25 minutes that Next still went to. The screen now uses the engine's length.
+     */
+    @Test
+    fun theScreenUsesTheSameLengthAsTheEngine() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 600_000, durationMs = 1_200_000)
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Intro"), Chapter(1_500_000, title = "Late")),
+            url = "https://show.example.com/c.json",
+        )
+        val state = awaitState(vm.state) { it.chapters.isNotEmpty() }
+        assertEquals(listOf("Intro", "Late"), state.chapters.map { it.title })
+        assertEquals(listOf(1_500_000L), state.chapterMarks)
+        assertEquals("the feed's 30 minutes, longer than the player's 20", 1_800_000L, state.durationMs)
+        // A player that knows a longer length than the library wins in turn.
+        env.playback.state.value = env.playback.state.value.copy(durationMs = 2_400_000)
+        assertEquals(2_400_000L, awaitState(vm.state) { it.durationMs == 2_400_000L }.durationMs)
     }
 
     @Test

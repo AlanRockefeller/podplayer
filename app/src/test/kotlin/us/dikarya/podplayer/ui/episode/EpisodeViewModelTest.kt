@@ -31,6 +31,8 @@ import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
 import us.dikarya.podplayer.ui.browse.crashesDuring
 import us.dikarya.podplayer.ui.browse.eventually
+import us.dikarya.podplayer.ui.home.HomeViewModel
+import us.dikarya.podplayer.ui.show.ShowViewModel
 
 /** SPEC §12 episode page: sanitized notes with timestamp links, play, queue, download, mark played. */
 @RunWith(AndroidJUnit4::class)
@@ -43,6 +45,21 @@ class EpisodeViewModelTest {
 
     @After
     fun tearDown() = env.close()
+
+    /** M2-S1: opening an episode's page loads its chapters; pages that list episodes load none (never in bulk). */
+    @Test
+    fun openingAnEpisodeLoadsItsChaptersAndListsLoadNone() {
+        val feed = env.show("Alpha", episodes = 3)
+        val ids = env.episodeIds(feed)
+        val show = ShowViewModel(env.deps, feed)
+        val home = HomeViewModel(env.deps)
+        awaitState(show.state) { it.episodes.size == 3 }
+        awaitState(home.state) { !it.loading }
+        assertEquals(emptyList<Long>(), env.chapterLoads.toList())
+
+        EpisodeViewModel(env.deps, ids[1])
+        assertEquals(listOf(ids[1]), env.chapterLoads.toList())
+    }
 
     @Test
     fun notesAreSanitizedWithTheirTimestampsAndATimestampPlaysFromThere() {

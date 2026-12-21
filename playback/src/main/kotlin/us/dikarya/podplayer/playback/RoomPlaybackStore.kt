@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.core.data.DataLayer
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.MediaFile
@@ -38,6 +39,8 @@ class RoomPlaybackStore(
     private val log: AppLog,
     private val fetchArtwork: suspend (url: String?, approvedHost: String?) -> Uri? = { _, _ -> null },
     private val artwork: suspend (url: String?) -> Uri?,
+    /** Loads an episode's chapters (the app's ChapterLoader); never throws but cancellation. */
+    private val loadChapters: suspend (episodeId: Long) -> Unit = {},
 ) : PlaybackStore {
     private suspend fun repos(): Repositories? = data.awaitRepositories()
 
@@ -163,6 +166,13 @@ class RoomPlaybackStore(
     }
 
     override fun log(message: String) = log.i(TAG, scrubUrls(message))
+
+    override fun chapters(id: Long): Flow<List<Chapter>> = flow {
+        val repos = repos() ?: return@flow emit(emptyList())
+        emitAll(repos.chapters.chosen(id))
+    }
+
+    override suspend fun loadChapters(id: Long) = loadChapters.invoke(id)
 
     private companion object {
         const val TAG = "Playback"

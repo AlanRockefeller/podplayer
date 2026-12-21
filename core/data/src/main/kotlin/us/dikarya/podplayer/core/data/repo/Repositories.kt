@@ -54,6 +54,7 @@ class Repositories(
     val logs = LogRepository(db, clock)
     val starred = StarredRepository(db, clock, deviceId)
     val downloadRules = DownloadRulesRepository(db, clock)
+    val chapters = ChapterRepository(db, clock)
 }
 
 class EpisodeRepository internal constructor(private val db: PodDatabase) {

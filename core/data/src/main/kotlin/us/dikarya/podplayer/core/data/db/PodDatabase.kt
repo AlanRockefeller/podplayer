@@ -25,6 +25,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RefreshLogEntity::class,
         PositionLogEntity::class,
         FeedPreviousUrlEntity::class,
+        ChapterEntity::class,
+        ChapterSourceEntity::class,
     ],
     version = PodDatabase.VERSION,
     exportSchema = true,
@@ -48,6 +50,8 @@ abstract class PodDatabase : RoomDatabase() {
 
     abstract fun downloadRules(): DownloadRulesDao
 
+    abstract fun chapters(): ChapterDao
+
     /**
      * Where [RowLimits] reports the reads it repairs or retries (DATA-1): counts and exception types only, never row
      * contents or addresses. Logcat until DataLayer points it at the app log, which the owner reads.
@@ -60,7 +64,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 7
+        const val VERSION = 8
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -129,5 +133,24 @@ object Migrations {
         }
     }
 
-    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7)
+    /** M2-S1: chapters from the feed's chapters file and from downloaded files. No episode has any yet. */
+    val V7_TO_V8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `chapters` (`episodeId` INTEGER NOT NULL, `source` TEXT NOT NULL, `idx` " +
+                    "INTEGER NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER, `title` TEXT, `url` TEXT, `toc` " +
+                    "INTEGER NOT NULL, PRIMARY KEY(`episodeId`, `source`, `idx`), FOREIGN KEY(`episodeId`) REFERENCES " +
+                    "`episodes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `chapter_sources` (`episodeId` INTEGER NOT NULL, `source` TEXT NOT NULL, " +
+                    "`url` TEXT, `etag` TEXT, `lastModified` TEXT, `fileCompletedAt` INTEGER, `attemptAt` INTEGER NOT " +
+                    "NULL, `successAt` INTEGER, `problem` TEXT, `chosen` INTEGER NOT NULL, PRIMARY KEY(`episodeId`, " +
+                    "`source`), FOREIGN KEY(`episodeId`) REFERENCES `episodes`(`id`) ON UPDATE NO ACTION ON DELETE " +
+                    "CASCADE )",
+            )
+        }
+    }
+
+    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8)
 }

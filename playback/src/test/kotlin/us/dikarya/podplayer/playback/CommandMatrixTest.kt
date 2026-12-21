@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.model.Chapter
 
 /**
  * LESSONS "State-dependent actions": every command in every player state. Each pair gets a fresh engine, so a
@@ -61,6 +62,13 @@ class CommandMatrixTest {
         "playLoadedEpisodeAgain" to { it.playEpisode(1) },
         "playLoadedEpisodeAt" to { it.playEpisode(1, startAtMs = 4_000) },
         "playEpisodeAtNegative" to { it.playEpisode(2, startAtMs = -1) },
+        // M2-S1: chapters, from our screens.
+        "jumpToChapter" to { it.jumpToChapter(1, 12_000) },
+        "jumpToChapterPastTheEnd" to { it.jumpToChapter(1, 99_000_000) },
+        "jumpToChapterOfAnotherEpisode" to { it.jumpToChapter(2, 12_000) },
+        "nextChapter" to { it.nextChapter(1) },
+        "previousChapter" to { it.previousChapter(1) },
+        "nextChapterOfAnotherEpisode" to { it.nextChapter(2) },
     )
 
     /** Puts a fresh [h] into [state]. Setup can fail too (an error that never comes): the caller releases [h]. */
@@ -68,6 +76,7 @@ class CommandMatrixTest {
         h.store.add(1, durationMs = 20_000)
         h.store.add(2)
         h.store.add(3, durationMs = 10_000)
+        h.store.setChapters(1, listOf(Chapter(0, title = "One"), Chapter(8_000, title = "Two"), Chapter(12_000, title = "Three")))
         when (state) {
             State.NothingLoaded -> h.start()
             State.LoadedNotStarted -> {

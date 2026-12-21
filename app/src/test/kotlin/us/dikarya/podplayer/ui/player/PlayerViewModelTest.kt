@@ -364,7 +364,51 @@ class PlayerViewModelTest {
     @Test
     fun soundBreaksAreBandedButNextChimeOffersAreNot() = runBlocking {
         val (episode, vm) = playing()
-        env.playback.state.value = env.playback.state.value.copy(positionMs = 10_000, durationMs = 1_800_000)
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 10_000, durationMs = 1_800_000, playingDownloadOf = episode)
+        storeBellAndGong(episode)
+        val banded = awaitState(vm.state) { it.adBands.isNotEmpty() }
+        assertEquals(listOf(300_000L to 391_500L), banded.adBands.map { it.startMs to it.endMs })
+        assertEquals(listOf(BreakOffer.Skip), banded.adBands.map { it.offer })
+    }
+
+    /**
+     * Codex review of PR #37: sound breaks were found in the download, and the session plans them only while that file
+     * plays. While the stream plays (a download that finished mid-stream, or a file error's fallback), the seek bar
+     * draws no sound band either: its ads can sit elsewhere. Chapter breaks are banded whatever plays.
+     */
+    @Test
+    fun soundBreaksAreBandedOnlyWhileTheSessionPlaysTheDownload() = runBlocking {
+        val (episode, vm) = playing()
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Show"), Chapter(1_200_000, title = "Sponsor"), Chapter(1_290_000, title = "Show")),
+            url = "https://show.example.com/c.json",
+        )
+        storeBellAndGong(episode)
+        val chapterOnly = listOf(1_200_000L to 1_290_000L)
+        val both = listOf(300_000L to 391_500L, 1_200_000L to 1_290_000L)
+        fun bandsWhile(playingDownloadOf: Long?, positionMs: Long): List<Pair<Long, Long>> {
+            env.playback.state.value = env.playback.state.value.copy(positionMs = positionMs, durationMs = 1_800_000, playingDownloadOf = playingDownloadOf)
+            return awaitState(vm.state) { it.positionMs == positionMs }.adBands.map { it.startMs to it.endMs }
+        }
+
+        // The download plays: its sound break is banded with the chapter break (and the library has read both).
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 10_000, durationMs = 1_800_000, playingDownloadOf = episode)
+        assertEquals(both, awaitState(vm.state) { it.adBands.size == 2 }.adBands.map { it.startMs to it.endMs })
+
+        // A file error falls back to the stream (or the download finished while the stream played): chapter band only.
+        assertEquals("the stream plays", chapterOnly, bandsWhile(playingDownloadOf = null, positionMs = 20_000))
+
+        // The session switches to the file: the sound break is banded again.
+        assertEquals(both, bandsWhile(playingDownloadOf = episode, positionMs = 30_000))
+
+        // Another episode's file (the session moved on before this screen did) doesn't count for this one.
+        assertEquals(chapterOnly, bandsWhile(playingDownloadOf = episode + 1_000, positionMs = 40_000))
+    }
+
+    /** A finished download of [episode] with Bell (start and end: one break at 300 s) and Gong (no rule) matched in it. */
+    private suspend fun storeBellAndGong(episode: Long) {
         val feed = env.repos.episodes.get(episode)!!.feedId
         env.repos.media.upsert(MediaFile(episode, "media/$episode/a.mp3", DownloadState.Downloading, 0, null, null, null))
         env.repos.media.markComplete(episode, 1_000, 1_800_000, "audio/mpeg", 10)
@@ -381,8 +425,5 @@ class PlayerViewModelTest {
             ),
         )
         env.deps.settings.setAdSkipDefaultMode(AdSkipMode.AutoSkip)
-        val banded = awaitState(vm.state) { it.adBands.isNotEmpty() }
-        assertEquals(listOf(300_000L to 391_500L), banded.adBands.map { it.startMs to it.endMs })
-        assertEquals(listOf(BreakOffer.Skip), banded.adBands.map { it.offer })
     }
 }

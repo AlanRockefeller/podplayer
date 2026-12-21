@@ -130,6 +130,16 @@ class PlaybackServiceTest {
         assertEquals(BreakOffer.Skip, PlaybackService.adBreakFrom(odd)!!.offer)
     }
 
+    /** Codex review of PR #37: which episode's download plays travels the same way; none (or junk) is null. */
+    @Test
+    fun thePlayingDownloadRoundTripsThroughTheSessionExtras() {
+        assertEquals(7L, PlaybackService.playingDownloadFrom(PlaybackService.playingDownloadExtras(7)))
+        assertNull(PlaybackService.playingDownloadFrom(PlaybackService.playingDownloadExtras(null)))
+        assertNull("nothing in other extras", PlaybackService.playingDownloadFrom(PlaybackService.sleepExtras(SleepTimerState.Off)))
+        val junk = Bundle().apply { putLong(PlaybackService.EXTRA_PLAYING_DOWNLOAD, -5) }
+        assertNull("a negative id is none", PlaybackService.playingDownloadFrom(junk))
+    }
+
     @Test
     fun theSessionUsesOurArtworkLoaderWhichRefusesRemoteUrisAndRawBytes() {
         val controller = Robolectric.buildService(PlaybackService::class.java).create()

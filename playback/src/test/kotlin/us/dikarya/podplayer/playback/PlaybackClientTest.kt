@@ -13,11 +13,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipMode
@@ -31,6 +35,9 @@ import us.dikarya.podplayer.core.model.ShowSkips
  */
 @RunWith(AndroidJUnit4::class)
 class PlaybackClientTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     private val h = Harness().apply { store.add(1); store.current = 1; store.queue.value = listOf(1) }.start()
     private val session = MediaSession.Builder(appContext(), h.engine.sessionPlayer)
         .setId("client-test")
@@ -93,6 +100,26 @@ class PlaybackClientTest {
         waitUntil { client.adBreak.value == null }
         idle()
         assertEquals(392_000L, h.player.currentPosition)
+        forward.cancel()
+    }
+
+    /**
+     * Codex review of PR #37: which episode's download the session plays reaches our screens with the extras, so the
+     * seek bar bands sound breaks only while the session plans them; a stream is none.
+     */
+    @Test
+    fun thePlayingDownloadComesWithTheSessionExtras() {
+        h.store.add(4, durationMs = 1_200_000, file = File(tmp.root, "4.mp3").apply { writeText("audio") })
+        connect()
+        val forward = screens.launch { h.engine.playingDownloadOf.collect { session.setSessionExtras(PlaybackService.playingDownloadExtras(it)) } }
+        idle()
+        assertNull("episode 1 streams", client.state.value.playingDownloadOf)
+        h.engine.playEpisode(4)
+        idle()
+        waitUntil { client.state.value.episodeId == 4L && client.state.value.playingDownloadOf == 4L }
+        h.engine.playEpisode(1)
+        idle()
+        waitUntil { client.state.value.episodeId == 1L && client.state.value.playingDownloadOf == null }
         forward.cancel()
     }
 

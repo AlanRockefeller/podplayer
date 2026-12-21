@@ -203,6 +203,7 @@ class SoundBreakSkipTest {
         h.engine.playEpisode(1, startAtMs = 295_000)
         playUntil(310_000)
         assertNull("no Skip ad either", h.engine.adBreak.value)
+        assertNull("screens are told no download plays (no sound bands)", h.engine.playingDownloadOf.value)
         playUntil(392_000)
         assertTrue("played on: ${at()}", adSkips(1).isEmpty())
     }
@@ -221,10 +222,12 @@ class SoundBreakSkipTest {
         playUntil(310_000)
         assertTrue("the stream plays on: ${at()}", adSkips(1).isEmpty())
         assertNull(h.engine.adBreak.value)
+        assertNull("the stream plays", h.engine.playingDownloadOf.value)
         // A pause switches to the file inside the first break: that break plays (no jump), with Skip ad.
         h.engine.sessionPlayer.pause()
         idle()
         assertTrue(1L to true in h.sources.created)
+        assertEquals("screens are told the file plays", 1L, h.engine.playingDownloadOf.value)
         h.engine.sessionPlayer.play()
         idle()
         playUntil(320_000)
@@ -249,6 +252,7 @@ class SoundBreakSkipTest {
         playUntil(392_000)
         assertTrue(h.store.positionLog.any { it.cause == PositionCause.FallBackToStream })
         assertTrue("the stream plays on: ${at()}", adSkips(1).isEmpty())
+        assertNull("screens are told the stream plays", h.engine.playingDownloadOf.value)
     }
 
     @Test

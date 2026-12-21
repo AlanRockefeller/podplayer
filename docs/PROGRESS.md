@@ -176,6 +176,16 @@ its code.
     the sound), `OversizedRowTest` (+1 funding), `SoundRulesRepositoryTest` (+2: several sounds corrected once each;
     stored ids read with limits), `MigrationTest` (v14 check, a v15 seed), `SoundRulesUiTest` (+1 failed "Not an ad";
     the note's wording). The fake store can deliver sound breaks a moment later, as Room does.
+  - Second round (Codex on bbafdc9): the seek bar banded a download's sound breaks whenever the episode was in the
+    library, also while the stream played (a download finished mid-stream, or a file error's fallback), where the
+    session neither skips nor offers them. The engine now publishes which episode's download plays
+    (`PlaybackEngine.playingDownloadOf`, from the same check its plan uses); the service puts it in the session extras
+    and `PlaybackUiState.playingDownloadOf` carries it, so the player bands sound breaks only while the session plays
+    that file, without a rule of its own. Chapter bands are unchanged. Tests: `PlayerViewModelTest`
+    (+1 `soundBreaksAreBandedOnlyWhileTheSessionPlaysTheDownload`, seen failing first for the finding's reason: the
+    stream still drew the sound band), `SoundBreakSkipTest` (the three source tests also check what screens are told),
+    `PlaybackServiceTest` (+1 extras round trip), `PlaybackClientTest` (+1 the extras reach `PlaybackUiState`). The
+    matching "Later" line is gone.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #37.
@@ -3604,9 +3614,7 @@ Result:
   "CPU per hour of audio" on the Developer screen is known to leave room for a second decode during playback; one
   shared decode for loudness and sound matching if those numbers show the two decodes cost too much; "Mark ad sound"
   from a stream (a ranged fetch of the 10 s through the gated client); playing a saved sound back on its show page.
-- Break rules (M2-S7): the seek bar's bands still show sound breaks while the episode streams, where they are no
-  longer skipped or offered (PR #37 review fixes); the player screen would need the playing source to leave them out.
-  Corrections stay on this phone (M2-S10 sync has no place for them); with "marks start and end"
+- Break rules (M2-S7): corrections stay on this phone (M2-S10 sync has no place for them); with "marks start and end"
   a missed end can pair with the next start within 10 minutes (logged and undoable); the Skips log has no way to take a
   correction back (each counts once; "Skip by itself again" resets only the count); the log export doesn't list a
   skip's sound or correction yet.

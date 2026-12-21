@@ -76,7 +76,8 @@ data class PlayerUiState(
     /**
      * M2-S5: the ad breaks the session would skip (or offer to), drawn on the seek bar: the same rule over the same
      * chapters, length and settings as the session's. Empty while ad skipping is off for this show. M2-S7: sound breaks
-     * too, but not an unpaired sound's "Skip to next chime".
+     * too while the session plays the download ([PlaybackUiState.playingDownloadOf]), but not an unpaired sound's
+     * "Skip to next chime".
      */
     val adBands: List<AdSpan> = emptyList(),
     /** M2-S5: the break playing now that "Skip ad" skips, from the session. */
@@ -190,8 +191,10 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             chapters = ChapterList.listed(chapters, rulesMs),
             currentChapter = ChapterList.current(chapters, playback.positionMs, rulesMs),
             chapterMarks = ChapterList.marks(chapters, rulesMs),
-            // M2-S7: an unpaired sound's "Skip to next chime" is a guess, not a marked break: no band.
-            adBands = AdBreaks.plan(chapters, library.soundBreaks.takeIf { item != null }.orEmpty(), rulesMs, library.adSkip)
+            // M2-S7: an unpaired sound's "Skip to next chime" is a guess, not a marked break: no band. Sound breaks were
+            // found in the download, so they count only while the session plays that file, as its plan has it (Codex
+            // review, PR #37): not over a stream whose inserted ads can sit elsewhere.
+            adBands = AdBreaks.plan(chapters, library.soundBreaks.takeIf { item != null && playback.playingDownloadOf == id }.orEmpty(), rulesMs, library.adSkip)
                 .filter { it.offer != BreakOffer.NextChime },
             adBreak = ad?.takeIf { it.episodeId == id },
         )

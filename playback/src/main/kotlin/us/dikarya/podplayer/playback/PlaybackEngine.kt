@@ -333,6 +333,14 @@ class PlaybackEngine(
     /** M2-S5: the break "Skip ad" would skip now, if any. */
     val adBreak: StateFlow<AdBreakNotice?> = adNow
 
+    private val downloadNow = MutableStateFlow<Long?>(null)
+
+    /**
+     * PR #37 review: the episode whose download plays now ([playingDownload]), or null while streaming; the plan uses
+     * sound breaks only then, and screens band them only then (Codex review), from this rather than a guess of their own.
+     */
+    val playingDownloadOf: StateFlow<Long?> = downloadNow
+
     private class PlanInputs(
         val id: Long,
         val chapters: List<Chapter>,
@@ -583,6 +591,7 @@ class PlaybackEngine(
         sleep.value = SleepTimerState.Off
         clearUndo()
         adNow.value = null
+        downloadNow.value = null
     }
 
     // --- Commands ---
@@ -1441,7 +1450,10 @@ class PlaybackEngine(
      * PR #37 review: whether [id]'s download is what plays. Its sound breaks were found in that file; its stream (or a
      * part-download before the stream) can carry other inserted ads at other times, so there they could skip the show.
      */
-    private fun playingDownload(id: Long): Boolean = ItemSource.of(player.currentMediaItem)?.let { it.episodeId == id && it.file != null } == true
+    private fun playingDownload(id: Long): Boolean = downloadPlaying() == id
+
+    /** The episode whose downloaded file is the current item, if any (a stream or a part-download isn't). */
+    private fun downloadPlaying(): Long? = ItemSource.of(player.currentMediaItem)?.takeIf { it.file != null }?.episodeId
 
     /**
      * The loaded episode's breaks to skip, from its chapters, its sound breaks while its download plays, its length for
@@ -2020,6 +2032,11 @@ class PlaybackEngine(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = onTransition(mediaItem, reason)
+
+        // After each batch of changes (a new item, the file taking over from the stream or the stream from the file).
+        override fun onEvents(player: Player, events: Player.Events) {
+            downloadNow.value = downloadPlaying()
+        }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             inPlayer.value = (0 until player.mediaItemCount).mapNotNull { ItemSource.of(player.getMediaItemAt(it))?.episodeId }.toSet()

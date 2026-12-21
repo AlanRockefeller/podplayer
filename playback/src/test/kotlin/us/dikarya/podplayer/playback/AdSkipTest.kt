@@ -22,6 +22,7 @@ import us.dikarya.podplayer.core.model.AdSkipTrigger
 import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.core.model.ShowSkips
 
@@ -41,6 +42,9 @@ class AdSkipTest {
     private fun causes(id: Long) = log(id).map { it.cause }
 
     private fun adSkips(id: Long) = log(id).filter { it.cause == PositionCause.AdSkip }
+
+    /** The episode's logged jumps as (cause, from, to). */
+    private fun jumps(id: Long) = log(id).map { Triple(it.cause, it.fromMs, it.toMs) }
 
     private fun offer() = h.engine.skipNotice.value
 
@@ -210,7 +214,7 @@ class AdSkipTest {
         h.engine.playEpisode(1)
         idle()
         assertEquals(45_000L, at())
-        assertTrue(PositionCause.SkipIntro in causes(1) || adSkips(1).single().fromMs == 0L)
+        assertEquals(listOf(Triple(PositionCause.SkipIntro, 0L, 10_000L), Triple(PositionCause.AdSkip, 10_000L, 45_000L)), jumps(1))
         val offered = offer()!!
         assertEquals("one offer, the ad's", SkipKind.Ad, offered.kind)
         h.engine.undoSkip(offered.serial)
@@ -218,6 +222,100 @@ class AdSkipTest {
         assertEquals(0L, at())
         playUntil(2_000)
         assertTrue(at() < 10_000)
+    }
+
+    /** Two jumps of ours in one player callback (intro, then the pre-roll it lands in) each keep their own cause. */
+    @Test
+    fun anIntroAndAPreRollSkippedWhenAWaitingEpisodeStartsAreLoggedEachWithItsCause() {
+        h.store.add(1, durationMs = 1_200_000)
+        h.store.setChapters(1, listOf(Chapter(0, title = "Pre-roll"), Chapter(45_000, title = "Show")))
+        h.store.setSkips(1, ShowSkips(introSeconds = 10))
+        auto()
+        h.store.current = 1
+        h.store.queue.value = listOf(1)
+        h.start()
+        h.engine.sessionPlayer.play()
+        idle()
+        assertEquals(45_000L, at())
+        assertEquals(listOf(Triple(PositionCause.SkipIntro, 0L, 10_000L), Triple(PositionCause.AdSkip, 10_000L, 45_000L)), jumps(1))
+    }
+
+    @Test
+    fun anIntroAndAPreRollOfTheNextEpisodeAreLoggedEachWithItsCause() {
+        h.store.add(1, durationMs = 20_000, feedId = 1)
+        h.store.add(2, durationMs = 1_200_000, feedId = 2)
+        h.store.setChapters(2, listOf(Chapter(0, title = "Pre-roll"), Chapter(45_000, title = "Show")))
+        h.store.setSkips(2, ShowSkips(introSeconds = 10))
+        auto(feedId = 2)
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        untilEpisode(2)
+        idle()
+        val logged = jumps(2).filter { it.first != PositionCause.NextEpisode }
+        // The move to the next episode can be reported a moment into it (M2-S3): the intro skip starts there.
+        assertEquals(listOf(PositionCause.SkipIntro to 10_000L, PositionCause.AdSkip to 45_000L), logged.map { it.first to it.third })
+        assertTrue(logged.first().second < PlaybackEngine.FROM_START_MS)
+        assertEquals(10_000L, logged.last().second)
+    }
+
+    /** Chapters fetched in the first seconds of an episode started from its beginning still skip a pre-roll. */
+    @Test
+    fun chaptersThatArriveInTheFirstSecondsStillSkipAPreRoll() {
+        h.store.add(1, durationMs = 1_200_000)
+        auto()
+        h.start()
+        h.engine.playEpisode(1)
+        playUntil(2_000)
+        h.store.setChapters(1, listOf(Chapter(0, title = "Pre-roll"), Chapter(30_000, title = "Show")))
+        playUntil(30_100)
+        val skip = adSkips(1).single()
+        assertTrue("skipped where the chapters came: ${skip.fromMs}", skip.fromMs in 2_000L..3_000L)
+        assertEquals(30_000L, skip.toMs)
+    }
+
+    @Test
+    fun chaptersThatArriveLaterIntoAPreRollLetItPlay() {
+        h.store.add(1, durationMs = 1_200_000)
+        auto()
+        h.start()
+        h.engine.playEpisode(1)
+        playUntil(PlaybackEngine.LATE_START_GRACE_MS + 1_000)
+        h.store.setChapters(1, listOf(Chapter(0, title = "Pre-roll"), Chapter(30_000, title = "Show")))
+        playUntil(12_000)
+        assertTrue(adSkips(1).isEmpty())
+        assertEquals("the button is there to skip it", 0L, h.engine.adBreak.value?.startMs)
+    }
+
+    /** A rewind after a long pause is ours: one that lands back in a skipped break skips it again. */
+    @Test
+    fun aRewindAfterAPauseIntoASkippedBreakSkipsItAgain() {
+        h.store.settings.value = PlaybackSettings(rewindAfterPause = true, rewindSeconds = 30, rewindAfterPauseMinutes = 10)
+        twoBreaks()
+        h.engine.playEpisode(1, startAtMs = 295_000)
+        playUntil(395_000)
+        h.engine.sessionPlayer.pause()
+        idle()
+        h.clock.advanceTime(20 * 60_000)
+        h.engine.sessionPlayer.play()
+        idle()
+        assertEquals(listOf(392_000L, 392_000L), adSkips(1).map { it.toMs })
+        assertEquals(PositionCause.RewindAfterPause, log(1).last { it.cause != PositionCause.AdSkip }.cause)
+    }
+
+    /** UI2-8: a stream the player can't seek in would start over at a jump: no skip and no button there. */
+    @Test
+    fun aStreamThatCantSeekSkipsNothingAndShowsNoButton() {
+        h.sources.unseekable += 1L
+        twoBreaks()
+        h.engine.playEpisode(1, startAtMs = 295_000)
+        playUntil(305_000)
+        assertTrue(adSkips(1).isEmpty())
+        assertNull(h.engine.adBreak.value)
+        h.engine.skipAdBreak(1, 300_000)
+        idle()
+        assertTrue(adSkips(1).isEmpty())
+        assertTrue(h.store.adSkipRecords.isEmpty())
     }
 
     @Test
@@ -542,7 +640,8 @@ class AdSkipTest {
         assertTrue(adSkips(1).isEmpty())
         playUntil(392_000)
         val skip = adSkips(1).single()
-        assertTrue("skipped once the hold ran out: ${skip.fromMs}", skip.fromMs in nearTick(from + PlaybackEngine.SCRUB_HOLD_MS - STEP_MS))
+        val held = from + PlaybackEngine.SCRUB_HOLD_MS
+        assertTrue("skipped once the hold ran out: ${skip.fromMs}", skip.fromMs in (held - PlaybackEngine.TICK_MS)..(held + PlaybackEngine.TICK_MS + STEP_MS))
     }
 
     @Test

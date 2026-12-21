@@ -250,7 +250,11 @@ class PlaybackEngine(
 
     /** Set when the end-of-episode timer moved us to the next item. */
     private var advancingAfterPause = false
-    private var pendingCause: PositionCause? = null
+    /**
+     * The causes of our own seeks, in order, each taken by the next position discontinuity. A queue: two seeks made in
+     * one player callback (an intro skip, then the ad break it lands in) report their discontinuities only afterwards.
+     */
+    private val pendingCauses = ArrayDeque<PositionCause>()
     private var lastSaveAt = 0L
     private var pausedAt: Long? = null
     private var sample: Sample? = null
@@ -1334,11 +1338,13 @@ class PlaybackEngine(
     private fun adInputsChanged(id: Long) {
         if (id != currentId || player.mediaItemCount == 0) return
         val position = player.currentPosition
-        if (player.playWhenReady || position > 0) {
+        // The first seconds of an episode started from its beginning: its chapters are usually fetched just now.
+        val early = landedAt == null && position < LATE_START_GRACE_MS
+        if (!early && (player.playWhenReady || position > 0)) {
             val span = AdBreaks.spanAt(currentPlan(), position)
             if (span != null && landedAt?.let { it in span } != true) landedAt = position
         }
-        updateAdNotice()
+        if (early) maybeSkipAd() else updateAdNotice()
     }
 
     private fun isDisabled(id: Long, span: AdSpan) = adDisabled[id]?.contains(span.startMs) == true
@@ -1393,7 +1399,20 @@ class PlaybackEngine(
         skipAd(episodeId, AdSkip(span, position, AdSkipTrigger.Button))
     }
 
+    /**
+     * Whether a jump within the loaded episode lands where it is sent: not in a stream the player can't seek in (UI2-8),
+     * where Media3 would start it over. Before the player knows (a placeholder), a jump only sets where it starts.
+     */
+    private fun canJumpInEpisode(): Boolean {
+        if (player.mediaItemCount == 0) return false
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return true
+        val window = timeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+        return window.isPlaceholder || window.isSeekable
+    }
+
     private fun skipAd(id: Long, ad: AdSkip): Boolean {
+        if (!canJumpInEpisode()) return false
         val lengthMs = durationForRules()
         val outroStart = if (outroKeptFor == id) null else SkipRules.outroStart(skipsById[id] ?: ShowSkips(), lengthMs)
         val toEnd = (lengthMs != null && ad.span.endMs >= lengthMs - AD_END_SLACK_MS) || (outroStart != null && ad.span.endMs >= outroStart)
@@ -1462,7 +1481,7 @@ class PlaybackEngine(
     private fun updateAdNotice() {
         val id = currentId
         val mode = currentMode()
-        val notice = if (id == null || player.mediaItemCount == 0 || mode == AdSkipMode.Off) {
+        val notice = if (id == null || player.mediaItemCount == 0 || mode == AdSkipMode.Off || !canJumpInEpisode()) {
             null
         } else {
             val span = AdBreaks.spanAt(currentPlan(), player.currentPosition)
@@ -1626,7 +1645,7 @@ class PlaybackEngine(
     }
 
     private fun seekWithCause(positionMs: Long, cause: PositionCause) {
-        pendingCause = cause
+        pendingCauses.addLast(cause)
         player.seekTo(positionMs)
     }
 
@@ -1791,6 +1810,7 @@ class PlaybackEngine(
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             // A jump moves the position without audio: the silence watch starts again from here.
             silence.reset()
+            val cause = pendingCauses.removeFirstOrNull()
             val id = currentId
             val left = oldPosition.mediaItem?.mediaId
             if (!rebuilding && id != null && left == id.toString() && newPosition.mediaItem?.mediaId != left &&
@@ -1806,12 +1826,13 @@ class PlaybackEngine(
             if (!rebuilding && id != null && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
                 when (reason) {
                     Player.DISCONTINUITY_REASON_SEEK -> {
-                        logPosition(id, oldPosition.positionMs, newPosition.positionMs, pendingCause ?: PositionCause.Seek)
+                        logPosition(id, oldPosition.positionMs, newPosition.positionMs, cause ?: PositionCause.Seek)
                         // Any seek before the episode starts (a seek to 0 too) means it doesn't start from the top.
                         introArmed = null
                         // M2-S5: a break where a seek lands plays (the owner chose to hear it, or our jump landed
-                        // there: no chains of jumps). An intro skip is ours and chooses nothing.
-                        if (pendingCause != PositionCause.SkipIntro) landedAt = newPosition.positionMs
+                        // there: no chains of jumps). An intro skip and a rewind after a pause are ours and choose
+                        // nothing: one that lands in a break skips it.
+                        if (cause != PositionCause.SkipIntro && cause != PositionCause.RewindAfterPause) landedAt = newPosition.positionMs
                         // A seek (never our own reload, which rebuilds) makes a spot that recovered before worth
                         // reloading again if the sound drops there.
                         silentReloadAt = null
@@ -1828,7 +1849,6 @@ class PlaybackEngine(
                         logPosition(id, oldPosition.positionMs, newPosition.positionMs, PositionCause.Player)
                 }
             }
-            pendingCause = null
             resample()
             updateChapter()
             updateAdNotice()
@@ -1927,6 +1947,12 @@ class PlaybackEngine(
 
         /** M2-S5: a break ending this close to the episode's end runs to its end. */
         const val AD_END_SLACK_MS = 1_000L
+
+        /**
+         * M2-S5: chapters or a mode that arrive this early in an episode started from its beginning still skip the break
+         * there (the chapters are usually fetched as the episode starts); later ones let it play.
+         */
+        const val LATE_START_GRACE_MS = 5_000L
 
         /** M2-S5: undone breaks are remembered for this many episodes. */
         const val MAX_DISABLED_EPISODES = 50

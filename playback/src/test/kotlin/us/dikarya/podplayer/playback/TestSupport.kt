@@ -361,6 +361,9 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
      */
     val unknownLength = mutableSetOf<Long>()
 
+    /** Episode ids whose stream the player can't seek in (UI2-8, M2-S5). */
+    val unseekable = mutableSetOf<Long>()
+
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val source = ItemSource.of(mediaItem) ?: error("an item without our tag reached the player")
         val id = source.episodeId
@@ -383,6 +386,7 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
             FakeTimeline.TimelineWindowDefinition.Builder()
                 .setUid(mediaItem.mediaId + "/" + fromFile)
                 .setDurationUs(durationMs * 1000)
+                .setSeekable(id !in unseekable)
                 .setMediaItem(mediaItem)
                 .build(),
         )

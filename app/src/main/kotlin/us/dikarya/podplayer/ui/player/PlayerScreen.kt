@@ -313,11 +313,12 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit, onScrub: (Bool
                 drag.move(it, episodeId)
             },
             onValueChangeFinished = {
+                // The seek first: a skip between the two messages could jump out of the break the owner chose.
+                drag.release(episodeId)?.let { onSeek((it * duration).toLong()) }
                 if (scrubbing) {
                     scrubbing = false
                     onScrub(false)
                 }
-                drag.release(episodeId)?.let { onSeek((it * duration).toLong()) }
             },
             // A stream the session can't seek in (UI2-8): the bar still shows progress but can't be dragged.
             enabled = state.seekable,

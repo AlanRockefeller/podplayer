@@ -115,7 +115,7 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
     `LibraryRepositoriesTest` (a show's mode, null for the default, no show no row; the skip log newest first, the
     first Undo time kept, capped at 1,000, outlives an unsubscribe); the v11 `MigrationTest` seed checks the defaults
     after migrating and a v12 seed; `HostileBackupTest` refuses unknown values in the four new enum columns.
-  - `AdSkipTest` (28, real ExoPlayer on `manualClock`): auto-skip, its log, record and offer; Undo back to the
+  - `AdSkipTest` (34, real ExoPlayer on `manualClock`): auto-skip, its log, record and offer; Undo back to the
     break's start, the break then plays for the episode; a stale second Undo; adjacent breaks in one jump; no chain of
     jumps; a break at 0:00 (playing, waiting paused, after an intro skip that lands in it, in the next episode after a
     natural end); a resume inside a break plays it; a break to the end (next starts; Undo brings the episode back
@@ -124,13 +124,18 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
     break; chapter jump and skip back into one; chapters or a mode arriving inside a break; mode Off with ad chapters
     (no skip, no button, no record, intro and outro still work); Skip button mode's notice for the break's length;
     the button's skip, Undo and stale taps; the button while paused; scrubbing holds skips, ends by itself after 30 s,
-    and holds the outro too.
+    and holds the outro too; an intro skip and the pre-roll it lands in, made in one player callback (a waiting
+    episode started, the next episode after a natural end), each logged with its own cause; chapters fetched in the
+    first 5 s still skip a pre-roll, later ones let it play; a rewind after a pause back into a skipped break skips it
+    again; a stream the player can't seek in gets no skip and no button. These and the session and client cases ran
+    10 times in a row with the test JVM pinned to one busy core: all green.
   - `PlaybackServiceTest` (the Ad offer and the break round-trip through the extras; malformed ones are none),
     `SessionCallbackTest` (Skip ad and scrubbing from our screens only), `PlaybackClientTest` (the break arrives with
     the extras; Skip ad reaches the session), `RoomPlaybackStoreTest` (show mode or default with the categories,
     live; records and Undo), `CommandMatrixTest` (episode 1 now has an auto-skipped 11 s sponsor break; five new
     commands in every state).
-  - `:app`: `PlayerViewModelTest` (bands by the same rule and length, none while off; Skip ad and scrubbing commands
+  - `:app` (the show page's menu is covered through its screen in `AdSkipUiTest`, not a separate `ShowViewModelTest`):
+    `PlayerViewModelTest` (bands by the same rule and length, none while off; Skip ad and scrubbing commands
     name the episode's break; another episode's break is no button); `AdSkipUiTest` (6, Compose: "Skipped 1:32"
     and Undo; the player's Skip ad and the bands' TalkBack count; the mini player's Skip ad; the show page's menu
     including back to Default; Settings' default mode and category switches; the Skips log with its Undo time);
@@ -148,12 +153,20 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
   - Undone breaks are remembered per episode (the last 50 episodes) while the service runs, not stored; the seek bar
     still bands a break the owner undid.
   - A break that ends the episode needs the player's own length, as the outro does; a length only the feed claims
-    never ends an episode.
+    never ends an episode. No skip and no button in a stream the player can't seek in (Media3 would start it over).
+  - Chapters are fetched when an episode loads (M2-S1), never ahead: on an episode's first play a pre-roll is skipped
+    only if its chapters arrive within the first 5 s; after that, late chapters let the break play (no surprise jump).
+  - A rewind after a long pause counts as ours, like an intro skip: rewinding into a break that was skipped skips it
+    again (a second record and Undo), rather than playing the break's tail.
+  - Our seeks' causes are now a queue: two seeks made in one player callback (intro, then the pre-roll it lands in)
+    were both reported after the callback, and the second cause overwrote the first.
   - "Skip ad" is on our screens only: no notification, lock-screen or Android Auto button (added to "Later").
   - The bands use the existing `warning` token (SPEC's token table isn't edited by sessions).
   - Tests were written before each rule's code but, in Kotlin, first compile against the finished API. The landed
     rule was checked by breaking it on purpose (only our own jumps counted as landing): four seek tests failed.
 - Manual checks for the owner (phone):
+  - A pre-roll on an episode's first play is skipped only if its chapters arrive in the first 5 s (they are fetched as
+    it starts); on a slow network it plays, with "Skip ad" shown in Auto-skip mode.
   - Few shows title their ad breaks as chapters. On one that does (a chapter list with "Sponsor" or "Ad"), set the
     show page's Ad skipping to "Skip automatically": playback jumps over the break, "Skipped m:ss · Undo" shows, and
     Undo goes back to the break's start and plays it. The seek bar shows the breaks as striped bands.

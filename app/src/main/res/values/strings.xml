@@ -469,4 +469,8 @@
         <item quantity="one">%1$d episode mark (starred, played or position) to apply</item>
         <item quantity="other">%1$d episode marks (starred, played or positions) to apply</item>
     </plurals>
+
+    <!-- Audit fixes, team backup (UI1-3, UI1-8) -->
+    <string name="restore_restart_pending">Another restore is already waiting for the app to restart, so this one wasn\'t used.</string>
+    <string name="backup_no_file_picker">This phone has no app for choosing files, so this can\'t be done here.</string>
 </resources>

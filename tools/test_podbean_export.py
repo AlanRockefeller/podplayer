@@ -50,6 +50,22 @@ class MarksTest(unittest.TestCase):
         with open(out, encoding="utf-8") as f:
             return json.load(f)["shows"]
 
+    def test_the_database_is_closed_afterwards(self):
+        # Audit TOOLS-1: write_marks never closed its connection, hence "unclosed database" ResourceWarnings.
+        opened = []
+        real_connect = sqlite3.connect
+
+        def connect(*args, **kwargs):
+            db = real_connect(*args, **kwargs)
+            opened.append(db)
+            return db
+
+        with mock.patch.object(podbean_export.sqlite3, "connect", connect):
+            self.marks(self.write("history.json", []), None, [])
+        self.assertEqual(1, len(opened))
+        with self.assertRaises(sqlite3.ProgrammingError):
+            opened[0].execute("SELECT 1")
+
     def test_an_episode_in_history_and_favorites_gets_one_mark_with_both(self):
         # Codex review (PR 6): two marks for one episode; the importer matches each episode once, so the star was lost.
         history = self.write("history.json", [

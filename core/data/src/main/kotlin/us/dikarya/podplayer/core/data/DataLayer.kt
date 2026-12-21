@@ -93,7 +93,8 @@ class DataLayer(
     val files: DataFiles by lazy(filesProvider)
 
     val settings: AppSettings = AppSettings.create(this.scope) { files.settingsFile }
-    val device: DeviceSettings = DeviceSettings.create(this.scope) { files.deviceSettingsFile }
+    val device: DeviceSettings =
+        DeviceSettings.create(this.scope, onWriteFailed = { message, e -> log.w(TAG, message, e) }) { files.deviceSettingsFile }
     val paths = MediaPaths { files.filesDir }
 
     private val _state = MutableStateFlow<DataState>(DataState.Opening)
@@ -179,7 +180,13 @@ class DataLayer(
         val applied = try {
             // A move aside (Start fresh, a restore) that stopped part-way gets the library's side files back first.
             DatabaseOpener.undoInterruptedMove(f.databaseFile, f.damagedDir)
-            PendingRestore.apply(f, clock())
+            PendingRestore.apply(
+                f,
+                clock(),
+                onDropped = { reason ->
+                    log.e(TAG, "The staged restore wasn't a usable library, so it was dropped and the current library kept: $reason")
+                },
+            )
         } catch (e: Exception) {
             // Stop here: the library may already have been moved aside, and opening now could start an empty one
             // that the restore, still pending, would replace at the next start (CodeRabbit review, PR 3). The
@@ -226,6 +233,10 @@ class DataLayer(
             try {
                 applied.settingsJson?.let { if (!settings.restore(it)) log.w(TAG, "The restored settings couldn't be read") }
                 val reconciled = repositories.media.reconcileWithDisk(paths)
+                // The loaded episode's id belongs to the replaced library; kept, it would win over the restored Up Next
+                // whenever a restored episode has that id (audit BAK-8). Cleared before finish() and with a write that
+                // throws on failure, so the marker stays until it is done and the next start clears it again.
+                device.clearCurrentEpisodeForRestore()
                 PendingRestore.finish(files)
                 log.i(
                     TAG,

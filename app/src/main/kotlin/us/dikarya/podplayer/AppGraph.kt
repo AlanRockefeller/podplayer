@@ -8,8 +8,11 @@ package us.dikarya.podplayer
 
 import android.app.PendingIntent
 import android.content.Context
+import android.database.SQLException
 import android.os.storage.StorageManager
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -45,6 +48,7 @@ import us.dikarya.podplayer.ui.browse.Subscriptions
 import us.dikarya.podplayer.ui.discover.AppleSearch
 import us.dikarya.podplayer.ui.discover.FeedPreviewer
 import us.dikarya.podplayer.ui.discover.GateFetch
+import us.dikarya.podplayer.ui.settings.BackupWork
 import us.dikarya.podplayer.ui.settings.SettingsDeps
 
 /**
@@ -54,14 +58,18 @@ import us.dikarya.podplayer.ui.settings.SettingsDeps
 class AppGraph(context: Context) {
     private val appContext = context.applicationContext
 
-    /** Lives as long as the process. */
-    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
     /** Android creates these folders on first use, which is disk work: first touched off the main thread. */
     val files: DataFiles by lazy { DataFiles.from(appContext) }
 
     /** The rolling, redacted app log (SPEC §13). */
     val log = AppLog(dir = { files.logsDir })
+
+    /**
+     * Lives as long as the process. Work launched here that fails is logged rather than ending the process (audit
+     * BAK-1: one failed write on a full disk crashed every launch); see [backgroundFailureHandler].
+     */
+    val appScope: CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default + backgroundFailureHandler(log, crashOnBugs = BuildConfig.DEBUG))
 
     /** Database, repositories, settings, backups (`:core:data`). The database opens in the background. */
     val data = DataLayer(appContext, appScope, BuildConfig.VERSION_NAME, log, filesProvider = { files })
@@ -171,6 +179,15 @@ class AppGraph(context: Context) {
         )
     }
 
+    /**
+     * Settings' backup and restore actions and their results, kept for the process rather than in composition, so a
+     * rotation or leaving the screen can't re-enable the buttons mid-operation (audit UI1-3).
+     */
+    internal val backupWork = BackupWork(appScope, log)
+
+    /** The same for the damaged-library dialog's restore and Start fresh. */
+    internal val recoveryWork = BackupWork(appScope, log)
+
     /** What the settings and logs screens need (M1-S9). Built on first use. */
     val settingsDeps: SettingsDeps by lazy {
         SettingsDeps(
@@ -202,6 +219,7 @@ class AppGraph(context: Context) {
         data.start()
         appScope.launch(Dispatchers.IO) {
             log.i("App", "Started version ${BuildConfig.VERSION_NAME}")
+            // Best effort (DeviceSettings reports a failed write), so a full disk can't stop the scheduling below.
             data.device.setLastExitSeenAt(ExitReasons.record(appContext, log, data.device.lastExitSeenAt()))
             jobs.schedule()
             jobs.watch()
@@ -210,3 +228,18 @@ class AppGraph(context: Context) {
         }
     }
 }
+
+/**
+ * For the process-wide scope: a coroutine launched there that fails is logged instead of ending the process, since
+ * bad input or a full disk must never crash the app (CLAUDE.md). With [crashOnBugs] (debug builds), anything that is
+ * not an I/O or database failure, so most likely a bug, still goes on to the thread's crash handler, so it gets
+ * noticed (CLAUDE.md: debug builds crash on violated invariants).
+ */
+internal fun backgroundFailureHandler(log: AppLog, crashOnBugs: Boolean): CoroutineExceptionHandler =
+    CoroutineExceptionHandler { _, e ->
+        log.e("App", "Background work failed", e)
+        if (crashOnBugs && e !is IOException && e !is SQLException) {
+            val thread = Thread.currentThread()
+            thread.uncaughtExceptionHandler?.uncaughtException(thread, e)
+        }
+    }

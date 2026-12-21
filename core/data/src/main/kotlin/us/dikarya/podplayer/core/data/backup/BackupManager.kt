@@ -7,12 +7,18 @@
 package us.dikarya.podplayer.core.data.backup
 
 import android.content.Context
+import android.os.CancellationSignal
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Timer
+import kotlin.concurrent.timerTask
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +87,15 @@ class BackupManager internal constructor(
 ) {
     private val mutex = Mutex()
 
+    /**
+     * Set once a restore is staged in this process, which then restarts to apply it. Until then nothing may touch the
+     * staging: a second restore queued behind the first on [mutex] used to clear it just before the restart, so the
+     * confirmed restore was silently dropped (audit UI1-3). In memory, not the marker: a marker left by a restore that
+     * failed to apply at start must still be replaceable.
+     */
+    @Volatile
+    private var restartPending = false
+
     @Volatile
     private var reference: Set<String>? = null
 
@@ -90,13 +105,13 @@ class BackupManager internal constructor(
 
     suspend fun backupNow(tag: String? = null): BackupReport = withContext(io) {
         val db = database()
-        mutex.withLock { backupLocked(db, tag) }
+        locked { backupLocked(db, tag) }
     }
 
     /** The daily automatic backup: runs when the last one is [DUE_AFTER_MS] old (or there is none). */
     suspend fun backupIfDue(): BackupReport? = withContext(io) {
         val db = database()
-        mutex.withLock {
+        locked {
             val last = device.backupStatusNow().lastBackupAt
             if (last != null && clock() - last in 0 until DUE_AFTER_MS) null else backupLocked(db, null)
         }
@@ -105,7 +120,7 @@ class BackupManager internal constructor(
     /** Manual export to a file the owner picked. Returns null on success. The caller closes [out]. */
     suspend fun exportTo(out: OutputStream): BackupProblem? = withContext(io) {
         val db = database() ?: return@withContext BackupProblem.DatabaseNotReady
-        mutex.withLock {
+        locked {
             val snapshot = tempFile("export")
             try {
                 DatabaseSnapshot.take(db.openHelper.writableDatabase, snapshot)
@@ -152,7 +167,11 @@ class BackupManager internal constructor(
      */
     private suspend fun stageWith(readInto: (File) -> BackupArchive.ReadResult): StageResult = withContext(io) {
         database() // Waits out Opening here, outside the mutex; looked up again below for the safety backup.
-        mutex.withLock {
+        locked {
+            if (restartPending) {
+                log.w(TAG, "Restore refused: another restore is already staged and the app is restarting")
+                return@locked StageResult.Refused(RestoreProblem.RestartPending)
+            }
             val f = files()
             clearStaging(f)
             f.restoreDir.mkdirs()
@@ -168,23 +187,29 @@ class BackupManager internal constructor(
                     BackupArchive.ReadResult.Refused(RestoreProblem.Unreadable)
                 }
                 val ok = when (read) {
-                    is BackupArchive.ReadResult.Refused -> return@withLock refuse(f, read.problem)
+                    is BackupArchive.ReadResult.Refused -> return@locked refuse(f, read.problem)
                     is BackupArchive.ReadResult.Ok -> read
                 }
-                validate(incoming, ok.manifest, ok.settingsJson)?.let { return@withLock refuse(f, it) }
+                validate(incoming, ok.manifest, ok.settingsJson)?.let { return@locked refuse(f, it) }
                 // Looked up again: Start fresh may have opened a library while the backup was read. This can't wait
                 // under the mutex: the state already left Opening above and never returns to it.
                 val current = database()
                 if (current != null) {
                     val safety = backupLocked(current, "before-restore")
-                    if (!safety.appStorage) return@withLock refuse(f, RestoreProblem.SafetyBackupFailed)
+                    if (!safety.appStorage) return@locked refuse(f, RestoreProblem.SafetyBackupFailed)
                 }
                 Files.move(incoming.toPath(), f.stagedDatabase.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                f.stagedSettings.writeText(ok.settingsJson)
+                // Everything staged reaches the disk before the marker does: after a power loss the marker's rename
+                // could otherwise survive while the staged data didn't (audit BAK-2).
+                Durable.sync(f.stagedDatabase)
+                Durable.writeText(f.stagedSettings, ok.settingsJson)
                 // Written last: only a complete staging counts.
                 val marker = File(f.restoreDir, "pending.tmp")
-                marker.writeText(ok.manifest.createdAt.toString())
+                Durable.writeText(marker, ok.manifest.createdAt.toString())
+                Durable.syncFolder(f.restoreDir)
                 if (!marker.renameTo(f.pendingRestoreMarker)) throw IOException("can't mark the restore")
+                Durable.syncFolder(f.restoreDir)
+                restartPending = true
                 log.i(TAG, "Restore staged (backup from ${ok.manifest.createdAt}, schema ${ok.manifest.schemaVersion})")
                 StageResult.Staged(ok.manifest.createdAt)
             } catch (e: IOException) {
@@ -208,7 +233,7 @@ class BackupManager internal constructor(
      * before a migration). Returns true when at least one copy was written.
      */
     internal suspend fun backupClosedDatabase(dbFile: File, schemaVersion: Int, tag: String): Boolean = withContext(io) {
-        mutex.withLock {
+        locked {
             val copy = tempFile("premigration")
             try {
                 RawDatabase.use(dbFile, wal = true) { db -> db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() } }
@@ -295,24 +320,56 @@ class BackupManager internal constructor(
         var n = 2
         while (name in taken) name = BackupNames.create(now, tag, sequence = n++)
         folder.write(name) { out -> BackupArchive.write(out, manifest, dbFile, settingsJson) }
-        // Rotation: only our own names, oldest beyond [keep] deleted. Other files in the folder are never touched.
-        (existing + BackupEntry(name, name))
+        // Rotation: only our own names, oldest beyond [keep] deleted. Other files in the folder are never touched, and
+        // neither is the backup just written: older names stamped later than now (a clock that ran ahead) used to push
+        // it out straight away, safety copies included (audit BAK-3).
+        existing
             .mapNotNull { entry -> BackupNames.parse(entry.name)?.let { entry to it } }
             .sortedWith(compareByDescending<Pair<BackupEntry, Long>> { it.second }.thenByDescending { it.first.name })
-            .drop(keep)
+            .drop(keep - 1)
             .forEach { (entry, _) -> runCatching { folder.delete(entry) } }
         return name
     }
 
     private fun listCandidates(folder: BackupFolder, location: BackupLocation): List<BackupCandidate> =
         runCatching { folder.list() }.getOrDefault(emptyList()).mapNotNull { entry ->
-            BackupNames.parse(entry.name)?.let { BackupCandidate(entry.name, it, location, entry) }
+            // Exports saved here are offered too (the Damaged dialog is the only way to restore when the library is
+            // damaged), though rotation never touches them.
+            (BackupNames.parse(entry.name) ?: BackupNames.parseExport(entry.name))?.let { BackupCandidate(entry.name, it, location, entry) }
         }
 
     /** Null when the staged database is safe to put in place of the library. */
     private fun validate(incoming: File, manifest: BackupManifest, settingsJson: String): RestoreProblem? {
+        // CLAUDE.md: every parser has a time limit, and this one runs under [mutex] (audit BAK-5). The queries are
+        // cancelled at the deadline; Room's migration of an older copy can't be, so the time is also checked after
+        // each step.
+        val deadline = monotonicMs() + limits.maxValidateMs
+        val cancel = CancellationSignal()
+        val watchdog = Timer("podplayer-backup-validate", true)
+        watchdog.schedule(timerTask { runCatching { cancel.cancel() } }, limits.maxValidateMs.coerceAtLeast(1))
+        try {
+            // The watchdog's timer can fire early after a wall-clock change; a cancelled check counts as out of time.
+            return validateWithin(incoming, manifest, settingsJson, cancel) { cancel.isCanceled || monotonicMs() >= deadline }
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
+    private fun validateWithin(
+        incoming: File,
+        manifest: BackupManifest,
+        settingsJson: String,
+        cancel: CancellationSignal,
+        late: () -> Boolean,
+    ): RestoreProblem? {
+        fun outOfTime(): RestoreProblem {
+            log.w(TAG, "Checking the backup took longer than ${limits.maxValidateMs} ms")
+            return RestoreProblem.TooLarge
+        }
         if (PreferencesSnapshot.decode(settingsJson) == null) return RestoreProblem.NotABackup
-        val version = when (val health = IntegrityCheck.check(incoming, wal = false)) {
+        val health = IntegrityCheck.check(incoming, wal = false, cancel)
+        if (late()) return outOfTime()
+        val version = when (health) {
             Health.Missing -> return RestoreProblem.NotABackup
             is Health.Damaged -> {
                 log.w(TAG, "Backup database is damaged: ${health.reason}")
@@ -332,14 +389,16 @@ class BackupManager internal constructor(
                     db.close()
                 }
             }
+            if (late()) return outOfTime()
             if (migrated.isFailure) {
                 log.w(TAG, "Backup database didn't migrate", migrated.exceptionOrNull())
                 return RestoreProblem.UnexpectedContent
             }
         }
         val usable = runCatching {
-            RawDatabase.use(incoming, wal = false) { db -> SchemaCheck.describe(db) == referenceSchema() && SchemaCheck.valuesAreUsable(db) }
+            RawDatabase.use(incoming, wal = false) { db -> SchemaCheck.describe(db) == referenceSchema() && SchemaCheck.valuesAreUsable(db, cancel) }
         }
+        if (late()) return outOfTime()
         if (usable.getOrDefault(false) != true) {
             log.w(TAG, "Backup database doesn't match this app's schema", usable.exceptionOrNull())
             return RestoreProblem.UnexpectedContent
@@ -370,6 +429,23 @@ class BackupManager internal constructor(
         return StageResult.Refused(problem)
     }
 
+    /** Takes [mutex], first clearing what a backup cut short by process death left behind. */
+    private suspend inline fun <T> locked(block: () -> T): T = mutex.withLock {
+        sweepLeftovers()
+        block()
+    }
+
+    /**
+     * The clean-ups after a backup run only if the process survives it. Without this, every backup cut short left a
+     * hidden partial zip (which rotation never sees) and a full-size snapshot in the cache (audit BAK-6). Run under
+     * [mutex], so none of these files is in use.
+     */
+    private fun sweepLeftovers() {
+        val f = files()
+        runCatching { FileBackupFolder(f.localBackupsDir).deletePartials() }
+        f.tempDir.listFiles()?.filter { file -> TEMP_KINDS.any { file.name.startsWith("$it-") } }?.forEach { it.delete() }
+    }
+
     private fun clearStaging(f: DataFiles) {
         if (f.pendingRestoreMarker.exists()) f.pendingRestoreMarker.delete()
         f.restoreDir.listFiles()?.forEach { it.delete() }
@@ -378,6 +454,7 @@ class BackupManager internal constructor(
     private fun manifest(schemaVersion: Int, at: Long) = BackupManifest(BackupArchive.FORMAT, appVersion = appVersion, schemaVersion = schemaVersion, createdAt = at)
 
     private fun tempFile(kind: String): File {
+        check(kind in TEMP_KINDS) { "unknown temporary file kind" }
         val dir = files().tempDir
         dir.mkdirs()
         return File.createTempFile("$kind-", ".db", dir).also { it.delete() }
@@ -390,5 +467,39 @@ class BackupManager internal constructor(
         /** Slightly under a day, so a worker scheduled every 24 h always finds the backup due. */
         const val DUE_AFTER_MS = 20L * 3600 * 1000
         private const val TAG = "Backup"
+
+        /** Every kind of file [tempFile] makes; only these are ever swept from the temporary folder. */
+        private val TEMP_KINDS = listOf("export", "snapshot", "premigration", "reference")
+
+        private fun monotonicMs(): Long = System.nanoTime() / 1_000_000
+    }
+}
+
+/** Puts files on the disk for real before a later step relies on them (fsync). */
+internal object Durable {
+    fun sync(file: File) {
+        FileOutputStream(file, true).use { it.fd.sync() }
+    }
+
+    fun writeText(file: File, text: String) {
+        FileOutputStream(file).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+    }
+
+    /**
+     * Makes the names in [dir] (new files, renames) durable. Java can't open a folder on Android, so this goes
+     * through [Os]; best effort, since the file data itself is already synced.
+     */
+    fun syncFolder(dir: File) {
+        runCatching {
+            val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(fd)
+            } finally {
+                Os.close(fd)
+            }
+        }
     }
 }

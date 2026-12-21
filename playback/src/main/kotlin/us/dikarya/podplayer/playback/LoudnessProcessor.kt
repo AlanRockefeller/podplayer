@@ -127,7 +127,11 @@ class LoudnessProcessor(private val gains: LoudnessGains) : BaseAudioProcessor()
         val input = inputBuffer.order(ByteOrder.nativeOrder())
         val target = target()
         if (target != rampTarget) {
-            // Linear over RAMP_SECONDS from wherever the gain is now.
+            // Linear over RAMP_SECONDS from what is audible now: the limiter's hold is folded into the gain, so the
+            // ramp alone leads to the new gain and the limiter's slower release can't outlast it (switching off
+            // while the limiter holds would otherwise leave the sound turned down for another 150 ms or so).
+            current *= limiter
+            limiter = 1f
             rampTarget = target
             rampDelta = (target - current) / rampFrames
         }
@@ -144,9 +148,16 @@ class LoudnessProcessor(private val gains: LoudnessGains) : BaseAudioProcessor()
                 val a = abs(x * current)
                 if (a > peak) peak = a
             }
-            // The limiter acts only while boosting: at 0 dB or below the input's own peaks are left as they are.
-            val needed = if (current > 1f && peak > CEILING) CEILING / peak else 1f
-            limiter = if (needed < limiter) needed else minOf(needed, limiter + (1f - limiter) * releaseCoefficient)
+            // The limiter acts only while boosting (or ramping towards a boost, which may start below 0 dB once a held
+            // limiter is folded into the gain): at 0 dB or below the input's own peaks are left as they are.
+            val boosting = current > 1f || rampTarget > 1f
+            val needed = if (boosting && peak > CEILING) CEILING / peak else 1f
+            limiter = when {
+                needed < limiter -> needed
+                // Not boosting: there is nothing to hold back, so let go within one ramp's time.
+                !boosting -> minOf(1f, limiter + 1f / rampFrames)
+                else -> minOf(needed, limiter + (1f - limiter) * releaseCoefficient)
+            }
             if (limiter > 0.99999f && needed == 1f) limiter = 1f
             val g = current * limiter
             for (c in 0 until channels) {

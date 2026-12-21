@@ -256,6 +256,48 @@ class PcmReaderTest {
     }
 
     @Test
+    fun aLacedMatroskaBlockIsReadWhole() {
+        // Media3 commits every frame of a laced block in one extractor read; a small one is ordinary input.
+        val sink = Collect()
+        val result = done(PcmReader(PcmLimits(maxQueuedBytes = 16 * 1024)).read(fileOf(TestMkv.lacedPcm(frames = 4, frameBytes = 1000)), sink))
+        assertEquals("raw", result.decoder)
+        assertEquals(2_000L, result.frames)
+        for (i in 0 until 2_000) assertEquals("sample $i", i / 32768f, sink.samples[i], 0f)
+        // So is a big one within the default limits: 200 frames of 1,000 bytes.
+        assertEquals(100_000L, done(PcmReader().read(fileOf(TestMkv.lacedPcm(frames = 200, frameBytes = 1000)), Collect())).frames)
+    }
+
+    @Test
+    fun oneExtractorReadCantQueueMoreThanTheLimit() {
+        // Hostile: one laced block of 200 frames, each well under the per-sample limit, adds 200 KB in a single read
+        // (scaled down from 256 frames of 1 MiB). The queue's byte limit holds inside that read.
+        val bytes = TestMkv.lacedPcm(frames = 200, frameBytes = 1000)
+        val reader = PcmReader(PcmLimits(maxQueuedBytes = 16 * 1024))
+        assertEquals(DecodeProblem.TooLarge, problem(reader.read(fileOf(bytes), Collect())))
+        // And its sample-count limit: 200 tiny frames against a limit of 16.
+        val tiny = TestMkv.lacedPcm(frames = 200, frameBytes = 2)
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(PcmLimits(maxQueuedSamples = 16)).read(fileOf(tiny), Collect())))
+    }
+
+    @Test
+    fun theDurationLimitHoldsForCompressedAudioToo() {
+        // The limit is hit inside the codec's output callback: it must come out as TooLong, not as a codec failure.
+        fakeMp3Decoder()
+        val sink = Collect()
+        val result = PcmReader(PcmLimits(maxDurationUs = 2_000_000)).read(fileOf(TestAudio.mp3(400)), sink)
+        assertEquals(DecodeProblem.TooLong, problem(result))
+        assertTrue(!sink.ended)
+    }
+
+    @Test
+    fun theByteLimitHoldsWhileSniffing() {
+        // Each extractor sniffs from the start, and every byte read counts: the limit is reached before any
+        // extractor recognises this junk, and that is TooLarge, not Unrecognized.
+        val junk = Random(3).nextBytes(1024)
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(PcmLimits(maxBytes = 1024)).read(fileOf(junk), Collect())))
+    }
+
+    @Test
     fun theStatsAreFilledIn() {
         val result = done(PcmReader().read(fileOf(TestWav.build(8_000, 1, FloatArray(8_000))), Collect()))
         assertEquals(8_000, result.sampleRate)

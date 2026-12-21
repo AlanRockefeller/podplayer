@@ -155,6 +155,29 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change. `:core:jobs` already had
   `media3-exoplayer`; `:playback` tests use the existing `media3-test-utils-robolectric` (`ShadowMediaCodecConfig`).
 - PR: #32.
+- Review fixes (CodeRabbit on #32; each test was seen failing first: on the unfixed code, or for the test-only
+  findings with the code broken on purpose, then put back):
+  - `PcmReader`: one extractor read can commit many samples (a laced Matroska block), so the queue's limits are now
+    hard limits checked before each sample is copied (`PcmLimits.maxQueuedBytes` 8 MiB, `maxQueuedSamples` 1,024;
+    reading still pauses at 4 MiB or 64 samples, as before): over them is `TooLarge`. Sniffing rethrows our own
+    limits (`Stop`), so a byte limit hit while sniffing is `TooLarge`, not `Unrecognized`.
+  - `MediaCodecPcmDecoder.drain`: the PCM callback runs outside the codec guard, so the reader's `TooLong` (and
+    `Cancelled`) from compressed audio is no longer reported as `DecoderFailed`.
+  - `LoudnessProcessor`: a gain change folds the limiter's hold into the gain before the 50 ms ramp, and once not
+    boosting the limiter lets go within one ramp, so switching off while the limiter holds leaves nothing turned down
+    after the ramp; while ramping towards a boost the −1 dBFS ceiling still holds.
+  - `PlaybackEngine.load`: waits for the episode's first gain before the player gets a downloaded file (at most
+    `LOUDNESS_WAIT_MS`, 500 ms; after that it plays and the gain follows), so a measured download is at its gain from
+    its first sample.
+  - Developer screen: "Measure waiting downloads now" passes the launch's cancellation as the stop signal, so leaving
+    the screen stops the decode and frees the measurer for the worker.
+  - Tests: `PcmReaderTest` +4 (laced Matroska read whole; one read can't pass the byte or sample-count limit; MP3
+    duration limit is `TooLong`; byte limit while sniffing), with a `TestMkv` builder; `LoudnessProcessorTest` +2
+    (switch-off while the limiter holds is exact after the ramp; ceiling holds while a boost ramps down), output
+    sizes asserted in `run16`/`runFloat`, the ramp checked across the buffer boundary both ways;
+    `LoudnessStartTest` (2: real ExoPlayer, delayed first gain gives boosted first PCM and no prepare before it; a
+    gain that never comes delays playback only by the bound); `LoudnessMeterTest` format change at −20 and −26 LUFS
+    against their energy mean; `MeasureLoudnessNowTest` (debug).
 
 ### M2-S1 Chapters (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):

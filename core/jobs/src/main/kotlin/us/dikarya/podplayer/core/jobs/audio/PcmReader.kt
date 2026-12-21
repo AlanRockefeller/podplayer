@@ -51,6 +51,13 @@ data class PcmLimits(
     val timeLimit: Duration = 20.minutes,
     /** No input taken and no output given for this long: the decoder is stuck. */
     val stallLimit: Duration = 10.seconds,
+    /**
+     * Compressed samples held between the extractor and the decoder. Reading pauses at half of each (at most
+     * [PcmReader]'s read-ahead), but one extractor read can commit many samples (a laced Matroska block holds up to
+     * 256), so these are hard limits, checked before each sample is copied.
+     */
+    val maxQueuedBytes: Long = 8L * 1024 * 1024,
+    val maxQueuedSamples: Int = 1024,
 )
 
 sealed interface PcmResult {
@@ -254,6 +261,9 @@ class PcmReader(
                     if (nanoTime() - deadline > 0) throw Stop(DecodeProblem.TooSlow)
                     val recognised = try {
                         candidate.sniff(inputAt(raf, 0, length))
+                    } catch (stop: Stop) {
+                        // Our own limits (bytes read) end the whole read, not just this candidate.
+                        throw stop
                     } catch (_: IOException) {
                         false
                     } catch (_: RuntimeException) {
@@ -304,7 +314,9 @@ class PcmReader(
             private val samples = ArrayDeque<Sample>()
             private var queuedBytes = 0L
 
-            fun wantsMore(): Boolean = samples.size < MAX_QUEUED_SAMPLES && queuedBytes < MAX_QUEUED_BYTES
+            fun wantsMore(): Boolean =
+                samples.size < minOf(READ_AHEAD_SAMPLES, limits.maxQueuedSamples / 2) &&
+                    queuedBytes < minOf(READ_AHEAD_BYTES, limits.maxQueuedBytes / 2)
 
             fun queued(): Int = samples.size
 
@@ -356,6 +368,11 @@ class PcmReader(
                     val begin = end - size
                     if (size < 0 || offset < 0 || begin < 0) throw Stop(DecodeProblem.Unrecognized)
                     if (size > limits.maxSampleBytes) throw Stop(DecodeProblem.TooLarge)
+                    // One extractor read may commit many samples (wantsMore() is only asked between reads), so the
+                    // queue's limits are held here, before anything is copied.
+                    if (size > 0 && (samples.size >= limits.maxQueuedSamples || queuedBytes + size > limits.maxQueuedBytes)) {
+                        throw Stop(DecodeProblem.TooLarge)
+                    }
                     if (size > 0) {
                         samples.addLast(Sample(pending.copyOfRange(begin, end), timeUs))
                         queuedBytes += size
@@ -381,8 +398,8 @@ class PcmReader(
         const val MAX_CHANNELS = 8
         const val MIN_RATE = 4_000
         const val MAX_RATE = 384_000
-        private const val MAX_QUEUED_SAMPLES = 64
-        private const val MAX_QUEUED_BYTES = 4L * 1024 * 1024
+        private const val READ_AHEAD_SAMPLES = 64
+        private const val READ_AHEAD_BYTES = 4L * 1024 * 1024
         private const val PENDING_SLACK = 64 * 1024
         private const val HEAP_SAMPLE_EVERY = 16
     }

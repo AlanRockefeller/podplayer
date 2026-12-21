@@ -6,6 +6,8 @@
 
 package us.dikarya.podplayer.core.jobs.audio
 
+import kotlin.math.log10
+import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -127,13 +129,15 @@ class LoudnessMeterTest {
     @Test
     fun aFormatChangeKeepsTheBlocksMeasuredSoFar() {
         val meter = LoudnessMeter(44_100, 2)
-        val first = TestSignals.sine(44_100, 2, 20.0, -23.0)
+        val first = TestSignals.sine(44_100, 2, 20.0, -20.0)
         meter.add(first, first.size / 2)
         meter.reconfigure(48_000, 1)
-        val second = TestSignals.sine(48_000, 1, 20.0, -20.0)
+        val second = TestSignals.sine(48_000, 1, 20.0, -23.0)
         meter.add(second, second.size)
-        // Both halves count: −23 and −23 (mono −20 dBFS is −23 LUFS).
-        assertLufs(-23.0, meter, tolerance = 0.2)
+        // −20 LUFS, then −26 LUFS (mono −23 dBFS), 20 s each: both pass the relative gate (about −32 LU), so the result
+        // is their energy mean, −22.0 LUFS. Dropping either half gives −26 or −20.
+        val expected = 10 * log10((10.0.pow(-20.0 / 10) + 10.0.pow(-26.01 / 10)) / 2)
+        assertLufs(expected, meter, tolerance = 0.15)
     }
 
     @Test

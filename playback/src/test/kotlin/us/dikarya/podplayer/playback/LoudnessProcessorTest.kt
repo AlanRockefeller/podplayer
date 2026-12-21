@@ -65,7 +65,9 @@ class LoudnessProcessorTest {
         input.flip()
         processor.queueInput(input)
         val out = processor.output
-        val result = FloatArray(out.remaining() / 2 / channels)
+        // Every frame in comes out: a stage that swallowed PCM would otherwise pass checks over an empty result.
+        assertEquals("output bytes", frames * channels * 2, out.remaining())
+        val result = FloatArray(frames)
         for (i in result.indices) {
             result[i] = out.getShort() / 32768f
             repeat(channels - 1) { out.getShort() }
@@ -79,7 +81,8 @@ class LoudnessProcessorTest {
         input.flip()
         processor.queueInput(input)
         val out = processor.output
-        val result = FloatArray(out.remaining() / 8)
+        assertEquals("output bytes", frames * 2 * 4, out.remaining())
+        val result = FloatArray(frames)
         for (i in result.indices) {
             result[i] = out.getFloat()
             out.getFloat()
@@ -144,11 +147,18 @@ class LoudnessProcessorTest {
     fun aGainChangeRampsInsteadOfJumping() {
         configure()
         startStream(item(7, file = true))
-        run16(rate / 10) { 0.1f }
+        val before = run16(rate / 10) { 0.1f }
         gains.set(7, 6f)
         val out = run16(rate / 5) { 0.1f }
         val maxStep = (0.1 * db(6.0) - 0.1) / (LoudnessProcessor.RAMP_SECONDS * rate)
-        for (i in 1 until out.size) assertTrue("step at $i", out[i] - out[i - 1] <= maxStep * 1.5 + 1.0 / 32768)
+        val lsb = 1.0 / 32768
+        // From the last sample of the buffer before the change, across the buffer boundary, then within the buffer.
+        val all = floatArrayOf(before.last()) + out
+        for (i in 1 until all.size) {
+            val step = all[i] - all[i - 1]
+            assertTrue("step at $i: $step", step <= maxStep * 1.5 + lsb && step >= -lsb)
+        }
+        assertTrue("still ramping halfway", out[(LoudnessProcessor.RAMP_SECONDS * rate / 2).toInt()] < 0.1 * db(6.0) - 0.01)
         assertEquals(0.1 * db(6.0), out.last().toDouble(), 0.002)
     }
 
@@ -157,18 +167,58 @@ class LoudnessProcessorTest {
         configure()
         gains.set(7, 6f)
         startStream(item(7, file = true))
-        run16(rate / 10) { 0.1f }
+        val before = run16(rate / 10) { 0.1f }
         // The global switch goes off (or the show is set to Off): the engine clears the episode's gain.
         gains.set(7, null)
         assertTrue("still active: no reconfiguration, no flush", processor.isActive)
-        val out = run16(rate / 2) { (0.3 * sin(2 * PI * 200 * it / rate)).toFloat() }
         val rampFrames = (LoudnessProcessor.RAMP_SECONDS * rate).toInt()
+        // Down from the boosted level, from the last sample before the change, in steps no bigger than the ramp's.
+        val down = run16(2 * rampFrames) { 0.1f }
+        val maxStep = (0.1 * db(6.0) - 0.1) / rampFrames
+        val lsb = 1.0 / 32768
+        val all = floatArrayOf(before.last()) + down
+        for (i in 1 until all.size) {
+            val step = all[i] - all[i - 1]
+            assertTrue("step at $i: $step", step >= -(maxStep * 1.5 + lsb) && step <= lsb)
+        }
+        assertTrue("still ramping halfway", down[rampFrames / 2] > 0.1 + 0.01)
+        assertEquals(0.1, down.last().toDouble(), lsb)
+        val out = run16(rate / 2) { (0.3 * sin(2 * PI * 200 * it / rate)).toFloat() }
         // After the ramp, the samples are the input's exactly.
-        for (i in rampFrames + 10 until out.size) {
+        for (i in out.indices) {
             val expected = ((0.3 * sin(2 * PI * 200 * i / rate)).toFloat() * 32767f).toInt() / 32768f
             assertEquals("sample $i", expected, out[i], 1f / 32768)
         }
         assertFalse("never louder than the boosted level", out.any { abs(it) > 0.3 * db(6.0) + 0.002 })
+    }
+
+    @Test
+    fun switchingOffWhileTheLimiterHoldsLeavesNothingAttenuated() {
+        configure()
+        gains.set(7, 10f)
+        startStream(item(7, file = true))
+        // A loud boosted passage: the limiter is holding the gain well below the boost when the switch goes off.
+        run16(rate / 2) { (0.7 * sin(2 * PI * 440 * it / rate)).toFloat() }
+        gains.set(7, null)
+        val rampFrames = (LoudnessProcessor.RAMP_SECONDS * rate).toInt()
+        val quiet = run16(4 * rampFrames) { 0.02f }
+        // Once the 50 ms ramp is over the sound is untouched: no limiter release (150 ms) still pulling it down.
+        val untouched = (0.02f * 32767f).toInt() / 32768f
+        for (i in rampFrames + 1 until quiet.size) assertEquals("sample $i", untouched, quiet[i], 0f)
+        // And the change itself is smooth: no jump from the limited level.
+        for (i in 1 until quiet.size) assertTrue("step at $i", abs(quiet[i] - quiet[i - 1]) <= 2f / 32768)
+    }
+
+    @Test
+    fun theLimiterStillHoldsTheCeilingWhileTheBoostRampsDown() {
+        configure()
+        gains.set(7, 10f)
+        startStream(item(7, file = true))
+        val loud = { i: Int -> (0.95 * sin(2 * PI * 440 * i / rate)).toFloat() }
+        run16(rate / 2, signal = loud)
+        gains.set(7, 3f)
+        val out = run16(rate / 2) { loud(it + rate / 2) }
+        assertTrue("peak ${out.maxOf { abs(it) }}", out.all { abs(it) <= LoudnessProcessor.CEILING + 1f / 32768 })
     }
 
     @Test

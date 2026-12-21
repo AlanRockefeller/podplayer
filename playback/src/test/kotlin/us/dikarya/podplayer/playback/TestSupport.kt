@@ -96,6 +96,9 @@ internal class FakePlaybackStore : PlaybackStore {
     val loudness = mutableMapOf<Long, MutableStateFlow<Float?>>()
     val loudnessAsked = mutableListOf<Long>()
 
+    /** Replaces [loudness] when set: e.g. a gain whose first value is slow to come (the real store reads Room). */
+    var loudnessFlow: ((Long) -> Flow<Float?>)? = null
+
     /** Artwork [fetchArtwork] produces (a sandbox cache URI in the app), by episode id. */
     val fetchableArtwork = mutableMapOf<Long, Uri>()
     val artworkFetches = mutableListOf<Long>()
@@ -193,6 +196,7 @@ internal class FakePlaybackStore : PlaybackStore {
 
     override fun loudnessGainDb(id: Long): Flow<Float?> {
         loudnessAsked += id
+        loudnessFlow?.let { return it(id) }
         return loudness.getOrPut(id) { MutableStateFlow(null) }
     }
 

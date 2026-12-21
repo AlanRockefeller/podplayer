@@ -42,7 +42,8 @@ interface PcmDecoder {
 
     /**
      * Hands whatever PCM is ready to [out] (the buffer is only valid during the call). Returns [DRAINED_SOME] if
-     * anything came out, and [DRAINED_END] once the end of the stream came out.
+     * anything came out, and [DRAINED_END] once the end of the stream came out. Whatever [out] throws comes out of
+     * here unchanged, never as a [DecoderFailure].
      */
     fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int
 
@@ -144,38 +145,40 @@ internal class MediaCodecPcmDecoder private constructor(
         true
     }
 
-    override fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int = guard {
+    override fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int {
         var result = 0
-        var more = true
-        while (more) {
-            val index = adapter.dequeueOutputBufferIndex(info)
-            when {
-                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> format = readFormat(adapter.outputFormat)
-                index < 0 -> more = false
-                else -> {
-                    val ended = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    if (info.size > 0) {
-                        val buffer = adapter.getOutputBuffer(index) ?: throw DecoderFailure("no output buffer")
-                        buffer.limit(info.offset + info.size)
-                        buffer.position(info.offset)
-                        val f = format ?: readFormat(adapter.outputFormat).also { format = it }
-                        try {
-                            out(buffer.slice().order(ByteOrder.LITTLE_ENDIAN), f)
-                        } finally {
-                            adapter.releaseOutputBuffer(index, false)
-                        }
-                        result = result or PcmDecoder.DRAINED_SOME
-                    } else {
-                        adapter.releaseOutputBuffer(index, false)
-                    }
-                    if (ended) {
-                        result = result or PcmDecoder.DRAINED_END
-                        more = false
-                    }
-                }
+        while (true) {
+            val index = guard { adapter.dequeueOutputBufferIndex(info) }
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                format = guard { readFormat(adapter.outputFormat) }
+                continue
             }
+            if (index < 0) return result
+            val ended = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            if (info.size > 0) {
+                val (pcm, f) = guard {
+                    val buffer = adapter.getOutputBuffer(index) ?: throw DecoderFailure("no output buffer")
+                    buffer.limit(info.offset + info.size)
+                    buffer.position(info.offset)
+                    buffer.slice().order(ByteOrder.LITTLE_ENDIAN) to (format ?: readFormat(adapter.outputFormat).also { format = it })
+                }
+                // Outside the codec guard: the callback's own exceptions (the reader's limits: too long, cancelled)
+                // must reach the reader as they are, not as a codec failure.
+                try {
+                    out(pcm, f)
+                } catch (t: Throwable) {
+                    try {
+                        adapter.releaseOutputBuffer(index, false)
+                    } catch (_: RuntimeException) {
+                        // The callback's exception is the one that matters.
+                    }
+                    throw t
+                }
+                result = result or PcmDecoder.DRAINED_SOME
+            }
+            guard { adapter.releaseOutputBuffer(index, false) }
+            if (ended) return result or PcmDecoder.DRAINED_END
         }
-        result
     }
 
     override fun release() {

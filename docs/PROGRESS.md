@@ -122,7 +122,7 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 - Questions for owner: none.
 - Dependencies: `:core:feed` now uses `kotlinx-serialization-json` (allowlisted; the catalog entry already existed and
   `:core:data` used it). No version or catalog change; no new verification-metadata entry was needed.
-- PR: (below, once opened)
+- PR: #31.
 
 ### M2 planning (2026-12-20)
 Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.

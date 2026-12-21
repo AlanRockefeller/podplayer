@@ -119,7 +119,7 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
     first screen on the phone (the small Robolectric test screen needed a scroll).
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
-- PR: (opened after this commit).
+- PR: #33.
 
 ### M2-S2 Decoded audio and loudness (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):

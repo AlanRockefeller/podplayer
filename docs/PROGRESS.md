@@ -77,11 +77,14 @@ merges them and does the fixes that needed two of them at once.
   - The library moves to schema v7 (v6 cuts oversized rows, v7 adds `feed_previous_urls`): an older build, or a branch
     still on v5, can't open it afterwards. Take a backup first.
   - The debug build still shows Compose previews in Android Studio (only the exported PreviewActivity was removed).
-- Build: `./gradlew check --rerun-tasks` green on `fix-audit-followups` (all six merged plus follow-ups), 2026-12-20.
-- PR: branches `fix-audit-playback`, `fix-audit-data-feeds`, `fix-audit-ui`, `fix-audit-feed-net`, `fix-audit-jobs`,
-  `fix-audit-backup`, then `fix-audit-followups`: it was built on a merge of the six and holds the fixes that needed two of them.
-  Once the six are merged it is rebuilt on `main` (its own commits only) and checked again. Until then, NET-1's size
-  check is inert and a current-schema backup with an oversized row is refused rather than repaired.
+- Build: `./gradlew check` green on `fix-audit-followups-main` (1,787 test runs), 2026-12-21.
+- Review fixes before merging: CodeRabbit and Codex findings fixed with tests on #23 (repair retry after a failed
+  repair, FEED-2's cutoff no longer skips dated episodes, row budget reserves room for later writes), #27 (a hard cap
+  of 52 runs so a trimmed download log can't keep retrying forever) and #28 (a staged restore that can't be checked
+  now is kept, not discarded; an interrupted discard can't look installed; non-UTF-8 backups refused; the restore's
+  clear of the loaded episode must succeed).
+- PR: #23 to #28 (merged 2026-12-20), then this branch, `fix-audit-followups-main`: the fixes that needed two of them,
+  rebuilt on `main` after the six merged.
 
 ### Fix: the Home tab reopened the episode (2026-12-02)
 Owner: from an episode or any other page, the Home button in the bottom bar must always go back to Home.

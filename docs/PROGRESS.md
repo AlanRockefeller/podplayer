@@ -185,7 +185,10 @@ its code.
     (+1 `soundBreaksAreBandedOnlyWhileTheSessionPlaysTheDownload`, seen failing first for the finding's reason: the
     stream still drew the sound band), `SoundBreakSkipTest` (the three source tests also check what screens are told),
     `PlaybackServiceTest` (+1 extras round trip), `PlaybackClientTest` (+1 the extras reach `PlaybackUiState`). The
-    matching "Later" line is gone.
+    matching "Later" line is gone. CI on that commit then failed twice on `UncaughtExceptionsBeforeTest`:
+    `LibrarySortUiTest` (the known flake under "Later") and `HomeTabTest`, whose uncaught exception was a
+    `PlayerViewModel` collector reading the closed database after `PlayerViewModelTest` ended (its state is shared for
+    5 s after the last watcher). `PlayerViewModelTest` now clears its view models before the library closes.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #37.

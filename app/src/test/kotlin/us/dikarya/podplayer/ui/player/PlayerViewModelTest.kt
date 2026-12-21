@@ -8,6 +8,9 @@ package us.dikarya.podplayer.ui.player
 
 import android.app.Application
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -48,13 +51,31 @@ class PlayerViewModelTest {
 
     private val env by lazy { BrowseTestEnv(tmp.root) }
 
+    /**
+     * The view models made here, cleared before the library closes: one still sharing its state (for 5 s after the last
+     * watcher) would otherwise read the closed database, and the next Compose test would fail on that (a CI flake).
+     */
+    private val viewModels = ViewModelStore()
+    private var made = 0
+
+    private fun <T : ViewModel> held(vm: T): T {
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <V : ViewModel> create(modelClass: Class<V>): V = vm as V
+        }
+        return ViewModelProvider(viewModels, factory)["vm${made++}", vm.javaClass]
+    }
+
     @After
-    fun tearDown() = env.close()
+    fun tearDown() {
+        viewModels.clear()
+        env.close()
+    }
 
     private fun playing(): Pair<Long, PlayerViewModel> {
         val feed = env.show("Alpha", episodes = 2)
         val episode = env.episodeIds(feed).first()
-        val vm = PlayerViewModel(env.deps)
+        val vm = held(PlayerViewModel(env.deps))
         env.playback.playEpisode(episode)
         awaitState(vm.state) { it.episodeId == episode && it.item != null }
         return episode to vm
@@ -106,7 +127,7 @@ class PlayerViewModelTest {
     fun aChapterTapNamesTheEpisodeItsRowsCameFrom() = runBlocking {
         val feed = env.show("Beta", episodes = 2)
         val (first, second) = env.episodeIds(feed)
-        val vm = PlayerViewModel(env.deps)
+        val vm = held(PlayerViewModel(env.deps))
         env.playback.playEpisode(first)
         env.repos.chapters.saveChapters(
             first,
@@ -170,7 +191,7 @@ class PlayerViewModelTest {
     @Test
     fun withNothingLoadedThePlayerSaysSo() {
         env.show("Alpha")
-        val vm = PlayerViewModel(env.deps)
+        val vm = held(PlayerViewModel(env.deps))
         val state = awaitState(vm.state) { !it.loading }
         assertNull(state.episodeId)
     }
@@ -254,7 +275,7 @@ class PlayerViewModelTest {
     @Test
     fun anEpisodeThatStoppedOnAnErrorShowsPlay() {
         val (episode, vm) = playing()
-        val mini = MiniPlayerViewModel(env.deps)
+        val mini = held(MiniPlayerViewModel(env.deps))
         awaitState(mini.state) { it?.playing == true }
         env.playback.state.value = env.playback.state.value.copy(failed = true, isPlaying = false)
         val state = awaitState(vm.state) { it.failed }

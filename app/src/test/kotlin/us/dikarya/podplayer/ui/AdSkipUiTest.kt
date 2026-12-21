@@ -11,21 +11,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.center
+import androidx.compose.ui.test.centerLeft
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -43,6 +50,7 @@ import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.playback.AdBreakNotice
+import us.dikarya.podplayer.playback.PlaybackEngine
 import us.dikarya.podplayer.playback.SkipKind
 import us.dikarya.podplayer.playback.SkipOffer
 import us.dikarya.podplayer.ui.browse.LocalSnackbars
@@ -135,6 +143,81 @@ class AdSkipUiTest {
         compose.onNodeWithText(skipAd).performScrollTo().performClick()
         compose.waitInRealTime { browse.playback.commands.contains("skip ad $episode at 300000") }
         compose.waitInRealTime { !shown(skipAd) }
+    }
+
+    private fun scrubCommands() = browse.playback.commands.filter { it.startsWith("scrubbing") }
+
+    /** The player with [playingInABreak]'s episode, on the main clock only the test moves; returns the seek bar. */
+    private fun playerOnTestClock(): SemanticsNodeInteraction {
+        playingInABreak()
+        val vm = PlayerViewModel(browse.deps)
+        compose.setContent { PodplayerTheme(DarkTokens) { PlayerScreen(vm, onOpenEpisode = {}, onOpenQueue = {}) } }
+        val seek = context.getString(R.string.player_seek_with_breaks, context.resources.getQuantityString(R.plurals.player_ad_breaks, 1, 1))
+        compose.waitInRealTime { compose.onAllNodesWithContentDescription(seek).fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.autoAdvance = false
+        return compose.onNodeWithContentDescription(seek)
+    }
+
+    /** A drag on the bar: the finger goes down and moves a little, then stays there. */
+    private fun startDrag(bar: SemanticsNodeInteraction) {
+        bar.performTouchInput {
+            down(center)
+            moveBy(Offset(30f, 0f))
+            moveBy(Offset(10f, 0f))
+        }
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    /**
+     * The session ends a scrub hold by itself after [PlaybackEngine.SCRUB_HOLD_MS], so a drag whose finger then stays
+     * still on the bar renews it until it lifts (CodeRabbit, PR #35); after the lift nothing renews it.
+     */
+    @Test
+    fun aDragHeldStillOnTheSeekBarRenewsTheScrubHoldUntilItLifts() {
+        val bar = playerOnTestClock()
+        startDrag(bar)
+        assertEquals(listOf("scrubbing true"), scrubCommands())
+        repeat(70) { compose.mainClock.advanceTimeBy(1_000) }
+        val held = scrubCommands()
+        assertTrue("renewed while held: $held", held.size >= 1 + 70_000 / PlaybackEngine.SCRUB_HOLD_MS.toInt() + 1)
+        assertTrue(held.toString(), held.all { it == "scrubbing true" })
+        bar.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals("scrubbing false", scrubCommands().last())
+        val count = scrubCommands().size
+        repeat(70) { compose.mainClock.advanceTimeBy(1_000) }
+        assertEquals("nothing renews it after the lift", count, scrubCommands().size)
+    }
+
+    /** A drag held while moving keeps renewing the hold too. */
+    @Test
+    fun aLongDragRenewsTheScrubHold() {
+        val bar = playerOnTestClock()
+        bar.performTouchInput { down(centerLeft + Offset(20f, 0f)) }
+        repeat(40) {
+            bar.performTouchInput { moveBy(Offset(2f, 0f)) }
+            compose.mainClock.advanceTimeBy(1_000)
+        }
+        val held = scrubCommands()
+        assertTrue("renewed while dragging: $held", held.count { it == "scrubbing true" } >= 2)
+        assertTrue(held.toString(), "scrubbing false" !in held)
+        bar.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals("scrubbing false", scrubCommands().last())
+    }
+
+    /** The bar leaving the screen mid-drag (the length became unknown) ends the hold at once (CodeRabbit, PR #35). */
+    @Test
+    fun theSeekBarGoingAwayMidDragEndsTheScrubHold() {
+        val bar = playerOnTestClock()
+        startDrag(bar)
+        assertEquals(listOf("scrubbing true"), scrubCommands())
+        // An episode whose length nobody knows yet: the bar can't be drawn (the screen stays).
+        browse.playback.state.value = browse.playback.state.value.copy(episodeId = 999_999L, durationMs = null)
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals(listOf("scrubbing true", "scrubbing false"), scrubCommands())
+        repeat(40) { compose.mainClock.advanceTimeBy(1_000) }
+        assertEquals("nothing renews it", 2, scrubCommands().size)
     }
 
     @Test

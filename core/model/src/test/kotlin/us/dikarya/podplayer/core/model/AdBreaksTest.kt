@@ -150,6 +150,38 @@ class AdBreaksTest {
         assertTrue("took too long", System.nanoTime() - started < 2_000_000_000)
     }
 
+    /**
+     * A restored backup can hold any number of chapters, all at one start (PR #35 review): finding each break's end
+     * scanned every later chapter, 5e9 comparisons for 100,000, on the playback thread.
+     */
+    @Test(timeout = 10_000)
+    fun oneHundredThousandChaptersAtOneStartStayQuick() {
+        val chapters = List(100_000) { ch(300, "Ad") } + ch(400, "Show")
+        val started = System.nanoTime()
+        val breaks = AdBreaks.fromChapters(chapters, 3_600_000)
+        assertEquals(100_000, breaks.size)
+        assertTrue(breaks.all { it == brk(300, 400) })
+        assertTrue("took too long", System.nanoTime() - started < 2_000_000_000)
+    }
+
+    @Test
+    fun equalStartsEndAtTheNextDistinctStart() {
+        val chapters = listOf(ch(0, "Show"), ch(300, "Ad"), ch(300, "Sponsor"), ch(300, "Show"), ch(360, "Promo"), ch(360, "Show"), ch(400, "Show"))
+        assertEquals(listOf(brk(300, 360), brk(300, 360), brk(360, 400, CrossPromo)), AdBreaks.fromChapters(chapters, 3_600_000))
+    }
+
+    /** The player plans from at most [AdBreaks.MAX_PLANNED_CHAPTERS] chapters; more (hostile stored data) plan nothing. */
+    @Test(timeout = 10_000)
+    fun planningRefusesMoreChaptersThanTheLimit() {
+        val config = AdSkipConfig(AdSkipMode.AutoSkip)
+        val atLimit = listOf(ch(0, "Show"), ch(300, "Ad")) + List(AdBreaks.MAX_PLANNED_CHAPTERS - 2) { ch(400L + it, "Show") }
+        assertEquals(listOf(AdSpan(300_000, 400_000, PaidAd, BreakSource.Chapter)), AdBreaks.plan(atLimit, 3_600_000, config))
+        assertEquals(emptyList<AdSpan>(), AdBreaks.plan(atLimit + ch(5_000, "Show"), 3_600_000, config))
+        val started = System.nanoTime()
+        assertEquals(emptyList<AdSpan>(), AdBreaks.plan(List(100_000) { ch(300, "Ad") }, 3_600_000, config))
+        assertTrue("took too long", System.nanoTime() - started < 1_000_000_000)
+    }
+
     // --- Spans ---
 
     @Test

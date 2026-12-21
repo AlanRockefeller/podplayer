@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -73,9 +76,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import us.dikarya.podplayer.BuildTypeSetup
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.playback.PlaybackEngine
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.artwork.Artwork
 import us.dikarya.podplayer.ui.browse.CenteredMessage
@@ -286,7 +291,7 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit, onScrub: (Bool
     // M2-S5: the session holds its ad and outro skips while the finger is on the bar, so nothing jumps under it.
     var scrubbing by remember { mutableStateOf(false) }
     val currentOnScrub by rememberUpdatedState(onScrub)
-    DisposableEffect(Unit) { onDispose { if (scrubbing) currentOnScrub(false) } }
+    val interactions = remember { MutableInteractionSource() }
     val bandCount = state.adBands.size
     val description = if (bandCount == 0) {
         stringResource(R.string.player_seek)
@@ -303,6 +308,38 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit, onScrub: (Bool
         // M2-S5: ad breaks are hatched bands in the warning colour.
         val bands = state.adBands.map { (it.startMs.toFloat() / duration).coerceIn(0f, 1f) to (it.endMs.toFloat() / duration).coerceIn(0f, 1f) }
         val bandColor = colors.warning
+        // The session's hold runs out by itself (a lost release can't switch skipping off for good), so it is renewed
+        // while a finger is on the bar, moving or still (PR #35 review). A change with no finger on the bar whose end
+        // never comes ends by itself shortly after; the bar leaving the screen ends it at once.
+        val pressed by interactions.collectIsPressedAsState()
+        val dragged by interactions.collectIsDraggedAsState()
+        val touching = pressed || dragged
+        LaunchedEffect(touching, scrubbing) {
+            if (touching) {
+                if (!scrubbing) {
+                    scrubbing = true
+                    currentOnScrub(true)
+                }
+                while (true) {
+                    delay(SCRUB_RENEW_MS)
+                    currentOnScrub(true)
+                }
+            } else if (scrubbing) {
+                delay(SCRUB_LOST_MS)
+                drag.release(episodeId)
+                scrubbing = false
+                currentOnScrub(false)
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                if (scrubbing) {
+                    drag.release(null)
+                    scrubbing = false
+                    currentOnScrub(false)
+                }
+            }
+        }
         Slider(
             value = shown,
             onValueChange = {
@@ -322,6 +359,7 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit, onScrub: (Bool
             },
             // A stream the session can't seek in (UI2-8): the bar still shows progress but can't be dragged.
             enabled = state.seekable,
+            interactionSource = interactions,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
             track = { sliderState ->
                 // The buffered mark is painted only over the track the slider drew (SrcAtop on its own layer), so
@@ -555,6 +593,12 @@ private val TRANSPORT_WITH_CHAPTERS = 64.dp + 80.dp + 64.dp + 48.dp + 48.dp
 
 /** The buffered part of the seek bar: the played colour, faded, over the unplayed track. */
 private const val BUFFERED_ALPHA = 0.4f
+
+/** How often a finger on the seek bar renews the session's scrub hold: well inside the hold's own limit. */
+private const val SCRUB_RENEW_MS = PlaybackEngine.SCRUB_HOLD_MS / 3
+
+/** A scrub with no finger on the bar whose end never came ends after this. */
+private const val SCRUB_LOST_MS = 1_000L
 
 /** One choice in a sheet: the whole row is the control (48 dp and more). */
 @Composable

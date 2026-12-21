@@ -147,8 +147,8 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
   - The skip log lives in `LogRepository` (`addAdSkip`, `markAdSkipUndone`, `adSkips`) beside the other logs,
     not in a separate `AdSkipLogRepository` as the plan said.
   - An ad skip at the start of the next episode during an outro skip's move offers no Undo of its own (like the
-    intro). The outro's Undo puts that episode's position back; it doesn't mark that ad skip undone or switch its
-    break off.
+    intro): the outro's single Undo puts that episode's position back, switches that break off for it and marks its
+    record undone (review fix; at first it only put the position back).
   - Undo goes to the break's start even when the skip happened later inside it (after a scrub hold ran out, say).
   - Undone breaks are remembered per episode (the last 50 episodes) while the service runs, not stored; the seek bar
     still bands a break the owner undid.
@@ -179,6 +179,25 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #35.
+- Review fixes (CodeRabbit, PR #35; each test written first and seen failing for the finding's reason):
+  - Planning cost: `AdBreaks.fromChapters` finds each chapter's next distinct start in one backward pass (100,000
+    chapters at one start took 7.8 s, now 0.2 s), and `AdBreaks.plan` plans nothing past `MAX_PLANNED_CHAPTERS`
+    (1,000, the chapter parsers' and store's limit; rejected rather than cut, since a dropped chapter could stretch a
+    break over real content); the engine logs why. Restore validation is unchanged. Tests: `AdBreaksTest`
+    `oneHundredThousandChaptersAtOneStartStayQuick`, `equalStartsEndAtTheNextDistinctStart`,
+    `planningRefusesMoreChaptersThanTheLimit`; `AdSkipTest.storedChaptersPastTheLimitPlanNoBreaks`.
+  - Scrub hold: the seek bar watches its slider's press and drag, renews the session's hold every 10 s while a finger
+    is on the bar (moving or still), ends a scrub with no finger and no release after 1 s, and ends it at once when
+    the slider leaves the screen (CodeRabbit's unverified stale-hold note); the engine's 30 s limit stays for a lost
+    signal. Tests: `AdSkipUiTest` `aDragHeldStillOnTheSeekBarRenewsTheScrubHoldUntilItLifts`,
+    `aLongDragRenewsTheScrubHold`, `theSeekBarGoingAwayMidDragEndsTheScrubHold` (on the Compose test clock).
+  - Export logs now has an "Ad skip log" section (time, episode, break, category, source, auto or button, record id,
+    undone time) through the same capped, redacted writer. Tests: `LogExportTest` `theExportHoldsTheAdSkipLog`,
+    `withTheLibraryClosedTheAdSkipLogSaysSo`, and the heading in the every-log test.
+  - Outro Undo and the next episode's pre-roll: the pre-roll's `AdUndo` is kept in the outro's `OutroUndo`; its
+    Undo (still the only offer) switches that break off for the next episode and marks its record undone, when it puts
+    that episode back. Test: `AdSkipTest.undoingAnOutroSkipAlsoUndoesTheNextEpisodesPreRollSkip`.
+  - CodeRabbit's two architecture notes and its unverified pre-roll note are under "Later".
 
 ### M2-S4 Inbox on Home (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Owner (2026-12-20): no separate
@@ -3264,8 +3283,18 @@ Result:
   fetches a new episode the owner dismissed before it finished downloading.
 - Ad skipping (M2-S5): "Skip ad" and its Undo only in the app (a notification, lock-screen or Android Auto button
   needs a custom command those controllers are allowed); categories per show; an owner-editable word list; undone
-  breaks kept across restarts and left out of the seek bar's bands; an ad skip during an outro skip's move could join
-  that Undo fully (mark it undone, switch its break off).
+  breaks kept across restarts and left out of the seek bar's bands.
+- From CodeRabbit's review of PR #35, not fixed there (outside its four findings):
+  - An outro (or ad-to-the-end) Undo accepted while a Play of another episode is loading under the playlist lock
+    still runs after it and loads the skipped episode over the owner's choice (true of outro Undo since M2-S3). Undo
+    should check that the episode it was offered for is still the loaded one when it commits.
+  - A skip whose record insert fails is still made and offered for Undo, with no row in Settings › Logs › Skips and no
+    retry; either retry the insert or call the Skips log best-effort in SPEC.
+  - Unverified: a pre-roll skip made on a placeholder timeline, before Media3 knows whether the stream can seek, could
+    be recorded and offered as "Skipped" while an unseekable stream plays it from 0:00. Defer the pre-roll check to the
+    real timeline if a phone check shows it.
+  - A finger pressed on the seek bar without moving holds no skip until it moves (Material 3's slider reports no
+    press, only a drag or a tap on release).
 - Skip intro and outro (M2-S3): Undo is offered only in the app; a notification, widget or Android Auto Undo button
   could come later (a custom session command those controllers would need to be allowed).
 - Chapter images (M2-S1): not decoded; a chapter with an image shows the episode artwork. When added, through the

@@ -228,6 +228,15 @@ object AdBreaks {
     const val MAX_BREAK_MS = 600_000L
 
     /**
+     * The most chapters [plan] reads: the chapter parsers' and the chapter store's own limit (1,000). Stored data can
+     * hold more (a restored backup); then nothing is planned rather than a part, whose breaks could run on into real
+     * content where a dropped chapter began (CLAUDE.md: on a limit, reject).
+     */
+    const val MAX_PLANNED_CHAPTERS = 1_000
+
+    private const val NO_START = -1L
+
+    /**
      * Every chapter (listed or not) whose title marks it ([AdChapterWords]) is a break from its start to its own end,
      * the next chapter's start or the episode's end, whichever comes first. With none of these known there is no break.
      * Negative starts and starts at or past the end are dropped; each break must be [MIN_BREAK_MS] to [MAX_BREAK_MS].
@@ -235,18 +244,25 @@ object AdBreaks {
     fun fromChapters(chapters: List<Chapter>, lengthMs: Long?): List<AdBreak> {
         val length = lengthMs?.takeIf { it > 0 }
         val sorted = chapters.filter { it.startMs >= 0 }.sortedBy { it.startMs }
+        // Each chapter's next distinct start, in one pass from the end (NO_START for none): chapters that share a
+        // start share it, so a restored list of thousands at one start costs no more than any other (PR #35 review).
+        val nextStarts = LongArray(sorted.size)
+        var following = NO_START
+        var index = sorted.size - 1
+        while (index >= 0) {
+            val start = sorted[index].startMs
+            var first = index
+            while (first > 0 && sorted[first - 1].startMs == start) first--
+            for (k in first..index) nextStarts[k] = following
+            following = start
+            index = first - 1
+        }
         val out = ArrayList<AdBreak>()
-        for ((index, chapter) in sorted.withIndex()) {
+        for ((i, chapter) in sorted.withIndex()) {
             val category = AdChapterWords.categoryOf(chapter.title) ?: continue
             val start = chapter.startMs
             if (length != null && start >= length) continue
-            var nextStart: Long? = null
-            for (j in index + 1 until sorted.size) {
-                if (sorted[j].startMs > start) {
-                    nextStart = sorted[j].startMs
-                    break
-                }
-            }
+            val nextStart = nextStarts[i].takeIf { it != NO_START }
             val ends = listOfNotNull(chapter.endMs?.takeIf { it > start }, nextStart, length)
             val end = ends.minOrNull() ?: continue
             if (end - start !in MIN_BREAK_MS..MAX_BREAK_MS) continue
@@ -278,9 +294,9 @@ object AdBreaks {
         return out
     }
 
-    /** The spans the player uses for [chapters] under [config]: none when the mode is Off. */
+    /** The spans the player uses for [chapters] under [config]: none when the mode is Off or past [MAX_PLANNED_CHAPTERS]. */
     fun plan(chapters: List<Chapter>, lengthMs: Long?, config: AdSkipConfig): List<AdSpan> {
-        if (config.mode == AdSkipMode.Off || chapters.isEmpty()) return emptyList()
+        if (config.mode == AdSkipMode.Off || chapters.isEmpty() || chapters.size > MAX_PLANNED_CHAPTERS) return emptyList()
         return spans(fromChapters(chapters, lengthMs), config.categories)
     }
 

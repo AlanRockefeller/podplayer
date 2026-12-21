@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.model.AdBreaks
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.AdSkipTrigger
@@ -658,5 +659,55 @@ class AdSkipTest {
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
         assertFalse(PositionCause.SkipOutro in causes(1))
         h.engine.setScrubbing(false)
+    }
+
+    // --- Review fixes (PR #35) ---
+
+    /**
+     * An outro skip that moves into an episode whose pre-roll is auto-skipped offers one Undo, the outro's; that Undo
+     * also switches the pre-roll off for the next episode and marks its record undone (CodeRabbit, PR #35).
+     */
+    @Test
+    fun undoingAnOutroSkipAlsoUndoesTheNextEpisodesPreRollSkip() {
+        h.store.add(1, durationMs = 60_000, feedId = 1)
+        h.store.add(2, durationMs = 1_200_000, feedId = 2)
+        h.store.setSkips(1, ShowSkips(outroSeconds = 20))
+        h.store.setChapters(2, listOf(Chapter(0, title = "Sponsor"), Chapter(30_000, title = "Show")))
+        auto(feedId = 2)
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 38_000)
+        untilEpisode(2)
+        idle()
+        assertTrue("episode 2 after its pre-roll: ${at()}", at() in 30_000..30_300)
+        val offered = offer()!!
+        assertEquals("one offer, the outro's", SkipKind.Outro, offered.kind)
+        assertEquals(1, h.store.adSkipRecords.size)
+        h.engine.undoSkip(offered.serial)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertEquals("the pre-roll's record shows the Undo", listOf(h.store.adSkipRecords.single().id), h.store.undoneAdSkips)
+        // Episode 1 plays to its end (its outro now plays), and episode 2 starts again at 0:00: its pre-roll plays.
+        untilEpisode(2)
+        playFor(2_000)
+        assertTrue("the pre-roll plays: ${at()}", at() < 10_000)
+        assertEquals(1, adSkips(2).size)
+        assertEquals(1, h.store.adSkipRecords.size)
+    }
+
+    /** Stored chapters past every chapter limit (a restored backup) plan no breaks, quickly, and the log says why. */
+    @Test
+    fun storedChaptersPastTheLimitPlanNoBreaks() {
+        h.store.add(1, durationMs = 1_200_000)
+        h.store.setChapters(1, List(5_000) { Chapter(300_000, title = "Ad") } + Chapter(392_000, title = "Show"))
+        auto()
+        h.store.queue.value = listOf(1)
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 297_000)
+        idle()
+        playUntil(305_000)
+        assertTrue(adSkips(1).isEmpty())
+        assertNull(h.engine.adBreak.value)
+        assertTrue(h.store.logLines.toString(), h.store.logLines.any { "over the limit of ${AdBreaks.MAX_PLANNED_CHAPTERS}" in it })
     }
 }

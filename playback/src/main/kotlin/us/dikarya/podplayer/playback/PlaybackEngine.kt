@@ -279,6 +279,9 @@ class PlaybackEngine(
     /** True while an outro skip moves to the next episode: an intro skip there offers no Undo of its own. */
     private var skippingOutro = false
 
+    /** The Undo of the outro skip that is moving to the next episode now (while [skippingOutro]). */
+    private var movingUndo: OutroUndo? = null
+
     /** An episode whose saved position an Undo is setting back: not saved from where the player has it meanwhile. */
     private var holdSavesOf: Long? = null
 
@@ -361,6 +364,11 @@ class PlaybackEngine(
         @Volatile
         var recordId: Long? = null
 
+        /**
+         * M2-S5: a pre-roll of [next] skipped while this skip moved to it (it offers no Undo of its own): this Undo
+         * switches that break off too and marks its record undone (PR #35 review).
+         */
+        var nextAd: AdUndo? = null
     }
 
     /** M2-S5: an ad break skipped within the episode. */
@@ -1159,6 +1167,7 @@ class PlaybackEngine(
             offerUndo(undo, SkipKind.Ad, id, skippedMs = (ad.span.endMs - ad.fromMs).coerceAtLeast(0))
         }
         skippingOutro = true
+        movingUndo = undo
         try {
             if (next != null) {
                 logPosition(id, ad?.fromMs ?: atMs, durationForRules() ?: atMs, cause)
@@ -1175,6 +1184,7 @@ class PlaybackEngine(
             }
         } finally {
             skippingOutro = false
+            movingUndo = null
         }
     }
 
@@ -1247,6 +1257,13 @@ class PlaybackEngine(
         val playing = player.playWhenReady
         val started = currentId?.takeIf { it == undo.next }
         val startedWasPlayed = undo.nextPlayedBefore
+        // M2-S5: a pre-roll skipped as it started is put back with it: that break plays from now on, its record shows
+        // the Undo (read in order with the writes: the record's id arrives through them).
+        val nextAd = undo.nextAd?.takeIf { started != null && it.episode == started }
+        if (nextAd != null) {
+            disableAdSpan(nextAd.episode, nextAd.spanStart)
+            handoff.submit(persistScope) { nextAd.recordId?.let { store.markAdSkipUndone(it) } }
+        }
         // The started episode's position is set back below; it isn't saved from where it is now (load would).
         holdSavesOf = started
         try {
@@ -1325,6 +1342,10 @@ class PlaybackEngine(
         }
         planFor = PlanInputs(id, list, lengthMs, config)
         plan = AdBreaks.plan(list, lengthMs, config)
+        // Only stored data past every chapter limit (a restored backup) gets here; it plans nothing (PR #35 review).
+        if (config.mode != AdSkipMode.Off && list.size > AdBreaks.MAX_PLANNED_CHAPTERS) {
+            store.log("Episode $id: ${list.size} stored chapters, over the limit of ${AdBreaks.MAX_PLANNED_CHAPTERS}: no ad breaks")
+        }
         return plan
     }
 
@@ -1429,8 +1450,14 @@ class PlaybackEngine(
         landedAt = ad.span.endMs
         seekWithCause(ad.span.endMs, PositionCause.AdSkip)
         recordAdSkip(id, ad) { undo.recordId = it }
-        // After an outro skip, that skip's Undo stays on offer (undoing it puts this episode back as it was).
-        if (!skippingOutro) offerUndo(undo, SkipKind.Ad, id, skippedMs = (ad.span.endMs - ad.fromMs).coerceAtLeast(0))
+        // After an outro skip, that skip's Undo stays on offer: undoing it puts this episode back as it was, switches
+        // this break off and marks its record undone (PR #35 review).
+        val moving = movingUndo
+        if (skippingOutro && moving != null && moving.next == id) {
+            moving.nextAd = undo
+        } else if (!skippingOutro) {
+            offerUndo(undo, SkipKind.Ad, id, skippedMs = (ad.span.endMs - ad.fromMs).coerceAtLeast(0))
+        }
         updateAdNotice()
         return true
     }

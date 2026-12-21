@@ -57,12 +57,13 @@ private var activePlayer: ExoPlayer? = null
  */
 internal fun idle() {
     val player = activePlayer
-    if (player != null) {
-        TestPlayerRunHelper.advance(player).untilPendingCommandsAreFullyHandled()
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ZERO)
-    } else {
-        shadowOf(Looper.getMainLooper()).idle()
-    }
+    if (player != null) idle(player) else shadowOf(Looper.getMainLooper()).idle()
+}
+
+/** [idle] for [player]: its thread handles what it was sent, then the main looper what came back. */
+internal fun idle(player: ExoPlayer) {
+    TestPlayerRunHelper.advance(player).untilPendingCommandsAreFullyHandled()
+    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ZERO)
 }
 
 /**
@@ -70,6 +71,33 @@ internal fun idle() {
  * which a loaded machine (other builds at once) can use up before a few seconds of fake playback have run.
  */
 internal const val WAIT_MS = 60_000L
+
+/**
+ * A fake clock that moves only when the test moves it ([Harness.advanceUntil], [advanceClockUntil]). Media3's
+ * auto-advancing clock lets the player's thread move fake time on by itself, in real time, while the test thread
+ * reads and checks (and any of its clock's messages moves Robolectric's clock too, which coroutine timeouts read):
+ * how far it got depended on how the threads were scheduled, and tests passed here and failed on the CI runner. On
+ * this clock nothing moves between two steps, so a test reads exactly the state at a known fake time.
+ */
+internal fun manualClock(): FakeClock = FakeClock(false)
+
+/** How far one step of [advanceClockUntil] moves fake time: Media3 does its playback work every 10 ms. */
+internal const val STEP_MS = 10L
+
+/**
+ * For [player] on a [manualClock]: moves [clock] on in [STEP_MS] steps, each followed by [idle] (everything due
+ * runs, on the player's thread and the main looper), until [condition] holds. Fails after [maxMs] of fake time.
+ */
+internal fun advanceClockUntil(player: ExoPlayer, clock: FakeClock, maxMs: Long = 60 * 60_000L, condition: () -> Boolean) {
+    idle(player)
+    var spent = 0L
+    while (!condition()) {
+        if (spent >= maxMs) throw AssertionError("not reached after $maxMs ms of fake time")
+        clock.advanceTime(STEP_MS)
+        idle(player)
+        spent += STEP_MS
+    }
+}
 
 /** Media3's run helper for [player], with [WAIT_MS] to wait. */
 internal fun waitFor(player: ExoPlayer) = TestPlayerRunHelper.run(player).withTimeoutMs(WAIT_MS)
@@ -418,6 +446,9 @@ internal class Harness(
         idle()
         return this
     }
+
+    /** With a [manualClock]: plays on (fake time moves in steps) until [condition] holds; see [advanceClockUntil]. */
+    fun advanceUntil(condition: () -> Boolean) = advanceClockUntil(player, clock, condition = condition)
 
     /**
      * Plays until at least [positionMs], then pauses. Not exact: the fake clock advances by itself while a test

@@ -7,8 +7,8 @@
 package us.dikarya.podplayer.playback
 
 import androidx.media3.common.Player
-import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,12 +22,12 @@ import us.dikarya.podplayer.core.model.ShowSkips
 
 /**
  * M2-S3 and LESSONS "Playback rewrite" (intro skipping broke in another app's rewrite): every rule of the intro and
- * outro skips, and their Undo, on a real ExoPlayer with fake media. The fake clock runs by itself while a test waits,
- * so positions are checked in ranges and an Undo is sent as soon as the state it needs is reached.
+ * outro skips, and their Undo, on a real ExoPlayer with fake media. The fake clock moves only when a test plays on
+ * ([manualClock]), so every check reads the state at a known fake time, however busy the machine is.
  */
 @RunWith(AndroidJUnit4::class)
 class SkipIntroOutroTest {
-    private val h = Harness()
+    private val h = Harness(clock = manualClock())
 
     @After
     fun tearDown() = h.release()
@@ -38,16 +38,22 @@ class SkipIntroOutroTest {
 
     private fun offer() = h.engine.skipNotice.value
 
-    private fun untilEpisode(id: Long) = waitUntil { h.player.currentMediaItem?.mediaId == id.toString() }
+    private fun untilEpisode(id: Long) = h.advanceUntil { h.player.currentMediaItem?.mediaId == id.toString() }
 
-    /**
-     * The player is between [fromMs] and [toMs], plus [DRIFT_MS]: the fake clock runs on while a busy machine (a full
-     * `check` runs many test JVMs) gets to the assertion. Exact starts are checked in the position log instead.
-     */
+    /** Plays the loaded episode on until it is at least at [positionMs]. */
+    private fun playUntil(positionMs: Long) = h.advanceUntil { h.player.currentPosition >= positionMs }
+
+    /** Plays on until the player pauses (a last episode's end, the end-of-episode sleep timer). */
+    private fun untilPaused() = h.advanceUntil { !h.player.playWhenReady }
+
+    /** The player is between [fromMs] and [toMs]. */
     private fun assertAt(what: String, fromMs: Long, toMs: Long) {
         val at = h.player.currentPosition
-        assertTrue("$what: at $at, expected $fromMs..$toMs", at in fromMs..(toMs + DRIFT_MS))
+        assertTrue("$what: at $at, expected $fromMs..$toMs", at in fromMs..toMs)
     }
+
+    /** Within one tick of [ms]: the engine checks for the outro on each tick. */
+    private fun nearTick(ms: Long) = ms..(ms + PlaybackEngine.TICK_MS + STEP_MS)
 
     /** Where episode [id] started when it followed the one before (its NextEpisode entry). */
     private fun startedAt(id: Long): Long = log(id).last { it.cause == PositionCause.NextEpisode }.toMs
@@ -61,7 +67,7 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         idle()
-        assertAt("after the intro", 30_000, 32_000)
+        assertAt("after the intro", 30_000, 30_000)
         val skip = log(1).single { it.cause == PositionCause.SkipIntro }
         assertEquals(0L, skip.fromMs)
         assertEquals(30_000L, skip.toMs)
@@ -77,7 +83,7 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         idle()
-        assertAt("at its saved position", 12_000, 14_000)
+        assertAt("at its saved position", 12_000, 12_000)
         assertFalse(PositionCause.SkipIntro in causes(1))
         assertNull(offer())
     }
@@ -88,10 +94,12 @@ class SkipIntroOutroTest {
         h.store.setSkips(1, ShowSkips(introSeconds = 30))
         h.start()
         h.engine.playEpisode(1)
-        run(h.player).untilPositionAtLeast(32_000)
+        playUntil(32_000)
         h.engine.sessionPlayer.seekTo(0)
         idle()
-        assertAt("back at the start", 0, 2_000)
+        assertAt("back at the start", 0, 0)
+        playUntil(2_000)
+        assertTrue(h.player.currentPosition < 30_000)
         assertEquals(1, causes(1).count { it == PositionCause.SkipIntro })
     }
 
@@ -107,7 +115,7 @@ class SkipIntroOutroTest {
         assertNull(offer())
         h.engine.sessionPlayer.play()
         idle()
-        assertAt("after the intro", 30_000, 32_000)
+        assertAt("after the intro", 30_000, 30_000)
         assertEquals(SkipKind.Intro, offer()!!.kind)
     }
 
@@ -120,8 +128,8 @@ class SkipIntroOutroTest {
         h.engine.sessionPlayer.seekTo(0)
         idle()
         h.engine.sessionPlayer.play()
-        idle()
-        assertAt("from the start, as asked", 0, 2_000)
+        playUntil(2_000)
+        assertAt("from the start, as asked", 2_000, 2_000 + STEP_MS)
         assertFalse(PositionCause.SkipIntro in causes(1))
     }
 
@@ -134,8 +142,7 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         untilEpisode(2)
-        idle()
-        assertAt("episode 2 after its intro", 30_000, 32_000)
+        assertAt("episode 2 after its intro", 30_000, 30_000)
         assertTrue(1L in h.store.played)
         val two = causes(2)
         assertTrue("$two", PositionCause.NextEpisode in two && PositionCause.SkipIntro in two)
@@ -153,8 +160,7 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         untilEpisode(2)
-        idle()
-        assertAt("episode 2 where it was left", 34_000, 36_000)
+        assertAt("episode 2 where it was left", 34_000, 34_000)
         assertFalse(PositionCause.SkipIntro in causes(2))
     }
 
@@ -166,8 +172,9 @@ class SkipIntroOutroTest {
         h.engine.playEpisode(1)
         idle()
         assertNotNull(offer())
-        run(h.player).untilPositionAtLeast(30_000 + PlaybackEngine.UNDO_MS + 1_000)
-        idle()
+        playUntil(30_000 + PlaybackEngine.UNDO_MS - 1_000)
+        assertNotNull("still offered after 9 s", offer())
+        playUntil(30_000 + PlaybackEngine.UNDO_MS + 1_000)
         assertNull(offer())
     }
 
@@ -180,13 +187,13 @@ class SkipIntroOutroTest {
         idle()
         h.engine.undoSkip(offer()!!.serial)
         idle()
-        assertAt("back at 0:00", 0, 2_000)
+        assertAt("back at 0:00", 0, 0)
         assertNull(offer())
         val undo = log(1).single { it.cause == PositionCause.UndoSkip }
         assertEquals(0L, undo.toMs)
         assertTrue(h.player.playWhenReady)
         // Not skipped again: it plays on from the start.
-        run(h.player).untilPositionAtLeast(5_000)
+        playUntil(5_000)
         assertTrue(h.player.currentPosition < 30_000)
         assertEquals(1, causes(1).count { it == PositionCause.SkipIntro })
     }
@@ -201,7 +208,7 @@ class SkipIntroOutroTest {
         val serial = offer()!!.serial
         h.engine.undoSkip(serial + 1)
         idle()
-        assertTrue(h.player.currentPosition >= 30_000)
+        assertAt("still after the intro", 30_000, 30_000)
         assertEquals(serial, offer()!!.serial)
     }
 
@@ -221,7 +228,7 @@ class SkipIntroOutroTest {
         h.engine.undoSkip(serial)
         idle()
         assertEquals("2", h.player.currentMediaItem!!.mediaId)
-        assertTrue(h.player.currentPosition >= 5_000)
+        assertAt("episode 2 where it was left", 5_000, 5_000)
     }
 
     // --- Short episodes and unknown lengths ---
@@ -234,8 +241,8 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         idle()
-        assertAt("from the start", 0, 2_000)
-        run(h.player).untilPositionAtLeast(75_000)
+        assertAt("from the start", 0, 0)
+        playUntil(75_000)
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
         assertTrue(h.player.playWhenReady)
         assertFalse(PositionCause.SkipIntro in causes(1) || PositionCause.SkipOutro in causes(1))
@@ -251,7 +258,7 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         // The fake stream holds a minute of samples; were it skipped 20 s before a guessed end, it would stop here.
-        run(h.player).untilPositionAtLeast(45_000)
+        playUntil(45_000)
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
         assertTrue(h.player.playWhenReady)
         assertFalse(PositionCause.SkipOutro in causes(1))
@@ -267,7 +274,7 @@ class SkipIntroOutroTest {
         h.store.queue.value = listOf(1)
         h.start()
         h.engine.playEpisode(1)
-        run(h.player).untilPositionAtLeast(45_000)
+        playUntil(45_000)
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
         assertFalse(PositionCause.SkipOutro in causes(1))
     }
@@ -288,17 +295,12 @@ class SkipIntroOutroTest {
 
     private fun skipPoint(): Long = log(1).single { it.cause == PositionCause.SkipOutro }.fromMs
 
-    private companion object {
-        const val DRIFT_MS = 4_000L
-    }
-
     @Test
     fun theOutroEndsTheEpisodeEarlyAndTheNextOneStarts() {
         outroSetup(alsoQueued = listOf(3))
         h.engine.playEpisode(1)
         untilEpisode(2)
-        idle()
-        assertTrue("skipped where the outro starts: ${skipPoint()}", skipPoint() in 40_000..(41_500 + DRIFT_MS))
+        assertTrue("skipped where the outro starts: ${skipPoint()}", skipPoint() in nearTick(40_000))
         assertTrue("counts as played", 1L in h.store.played)
         assertEquals(listOf(2L, 3L), h.store.queue.value)
         assertEquals(2L, h.store.current)
@@ -314,9 +316,8 @@ class SkipIntroOutroTest {
         h.store.queue.value = listOf(1)
         h.start()
         h.engine.playEpisode(1)
-        run(h.player).untilPlayWhenReadyIs(false)
-        idle()
-        assertTrue(skipPoint() in 40_000..(41_500 + DRIFT_MS))
+        untilPaused()
+        assertTrue(skipPoint() in nearTick(40_000))
         assertTrue(1L in h.store.played)
         assertEquals(emptyList<Long>(), h.store.queue.value)
         assertEquals(Player.STATE_ENDED, h.player.playbackState)
@@ -329,7 +330,7 @@ class SkipIntroOutroTest {
         h.engine.playEpisode(1)
         idle()
         h.engine.sessionPlayer.seekTo(50_000)
-        run(h.player).untilPositionAtLeast(56_000)
+        playUntil(56_000)
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
         assertFalse(PositionCause.SkipOutro in causes(1))
     }
@@ -340,9 +341,8 @@ class SkipIntroOutroTest {
         h.engine.playEpisode(1)
         idle()
         h.engine.sleepAtEndOfEpisode()
-        run(h.player).untilPlayWhenReadyIs(false)
-        idle()
-        assertTrue(skipPoint() in 40_000..(41_500 + DRIFT_MS))
+        untilPaused()
+        assertTrue(skipPoint() in nearTick(40_000))
         assertEquals("2", h.player.currentMediaItem!!.mediaId)
         assertEquals(34_000L, h.player.currentPosition)
         assertFalse(h.player.playWhenReady)
@@ -356,13 +356,13 @@ class SkipIntroOutroTest {
         outroSetup(alsoQueued = listOf(3))
         h.engine.playEpisode(1)
         untilEpisode(2)
-        run(h.player).untilPositionAtLeast(3_000)
+        playUntil(3_000)
         val serial = offer()!!.serial
         h.engine.undoSkip(serial)
         idle()
         val at = skipPoint()
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
-        assertTrue("back where the skip happened ($at): ${h.player.currentPosition}", h.player.currentPosition in at..(at + 2_000 + DRIFT_MS))
+        assertAt("back where the skip happened", at, at)
         assertTrue(h.player.playWhenReady)
         assertFalse("its played mark as it was before the skip", 1L in h.store.played)
         assertEquals("back at the head of Up Next, the started one next", listOf(1L, 2L, 3L), h.store.queue.value)
@@ -373,7 +373,6 @@ class SkipIntroOutroTest {
         assertEquals(at, log(1).last { it.cause == PositionCause.UndoSkip }.toMs)
         // It isn't skipped again: it plays to its real end, and episode 2 starts from where it was.
         untilEpisode(2)
-        idle()
         assertEquals(1, causes(1).count { it == PositionCause.SkipOutro })
         assertTrue(1L in h.store.played)
         assertTrue("episode 2 from where it was before the skip: ${startedAt(2)}", startedAt(2) < 1_000)
@@ -384,7 +383,7 @@ class SkipIntroOutroTest {
         outroSetup(nextSavedMs = 34_000)
         h.engine.playEpisode(1)
         untilEpisode(2)
-        run(h.player).untilPositionAtLeast(37_000)
+        playUntil(37_000)
         h.engine.undoSkip(offer()!!.serial)
         idle()
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
@@ -404,12 +403,11 @@ class SkipIntroOutroTest {
         h.start()
         h.engine.playEpisode(1)
         untilEpisode(2)
-        idle()
-        assertTrue(skipPoint() in 1_190_000..(1_191_500 + DRIFT_MS))
+        assertTrue(skipPoint() in nearTick(1_190_000))
         h.engine.undoSkip(offer()!!.serial)
         idle()
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
-        assertTrue(h.player.currentPosition >= skipPoint())
+        assertAt("back where the skip happened", skipPoint(), skipPoint())
         assertTrue("it was played before the skip, so it stays played", 1L in h.store.played)
         assertEquals(listOf(1L, 2L), h.store.queue.value)
     }
@@ -420,8 +418,7 @@ class SkipIntroOutroTest {
         h.engine.playEpisode(1)
         untilEpisode(2)
         val serial = offer()!!.serial
-        run(h.player).untilPositionAtLeast(PlaybackEngine.UNDO_MS + 1_000)
-        idle()
+        playUntil(PlaybackEngine.UNDO_MS + 1_000)
         assertNull(offer())
         h.engine.undoSkip(serial)
         idle()
@@ -440,18 +437,16 @@ class SkipIntroOutroTest {
         h.store.queue.value = listOf(1)
         h.start()
         h.engine.playEpisode(1)
-        run(h.player).untilPlayWhenReadyIs(false)
-        idle()
+        untilPaused()
         h.engine.undoSkip(offer()!!.serial)
         idle()
         val at = skipPoint()
         assertEquals("1", h.player.currentMediaItem!!.mediaId)
-        assertTrue(h.player.currentPosition in at..(at + 2_000 + DRIFT_MS))
+        assertAt("back where the skip happened", at, at)
         assertTrue("it was playing when the skip ended it", h.player.playWhenReady)
         assertFalse(1L in h.store.played)
         assertEquals(listOf(1L), h.store.queue.value)
-        run(h.player).untilPlayWhenReadyIs(false)
-        idle()
+        untilPaused()
         assertEquals("it plays to its real end", 1, causes(1).count { it == PositionCause.SkipOutro })
         assertTrue(1L in h.store.played)
     }
@@ -461,8 +456,7 @@ class SkipIntroOutroTest {
         outroSetup(nextIntro = 30)
         h.engine.playEpisode(1)
         untilEpisode(2)
-        idle()
-        assertAt("episode 2 after its intro", 30_000, 32_000)
+        assertAt("episode 2 after its intro", 30_000, 30_000)
         assertTrue(PositionCause.SkipIntro in causes(2))
         assertEquals("one Undo, for the outro, which undoes both", SkipOffer(SkipKind.Outro, 1, offer()!!.serial), offer())
         h.engine.undoSkip(offer()!!.serial)

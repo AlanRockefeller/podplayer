@@ -22,7 +22,6 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.test.utils.FakeClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.nio.ByteBuffer
@@ -92,7 +91,13 @@ class LoudnessStartTest {
     private val store = FakePlaybackStore()
     private val gains = LoudnessGains()
     private val recorder = Recorder()
-    private val clock = FakeClock(true)
+    /**
+     * Moves only when a test moves it. On an auto-advancing clock, Media3's wake and Wi-Fi lock managers post a
+     * message 1 s ahead; whenever the clock jumped to it (on whichever thread got there first), it moved Robolectric's
+     * clock too, and the engine's 500 ms wait for the gain (a coroutine timeout on the main looper) ran out before
+     * the test could check that nothing was prepared yet.
+     */
+    private val clock = manualClock()
     private val player = PlayerFactory.create(
         appContext(),
         ProgressiveMediaSource.Factory(FileDataSource.Factory()),
@@ -116,7 +121,7 @@ class LoudnessStartTest {
     private fun idleMain() = shadowOf(Looper.getMainLooper()).idle()
 
     private fun firstSample(): Float {
-        waitFor(player).untilState(Player.STATE_ENDED)
+        advanceClockUntil(player, clock) { player.playbackState == Player.STATE_ENDED }
         return synchronized(recorder.first) { recorder.first.firstOrNull() } ?: throw AssertionError("no PCM came out")
     }
 

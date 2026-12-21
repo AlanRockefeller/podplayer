@@ -9,6 +9,7 @@ package us.dikarya.podplayer.core.data.db
 import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import android.os.CancellationSignal
 import android.util.Log
 import androidx.core.database.sqlite.transaction
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -96,12 +97,17 @@ object RowLimits {
     /**
      * [repair] on a plain SQLite connection, in its own transaction: a restored backup's staged copy, checked outside
      * Room (BackupManager). Run it only once the file's schema matched this version's, so the tables and columns exist
-     * and no trigger of the file's own runs on these updates.
+     * and no trigger of the file's own runs on these updates. A [cancel]led check (the restore's deadline, BAK-5) stops
+     * the scans and stops between updates, each of which touches at most a chunk of rows, and the transaction rolls
+     * back with an [android.os.OperationCanceledException].
      */
-    internal fun repairInTransaction(db: SQLiteDatabase): Int = db.transaction {
+    internal fun repairInTransaction(db: SQLiteDatabase, cancel: CancellationSignal? = null): Int = db.transaction {
         repair(
-            ids = { sql -> rawQuery(sql, null).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
-            exec = ::execSQL,
+            ids = { sql -> rawQuery(sql, null, cancel).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
+            exec = { sql ->
+                cancel?.throwIfCanceled()
+                execSQL(sql)
+            },
         )
     }
 

@@ -402,7 +402,7 @@ class BackupManager internal constructor(
                 // DATA-1: rows a hostile feed stored too big to read are cut down as the v6 upgrade does, before the
                 // values are checked. An older backup was cut by its migration above; one of this version needs it
                 // here. What this can't cut (any other table, a feed's address) still fails the check below.
-                val cut = RowLimits.repairInTransaction(db)
+                val cut = RowLimits.repairInTransaction(db, cancel)
                 if (cut > 0) log.w(TAG, "The backup had $cut feed or episode rows too big to read; they were cut down")
                 SchemaCheck.valuesAreUsable(db, cancel)
             }

@@ -7,6 +7,8 @@
 package us.dikarya.podplayer.core.data.backup
 
 import android.database.sqlite.SQLiteDatabase
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -19,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -174,6 +177,20 @@ class OversizedRowRestoreTest {
         assertTrue(runBlocking { repos.episodes.get(episodeId) }!!.notes!!.isNotEmpty())
         assertTrue(rowBytes("feeds", RowLimits.FEED_TEXT_COLUMNS, feed.id) <= RowLimits.MAX_ROW_BYTES)
         assertTrue(rowBytes("episodes", RowLimits.EPISODE_TEXT_COLUMNS, episodeId) <= RowLimits.MAX_ROW_BYTES)
+    }
+
+    @Test
+    fun aRepairStopsWhenTheRestoreCheckRunsOutOfTime() {
+        // BAK-5: the restore check's deadline cancels its signal; the repair must stop on it rather than run on while
+        // holding the backup lock, and leave the copy as it was.
+        val file = File(tmp.root, "late.db").apply { writeBytes(good.getValue(BackupArchive.DATABASE)) }
+        sql(file, "UPDATE feeds SET description = replace(hex(zeroblob(1500000)), '00', '$WIDE')")
+        val cancel = CancellationSignal().apply { cancel() }
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+            assertThrows(OperationCanceledException::class.java) { RowLimits.repairInTransaction(db, cancel) }
+            val bytes = db.rawQuery("SELECT ${RowLimits.bytesSql(RowLimits.FEED_TEXT_COLUMNS)} FROM feeds", null).use { it.moveToFirst(); it.getLong(0) }
+            assertTrue("rolled back, still $bytes bytes", bytes > RowLimits.MAX_ROW_BYTES)
+        }
     }
 
     private companion object {

@@ -81,11 +81,34 @@ class PlayerViewModelTest {
 
         vm.nextChapter()
         vm.previousChapter()
-        vm.jumpToChapter(state.chapters[1])
+        vm.jumpToChapter(state.episodeId!!, state.chapters[1])
         assertEquals(
             listOf("next chapter $episode", "previous chapter $episode", "chapter $episode at 60000"),
             env.playback.commands.takeLast(3),
         )
+    }
+
+    /**
+     * CodeRabbit review, PR #31: a tap in the Chapters sheet names the episode whose rows were shown, so if playback
+     * moved on before the sheet redrew, the old chapter's time can't land on the new episode.
+     */
+    @Test
+    fun aChapterTapNamesTheEpisodeItsRowsCameFrom() = runBlocking {
+        val feed = env.show("Beta", episodes = 2)
+        val (first, second) = env.episodeIds(feed)
+        val vm = PlayerViewModel(env.deps)
+        env.playback.playEpisode(first)
+        env.repos.chapters.saveChapters(
+            first,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Intro"), Chapter(60_000, title = "News")),
+            url = "https://show.example.com/c.json",
+        )
+        val shown = awaitState(vm.state) { it.episodeId == first && it.chapters.size == 2 }
+        env.playback.playEpisode(second)
+        awaitState(vm.state) { it.episodeId == second }
+        vm.jumpToChapter(shown.episodeId!!, shown.chapters[1])
+        assertEquals("chapter $first at 60000", env.playback.commands.last())
     }
 
     @Test

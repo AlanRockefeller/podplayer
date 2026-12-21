@@ -144,6 +144,53 @@ class ChapterLoaderTest {
         assertNull(feedState(id)!!.problem)
     }
 
+    /**
+     * Codex and CodeRabbit review, PR #31: an address longer than 2,048 characters was stored cut, so it never matched
+     * the episode's again: fetched on every open, without validators, and with no backoff after a failure.
+     */
+    @Test
+    fun aLongAddressIsCheckedWeeklyWithItsValidators() {
+        env.routes["/c1.json"] = { request ->
+            if (request.headers["If-None-Match"] == "\"c1\"") MockResponse.Builder().code(304).build() else chaptersResponse()
+        }
+        val (id) = episodes(chaptersPath = { "/c1.json?t=" + "a".repeat(2_100) })
+        ensure(id)
+        ensure(id)
+        assertEquals("checked again only after a week", 1, env.routes.count("/c1.json"))
+        env.clock.advance(7 * 24 * HOUR + 1)
+        ensure(id)
+        assertEquals(2, env.routes.count("/c1.json"))
+        assertEquals("\"c1\"", env.routes.requestsTo("/c1.json").last().headers["If-None-Match"])
+        assertEquals(fromFeed, chosen(id))
+    }
+
+    @Test
+    fun aFailureAtALongAddressWaitsAnHour() {
+        env.routes["/c1.json"] = { MockResponse.Builder().code(503).build() }
+        val (id) = episodes(chaptersPath = { "/c1.json?t=" + "a".repeat(2_100) })
+        ensure(id)
+        ensure(id)
+        assertEquals(1, env.routes.count("/c1.json"))
+        env.clock.advance(61 * MINUTE)
+        ensure(id)
+        assertEquals(2, env.routes.count("/c1.json"))
+    }
+
+    /**
+     * CodeRabbit review, PR #31: a 304 to a request that sent no validators (nothing stored yet) recorded nothing,
+     * so every open asked again. It counts as a failed try, and the retry wait applies.
+     */
+    @Test
+    fun anUnaskedNotModifiedIsAFailedTry() {
+        env.routes["/c1.json"] = { MockResponse.Builder().code(304).build() }
+        val (id) = episodes()
+        ensure(id)
+        assertEquals(ChapterProblem.Network, feedState(id)!!.problem)
+        ensure(id)
+        assertEquals(1, env.routes.count("/c1.json"))
+        assertEquals(emptyList<Chapter>(), chosen(id))
+    }
+
     @Test
     fun hostileFilesAreRefusedAndNothingIsStored() {
         env.routes["/c1.json"] = { MockResponse.Builder().body(Buffer().write(ByteArray(6 * 1024 * 1024) { ' '.code.toByte() })).build() }

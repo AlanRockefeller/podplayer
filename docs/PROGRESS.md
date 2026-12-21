@@ -109,9 +109,12 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
   an `EpisodeViewModelTest` case (opening a page loads its chapters, the show and Home lists load none), and
   `AccessibilityAuditUiTest` cases for the player with chapters and the Chapters sheet's list.
 - Deviations from the spec, and why:
-  - Media3 drops an ID3 `CHAP` whose end is before its start, so a chapter with an end of `0xFFFFFFFF` (read as -1)
-    never reaches us; a `0xFFFFFFFF` start (read as -1) does and is dropped by our rules. Files that use `0xFFFFFFFF`
-    for "no end" lose that chapter. Found by the reader test; not worked around (it would mean parsing ID3 ourselves).
+  - Media3 drops an ID3 `CHAP` whose end is before its start, so a chapter with an end of `0xFFFFFFFF` ("no end",
+    read as -1) never reached us. Since the review fixes, a bounded pre-scan (`Id3ChapterEnds`) finds those ends and
+    the reader shows Media3 the chapter's start there, so the chapter is kept with no end. Still lost: such chapters
+    in a v2.3 tag that is unsynchronised as a whole, in frames that are compressed, encrypted, unsynchronised, grouped
+    or carry a data length (their bytes on disk aren't the frame's), and in a second ID3 tag after the first. A
+    `0xFFFFFFFF` start (read as -1) is dropped by our rules.
   - The current chapter sits under the show's name, not directly under the episode title as M2.md words it: the
     show's name stays next to the title it belongs to, and the chapter changes most often, so it is last.
   - A feed whose `podcast:chapters` type isn't JSON (none other is defined) is skipped rather than fetched.
@@ -126,6 +129,31 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 - Dependencies: `:core:feed` now uses `kotlinx-serialization-json` (allowlisted; the catalog entry already existed and
   `:core:data` used it). No version or catalog change; no new verification-metadata entry was needed.
 - PR: #31.
+- Review fixes (CodeRabbit and Codex on #31), each with a test written first that failed for the finding's reason:
+  1. The chapters source address is stored whole (up to `UrlPolicy.MAX_URL_LENGTH`, 8,192, what the episode row
+     keeps), not cut to the 2,048 link limit, so the weekly recheck, the validators and the one-hour backoff match
+     long addresses (`ChapterRepositoryTest`, `ChapterLoaderTest`: a 2,100-character address).
+  2. A chapter link is checked after percent-encoding and dropped (title and start kept) when too long; the repository
+     drops an over-long link instead of cutting it (`ChapterRulesTest`, `ChapterRepositoryTest`).
+  3. Titles judge whole code points, so formatting characters outside the BMP (U+E0001) are dropped too; emoji stay
+     (`ChapterRulesTest`).
+  4. A 304 counts as "still good" only when we sent validators; otherwise it is a failed try (`Network`, so the hour's
+     wait applies) instead of nothing recorded and a fetch on every open (`ChapterLoaderTest`).
+  5. `FileChapterReader` checks the deadline after the last extractor read and after normalising (`TooSlow`); the
+     extractors can be injected for that test.
+  6. A tap in the Chapters sheet sends the episode id from the same state that drew the rows
+     (`PlayerViewModel.jumpToChapter(episodeId, chapter)`; `PlayerViewModelTest`).
+  7. `PodPlayer.showChapter` sends `onEvents` with `EVENT_MEDIA_METADATA_CHANGED` after `onMediaMetadataChanged`, on
+     the application looper (`ChapterPlaybackTest`: an onEvents-only listener while paused).
+  8. ADTS AAC files: the ID3 tag Media3 hands to a metadata track's samples is kept (16 MiB, 8 tags at most) and
+     decoded with Media3's `Id3Decoder` (pictures skipped); audio is still discarded (`TestAdts` fixture built in code).
+  9. ID3 chapters with no end (`0xFFFFFFFF`): `Id3ChapterEnds` (`:core:feed`, plain Kotlin) walks the tag's frame
+     headers as Media3 does (v2.3/v2.4, synchsafe then plain v2.4 sizes) within 10,000 frames, 1,000 ends, 4 MiB read
+     and the reader's deadline (a breach rejects the file), and the reader overlays only those four bytes per chapter
+     with its start. Tests: `Id3ChapterEndsTest` (hostile tags, every limit, random bytes, every truncation, the
+     corpus), `FileChapterReaderTest` (MP3 and ADTS), seeds in `core/testing/.../corpus/id3/`, and the Jazzer target
+     `Id3ChapterEndsFuzzTest` (`./gradlew :core:feed:fuzzId3Chapters`, in `fuzz` and CI; seeds replayed by `check`).
+  The chapters fuzz target now also checks link length and code-point formatting. No dependency or catalog change.
 
 ### M2 planning (2026-12-20)
 Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.

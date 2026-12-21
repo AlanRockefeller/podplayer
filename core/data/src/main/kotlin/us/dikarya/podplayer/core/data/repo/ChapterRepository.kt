@@ -16,6 +16,7 @@ import us.dikarya.podplayer.core.data.db.PodDatabase
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterProblem
 import us.dikarya.podplayer.core.model.ChapterSource
+import us.dikarya.podplayer.core.net.UrlPolicy
 import us.dikarya.podplayer.core.net.Validators
 import us.dikarya.podplayer.core.net.redact
 
@@ -93,7 +94,7 @@ class ChapterRepository internal constructor(private val db: PodDatabase, privat
         db.chapters().deleteChapters(episodeId, source)
         db.chapters().insertChapters(
             chapters.take(MAX_CHAPTERS).mapIndexed { i, c ->
-                ChapterEntity(episodeId, source, i, c.startMs, c.endMs, c.title?.take(MAX_TITLE), c.url?.take(MAX_URL), c.toc)
+                ChapterEntity(episodeId, source, i, c.startMs, c.endMs, c.title?.take(MAX_TITLE), c.url?.takeIf { it.length <= MAX_URL }, c.toc)
             },
         )
         val old = db.chapters().source(episodeId, source)
@@ -101,7 +102,7 @@ class ChapterRepository internal constructor(private val db: PodDatabase, privat
             ChapterSourceEntity(
                 episodeId = episodeId,
                 source = source,
-                url = url?.take(MAX_URL),
+                url = url?.take(MAX_SOURCE_URL),
                 etag = validators.etag,
                 lastModified = validators.lastModified,
                 fileCompletedAt = fileCompletedAt,
@@ -142,7 +143,7 @@ class ChapterRepository internal constructor(private val db: PodDatabase, privat
             ChapterSourceEntity(
                 episodeId = episodeId,
                 source = source,
-                url = url?.take(MAX_URL),
+                url = url?.take(MAX_SOURCE_URL),
                 etag = if (sameAddress) old?.etag else null,
                 lastModified = if (sameAddress) old?.lastModified else null,
                 fileCompletedAt = fileCompletedAt ?: old?.fileCompletedAt,
@@ -181,9 +182,16 @@ class ChapterRepository internal constructor(private val db: PodDatabase, privat
     private fun ChapterEntity.toModel() = Chapter(startMs = startMs, endMs = endMs, title = title, url = url, toc = toc)
 
     companion object {
-        /** Belt and braces: ChapterRules already holds every list to these. */
+        /** Belt and braces: ChapterRules already holds every list to these. A longer link is dropped, never cut. */
         const val MAX_CHAPTERS = 1_000
         const val MAX_TITLE = 200
         const val MAX_URL = 2_048
+
+        /**
+         * The address a source was fetched from, kept whole: the loader compares it with the episode's for the recheck
+         * wait, the validators and the backoff, so it holds every address the URL policy accepts (and the episode row
+         * keeps), not the chapter-link limit (Codex and CodeRabbit review, PR #31).
+         */
+        const val MAX_SOURCE_URL = UrlPolicy.MAX_URL_LENGTH
     }
 }

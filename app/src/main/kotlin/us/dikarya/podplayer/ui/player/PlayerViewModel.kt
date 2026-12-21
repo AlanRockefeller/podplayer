@@ -199,10 +199,13 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     private fun shownFeedId(): Long? = state.value.item?.episode?.feedId
 
-    /** M2-S1: chapter commands name the episode on screen, so a late tap can't move another episode. */
-    fun jumpToChapter(chapter: Chapter) {
-        val id = state.value.episodeId ?: return
-        deps.playback.jumpToChapter(id, chapter.startMs)
+    /**
+     * M2-S1: chapter commands name the episode on screen, so a late tap can't move another episode. A jump names the
+     * episode whose rows were drawn ([episodeId] from the same [PlayerUiState] as [chapter]), not the one shown when
+     * the tap is handled: playback may have moved on before the sheet redrew (CodeRabbit review, PR #31).
+     */
+    fun jumpToChapter(episodeId: Long, chapter: Chapter) {
+        deps.playback.jumpToChapter(episodeId, chapter.startMs)
     }
 
     fun nextChapter() {

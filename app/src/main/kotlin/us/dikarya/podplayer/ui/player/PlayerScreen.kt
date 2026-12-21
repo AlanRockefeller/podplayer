@@ -430,9 +430,11 @@ private fun SheetTitle(@StringRes text: Int) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChaptersSheet(state: PlayerUiState, viewModel: PlayerViewModel, onDismiss: () -> Unit) {
+    // The rows and the episode they belong to come from the same state, so a tap can't land on the next episode.
+    val episodeId = state.episodeId
     ModalBottomSheet(onDismissRequest = onDismiss) {
         ChaptersSheetContent(state.chapters, state.currentChapter) { chapter ->
-            viewModel.jumpToChapter(chapter)
+            if (episodeId != null) viewModel.jumpToChapter(episodeId, chapter)
             onDismiss()
         }
     }

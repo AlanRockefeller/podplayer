@@ -10,7 +10,10 @@ package us.dikarya.podplayer.playback
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.C
+import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -140,13 +143,21 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
 
     /**
      * Shows [title] as the current chapter. Only the session's metadata changes, so the item and its audio are
-     * untouched (no glitch). Main thread.
+     * untouched (no glitch). Listeners hear it as Media3 sends every change: the change's own callback, then
+     * onEvents with [Player.EVENT_MEDIA_METADATA_CHANGED] (CodeRabbit review, PR #31), on the application looper.
      */
     internal fun showChapter(title: String?) {
+        if (Looper.myLooper() != applicationLooper) {
+            Handler(applicationLooper).post { showChapter(title) }
+            return
+        }
         if (title == chapterTitle) return
         chapterTitle = title
         val metadata = mediaMetadata
-        wrappers.keys.toList().forEach { it.onMediaMetadataChanged(metadata) }
+        val listeners = wrappers.keys.toList()
+        listeners.forEach { it.onMediaMetadataChanged(metadata) }
+        val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
+        listeners.forEach { it.onEvents(this, events) }
     }
 
     override fun getMediaMetadata(): MediaMetadata = withChapter(exo.mediaMetadata)

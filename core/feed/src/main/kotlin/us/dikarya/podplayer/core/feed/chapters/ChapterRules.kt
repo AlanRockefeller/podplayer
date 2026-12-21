@@ -113,9 +113,13 @@ object ChapterRules {
             val c = raw[i]
             when {
                 c.isHighSurrogate() && i + 1 < raw.length && raw[i + 1].isLowSurrogate() -> {
-                    if (pendingSpace && out.isNotEmpty()) out.append(' ')
-                    pendingSpace = false
-                    out.append(c).append(raw[i + 1])
+                    // Judged as the whole code point: outside the BMP too, formatting (U+E0001 and the like) is
+                    // invisible and must not use up the cap (CodeRabbit review, PR #31).
+                    if (Character.getType(Character.toCodePoint(c, raw[i + 1])) != Character.FORMAT.toInt()) {
+                        if (pendingSpace && out.isNotEmpty()) out.append(' ')
+                        pendingSpace = false
+                        out.append(c).append(raw[i + 1])
+                    }
                     i++
                 }
                 // A lone surrogate can't be shown and breaks some text APIs.
@@ -139,12 +143,16 @@ object ChapterRules {
         return text.trim().takeIf { it.isNotEmpty() }
     }
 
-    /** An http or https link the owner could open, or null. */
+    /**
+     * An http or https link the owner could open, or null. [maxChars] holds for the link as stored, after
+     * percent-encoding (which can make it nine times longer); a longer one is dropped, never cut (CodeRabbit review,
+     * PR #31). The raw text is checked first too, so a huge one isn't parsed.
+     */
     fun cleanUrl(raw: String?, maxChars: Int): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= maxChars } ?: return null
         val url = (UrlPolicy.checkFeedUrl(trimmed) as? UrlCheck.Allowed)?.url ?: return null
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
-        return url.toString()
+        return url.toString().takeIf { it.length <= maxChars }
     }
 
     private const val CHECK_EVERY = 64

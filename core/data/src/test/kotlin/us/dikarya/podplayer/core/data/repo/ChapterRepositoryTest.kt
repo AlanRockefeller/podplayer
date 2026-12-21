@@ -109,6 +109,32 @@ class ChapterRepositoryTest {
         assertEquals(feedChapters, repos.chapters.chosenNow(id))
     }
 
+    /**
+     * Codex and CodeRabbit review, PR #31: the source address was cut to the chapter-link limit (2,048), so a longer
+     * address the URL policy accepts never matched again (recheck interval, validators and backoff all skipped).
+     */
+    @Test
+    fun aLongSourceAddressIsStoredWhole() = runBlocking {
+        val long = "https://show.example.com/1.json?token=" + "a".repeat(3_000)
+        repos.chapters.saveChapters(id, ChapterSource.Feed, feedChapters, url = long, validators = Validators.of("\"v1\"", null))
+        assertEquals(long, repos.chapters.state(id, ChapterSource.Feed)!!.url)
+        repos.chapters.saveProblem(id, ChapterSource.Feed, ChapterProblem.Network, url = long)
+        val state = repos.chapters.state(id, ChapterSource.Feed)!!
+        assertEquals(long, state.url)
+        assertEquals("the same address keeps its validators", "\"v1\"", state.validators.etag)
+        val longest = "https://show.example.com/2.json?token=" + "b".repeat(8 * 1024 - 38)
+        repos.chapters.saveProblem(id, ChapterSource.Feed, ChapterProblem.Network, url = longest)
+        assertEquals(longest, repos.chapters.state(id, ChapterSource.Feed)!!.url)
+    }
+
+    /** CodeRabbit review, PR #31: a cut link names another resource; an over-long one is dropped, never cut. */
+    @Test
+    fun anOverLongChapterLinkIsDroppedNotCut() = runBlocking {
+        val long = Chapter(0, title = "Long", url = "https://news.example.org/" + "a".repeat(3_000))
+        repos.chapters.saveChapters(id, ChapterSource.Feed, listOf(long), url = "https://show.example.com/1.json")
+        assertEquals(listOf(Chapter(0, title = "Long")), repos.chapters.chosenNow(id))
+    }
+
     @Test
     fun notModifiedRecordsASuccess() = runBlocking {
         repos.chapters.saveChapters(id, ChapterSource.Feed, feedChapters, url = "https://show.example.com/1.json")

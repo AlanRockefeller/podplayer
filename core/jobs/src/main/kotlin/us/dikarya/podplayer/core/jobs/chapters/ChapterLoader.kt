@@ -101,7 +101,14 @@ class ChapterLoader(
         val policy = feed.ownerApprovedHost?.let { AddressPolicy.approvingHosts(it) } ?: AddressPolicy.Default
         val validators = state?.validators?.takeIf { sameAddress && state.count > 0 && !it.isEmpty }
         val choice = when (val result = gate().fetch(url, BodyLimit.CHAPTERS, policy, validators)) {
-            is FetchResult.NotModified -> repos.chapters.stillGood(episodeId, ChapterSource.Feed)
+            // Only an answer to the validators we sent (stored chapters from this same address) means "still good". A
+            // 304 to a plain request is a server fault: a failed try, so the retry wait applies (CodeRabbit, PR #31).
+            is FetchResult.NotModified -> if (validators != null) {
+                repos.chapters.stillGood(episodeId, ChapterSource.Feed)
+            } else {
+                log.w(TAG, "Episode $episodeId: chapters from ${url.host} answered \"not modified\" to a request that asked for no copy")
+                repos.chapters.saveProblem(episodeId, ChapterSource.Feed, ChapterProblem.Network, url = address.url)
+            }
             is FetchResult.Failure -> {
                 val problem = problemFor(result.error)
                 log.w(TAG, "Episode $episodeId: chapters from ${url.host} failed: ${Messages.net(result.error)}")

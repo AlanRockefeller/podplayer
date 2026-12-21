@@ -73,7 +73,8 @@ through. Seeds are the hostile corpus and samples in `core/testing/src/main/reso
 ./gradlew :core:feed:fuzzFeed                       # fuzz the feed parser for 60 s
 ./gradlew :core:feed:fuzzOpml -PfuzzDuration=30m    # a longer local run
 ./gradlew :core:feed:fuzzChapters                   # fuzz the chapters JSON parser for 60 s
-./gradlew :core:feed:fuzz -PfuzzDuration=2h         # all three, one after the other
+./gradlew :core:feed:fuzzId3Chapters                # fuzz the ID3 chapter-end pre-scan for 60 s
+./gradlew :core:feed:fuzz -PfuzzDuration=2h         # all four, one after the other
 ./gradlew :core:feed:fuzzRegression                 # replay seeds and findings only (part of check)
 ```
 

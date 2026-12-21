@@ -78,6 +78,29 @@ internal object TestId3 {
 }
 
 /**
+ * ADTS AAC built in code: [frames] AAC LC frames (44.1 kHz, stereo) of filler, nothing decoded. Prepend a
+ * [TestId3.tag]: Media3's ADTS reader hands an ID3 tag to a metadata track's samples, not to the audio format.
+ */
+internal object TestAdts {
+    private const val FRAME_BYTES = 107
+
+    fun aac(frames: Int): ByteArray {
+        val frame = ByteArray(FRAME_BYTES).also {
+            it[0] = 0xFF.toByte()
+            // MPEG-4, layer 0, no CRC.
+            it[1] = 0xF1.toByte()
+            // Profile AAC LC, 44.1 kHz, channel configuration 2 (its high bit is 0).
+            it[2] = 0x50
+            it[3] = (0x80 or (FRAME_BYTES ushr 11 and 0x03)).toByte()
+            it[4] = (FRAME_BYTES ushr 3 and 0xFF).toByte()
+            it[5] = ((FRAME_BYTES and 0x07) shl 5 or 0x1F).toByte()
+            it[6] = 0xFC.toByte()
+        }
+        return ByteArray(frames * FRAME_BYTES).also { out -> repeat(frames) { frame.copyInto(out, it * FRAME_BYTES) } }
+    }
+}
+
+/**
  * A minimal M4A built in code: one AAC track (its frames are filler; nothing is decoded), and chapters as a
  * QuickTime chapter track (a `text` track the audio track names in `tref/chap`), as Nero `chpl` in `moov/udta`, or both.
  */

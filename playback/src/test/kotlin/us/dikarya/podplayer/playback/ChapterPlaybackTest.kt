@@ -231,4 +231,27 @@ class ChapterPlaybackTest {
             h.release()
         }
     }
+
+    /**
+     * CodeRabbit review, PR #31: Media3 sends every change twice, once on its own callback and once in onEvents. A
+     * listener that only reads onEvents heard nothing when the chapter changed while paused.
+     */
+    @Test
+    fun aChapterChangeWhilePausedReachesOnEventsListeners() {
+        val h = Harness()
+        try {
+            enter(h, State.Paused)
+            val seen = mutableListOf<String?>()
+            h.engine.sessionPlayer.addListener(object : Player.Listener {
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) seen += player.mediaMetadata.artist?.toString()
+                }
+            })
+            h.store.setChapters(1, listOf(Chapter(0, title = "Opening")) + chapters.drop(1))
+            idle()
+            assertEquals(listOf<String?>("Opening"), seen)
+        } finally {
+            h.release()
+        }
+    }
 }

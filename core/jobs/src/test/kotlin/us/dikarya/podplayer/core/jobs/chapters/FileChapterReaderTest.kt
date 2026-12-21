@@ -6,6 +6,16 @@
 
 package us.dikarya.podplayer.core.jobs.chapters
 
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorInput
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.TrackOutput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import kotlin.random.Random
@@ -132,8 +142,89 @@ class FileChapterReaderTest {
     @Test
     fun theTimeLimitStopsARead() {
         var now = 0L
-        val slow = FileChapterReader(timeLimit = 1.seconds) { now.also { now += 600_000_000L } }
+        val slow = FileChapterReader(timeLimit = 1.seconds, nanoTime = { now.also { now += 600_000_000L } })
         assertEquals(ChaptersResult.Rejected(ChapterProblem.TooSlow), slow.read(fileOf(TestId3.tag(threeChapters) + TestAudio.mp3(400))))
+    }
+
+    /**
+     * CodeRabbit review, PR #31: the loop checked the time only before each extractor read, so a last read that ran
+     * past the deadline was accepted. The deadline is checked again after the extractor is done.
+     */
+    @Test
+    fun aLastReadThatRunsPastTheDeadlineIsTooSlow() {
+        var now = 0L
+        val slowLastRead = FileChapterReader(timeLimit = 1.seconds, nanoTime = { now }, extractors = {
+            arrayOf(OneSampleExtractor { now += 2_000_000_000L })
+        })
+        assertEquals(ChaptersResult.Rejected(ChapterProblem.TooSlow), slowLastRead.read(fileOf(TestAudio.mp3(10))))
+        // The same extractor within the time is fine.
+        val quick = FileChapterReader(timeLimit = 1.seconds, nanoTime = { now }, extractors = { arrayOf(OneSampleExtractor {}) })
+        assertEquals(ChaptersResult.Ok(emptyList()), quick.read(fileOf(TestAudio.mp3(10))))
+    }
+
+    /**
+     * CodeRabbit review, PR #31: in ADTS AAC files Media3 hands the ID3 tag to a metadata track's samples, which were
+     * thrown away with the audio, so their chapters were never seen.
+     */
+    @Test
+    fun id3ChaptersInAnAdtsAacFile() {
+        val file = fileOf(TestId3.tag(threeChapters, listOf(TestId3.Toc("toc", listOf("c1", "c2")))) + TestAdts.aac(40))
+        assertEquals(
+            listOf(
+                Chapter(0, 3_000, "Intro", "https://show.example.org/intro"),
+                Chapter(3_000, 6_000, "Middle"),
+                Chapter(6_000, 9_000, "End", toc = false),
+            ),
+            chapters(reader.read(file)),
+        )
+        assertEquals(ChaptersResult.Ok(emptyList()), reader.read(fileOf(TestAdts.aac(40))))
+    }
+
+    @Test
+    fun anAdtsId3TagOverTheReadLimitIsRefused() {
+        val big = listOf(TestId3.Chap("c1", 0, 1_000, "Big", pictureBytes = 300_000))
+        val small = FileChapterReader(maxBytesRead = 100_000)
+        assertEquals(ChaptersResult.Rejected(ChapterProblem.TooLarge), small.read(fileOf(TestId3.tag(big) + TestAdts.aac(40))))
+    }
+
+    @Test
+    fun tooManyId3TagsInAnAdtsFileAreRefused() {
+        val tag = TestId3.tag(listOf(TestId3.Chap("c1", 0, 1_000, "One")))
+        val tags = (1..9).fold(ByteArray(0)) { acc, _ -> acc + tag }
+        assertEquals(ChaptersResult.Rejected(ChapterProblem.TooMany), reader.read(fileOf(tags + TestAdts.aac(40))))
+        // Two are fine.
+        assertEquals(listOf(Chapter(0, 1_000, "One")), chapters(reader.read(fileOf(tag + tag + TestAdts.aac(40)))))
+    }
+
+    @Test
+    fun openEndsOverTheCountLimitAreRejectedAndTheirReadIsBounded() {
+        val many = List(11) { TestId3.Chap("c$it", it * 1_000, -1, "C$it") }
+        val small = FileChapterReader(limits = ChapterLimits(maxChapters = 10))
+        assertEquals(ChaptersResult.Rejected(ChapterProblem.TooMany), small.read(fileOf(TestId3.tag(many) + TestAudio.mp3(400))))
+        // The pre-scan runs within the same time limit.
+        var now = 0L
+        val slow = FileChapterReader(timeLimit = 1.seconds, nanoTime = { now.also { now += 300_000_000L } })
+        assertEquals(ChaptersResult.Rejected(ChapterProblem.TooSlow), slow.read(fileOf(TestId3.tag(many) + TestAudio.mp3(400))))
+    }
+
+    /**
+     * CodeRabbit review, PR #31: ID3 writes 0xFFFFFFFF for "no end", and Media3 drops such a CHAP frame (it reads the
+     * end as -1, before the start). The chapter keeps its start and title; its end is unknown.
+     */
+    @Test
+    fun aChapterWithNoEndIsKept() {
+        val open = listOf(
+            TestId3.Chap("c1", 0, 3_000, "Intro"),
+            TestId3.Chap("c2", 3_000, -1, "No end", url = "https://show.example.org/two"),
+            TestId3.Chap("c3", 6_000, -1, "Also no end"),
+        )
+        val expected = listOf(
+            Chapter(0, 3_000, "Intro"),
+            Chapter(3_000, null, "No end", "https://show.example.org/two"),
+            Chapter(6_000, null, "Also no end"),
+        )
+        assertEquals(expected, chapters(reader.read(fileOf(TestId3.tag(open) + TestAudio.mp3(400)))))
+        assertEquals(expected, chapters(reader.read(fileOf(TestId3.tag(open) + TestAdts.aac(40)))))
     }
 
     @Test
@@ -160,4 +251,28 @@ class FileChapterReaderTest {
         assertEquals(listOf(0L to "One", 2_000L to "Two"), result.map { it.startMs to it.title })
         assertNull(result.first().url)
     }
+}
+
+/** Recognises anything; its first read runs [duringRead] (time passing, say) and then gives one audio sample. */
+@OptIn(markerClass = [UnstableApi::class])
+private class OneSampleExtractor(private val duringRead: () -> Unit) : Extractor {
+    private lateinit var audio: TrackOutput
+
+    override fun sniff(input: ExtractorInput) = true
+
+    override fun init(output: ExtractorOutput) {
+        audio = output.track(0, C.TRACK_TYPE_AUDIO)
+        audio.format(Format.Builder().setSampleMimeType(MimeTypes.AUDIO_MPEG).build())
+        output.endTracks()
+    }
+
+    override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+        duringRead()
+        audio.sampleMetadata(0, C.BUFFER_FLAG_KEY_FRAME, 0, 0, null)
+        return Extractor.RESULT_CONTINUE
+    }
+
+    override fun seek(position: Long, timeUs: Long) = Unit
+
+    override fun release() = Unit
 }

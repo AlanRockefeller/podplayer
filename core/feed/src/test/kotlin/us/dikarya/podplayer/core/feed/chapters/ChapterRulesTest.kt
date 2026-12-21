@@ -9,6 +9,7 @@ package us.dikarya.podplayer.core.feed.chapters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterProblem
 
 class ChapterRulesTest {
@@ -45,5 +46,31 @@ class ChapterRulesTest {
     @Test
     fun emptyTitlesAreNone() {
         assertNull(ChapterRules.cleanTitle(" " + Char(0x202E) + " ", 200))
+    }
+
+    /** CodeRabbit review, PR #31: invisible formatting outside the BMP (U+E0001, a surrogate pair) used up the cap. */
+    @Test
+    fun formattingCharactersOutsideTheBmpAreDroppedToo() {
+        val languageTag = String(Character.toChars(0xE0001))
+        assertEquals("Interview", ChapterRules.cleanTitle(languageTag.repeat(100) + "Interview", 200))
+        val musical = String(Character.toChars(0x1D173))
+        assertEquals("Intro", ChapterRules.cleanTitle("In" + musical + "tro", 200))
+        // Ordinary emoji stay.
+        val face = String(Character.toChars(0x1F600))
+        assertEquals("Hi $face", ChapterRules.cleanTitle("Hi $face", 200))
+    }
+
+    /**
+     * CodeRabbit review, PR #31: the length was checked before OkHttp percent-encoded the link, so 420 characters
+     * could become 3,620. A link too long once canonical is dropped; the chapter keeps its title and start.
+     */
+    @Test
+    fun aLinkTooLongOnceEncodedIsDropped() {
+        val raw = "https://example.com/" + "\u6F22".repeat(400)
+        assertNull(ChapterRules.cleanUrl(raw, 2_048))
+        val result = ChapterRules.normalize(listOf(RawChapter(startMs = 1_000, title = "Kanji", url = raw))) as ChaptersResult.Ok
+        assertEquals(listOf(Chapter(1_000, title = "Kanji")), result.chapters)
+        // A short one is kept, encoded.
+        assertEquals("https://example.com/%E6%BC%A2", ChapterRules.cleanUrl("https://example.com/\u6F22", 2_048))
     }
 }

@@ -31,10 +31,15 @@ class ChaptersParserFuzzTest {
             chapter.title?.let { title ->
                 check(title.length <= LIMITS.maxTitleChars) { "a title of ${title.length} characters" }
                 check(title.isNotBlank() && title == title.trim()) { "an untrimmed title" }
-                check(title.none { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() }) { "a control character in a title" }
+                // Judged by code point, so formatting outside the BMP (U+E0001) is caught too (CodeRabbit, PR #31).
+                check(title.codePoints().noneMatch { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() }) {
+                    "a control or formatting character in a title"
+                }
             }
             chapter.url?.let { url ->
                 check(url.startsWith("http://") || url.startsWith("https://")) { "a link that isn't http(s): $url" }
+                // As stored, after percent-encoding (CodeRabbit, PR #31).
+                check(url.length <= LIMITS.maxUrlChars) { "a link of ${url.length} characters" }
             }
         }
     }

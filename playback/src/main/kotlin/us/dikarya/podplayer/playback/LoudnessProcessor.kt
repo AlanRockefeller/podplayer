@@ -66,9 +66,11 @@ class LoudnessProcessor(private val gains: LoudnessGains) : BaseAudioProcessor()
     private val period = Timeline.Period()
     private val window = Timeline.Window()
 
-    /** Called with each new stream's episode (null: a stream). For tests. */
+    /** Called with each new stream's episode (null: a stream) and the frames processed before it. For tests. */
     @Volatile
-    internal var onStream: ((Long?) -> Unit)? = null
+    internal var onStream: ((episodeId: Long?, framesBefore: Long) -> Unit)? = null
+
+    private var framesProcessed = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
@@ -92,7 +94,7 @@ class LoudnessProcessor(private val gains: LoudnessGains) : BaseAudioProcessor()
                 null
             }
             episodeId = source?.takeIf { it.file != null }?.episodeId
-            onStream?.invoke(episodeId)
+            onStream?.invoke(episodeId, framesProcessed)
             // A new episode starts at its own gain: there's nothing before it to ramp from.
             current = target()
             rampTarget = current
@@ -120,6 +122,7 @@ class LoudnessProcessor(private val gains: LoudnessGains) : BaseAudioProcessor()
         val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
         val bytesPerSample = if (isFloat) 4 else 2
         val frames = remaining / (bytesPerSample * channels)
+        framesProcessed += frames
         val out = replaceOutputBuffer(frames * bytesPerSample * channels).order(ByteOrder.nativeOrder())
         val input = inputBuffer.order(ByteOrder.nativeOrder())
         val target = target()

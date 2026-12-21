@@ -4,11 +4,11 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 and S2 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
-- M2-S2 (decoded audio and loudness) in progress on branch `m2-s2-decoded-audio-loudness`.
-- Next: M2-S2 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
+- M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
+- Next: M2-S3 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -70,6 +70,91 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 7. UI (`:app`): Settings › Playback "Level loudness" switch; the show page's Loudness choice (Off, −6, −3, 0,
    +3, +6 dB); Developer screen: per download, measured loudness, peak, decode time and speed, peak heap, decoder,
    or why it failed.
+
+- Spike findings (step 0; measured on this machine, not a phone: JVM in the Robolectric test JVM, HotSpot, xps17
+  with 16 cores; opt-in `PcmSpikeTest`, `PODPLAYER_SPIKE=1 ./gradlew :core:jobs:testDebugUnitTest --tests '*PcmSpikeTest'`):
+  - Media3 1.11.1's allowlisted `media3-exoplayer` is enough: its JVM extractors (driven directly, as `AudioProbe`)
+    plus `MediaCodecUtil` and `SynchronousMediaCodecAdapter` (platform codecs) decode a file offline. No Transformer
+    and nothing outside SPEC §2 is needed, and the choice doesn't depend on the phone's numbers.
+  - Extractor alone, a 1 h synthetic 128 kbit/s MP3: about 15,000 to 22,000× real time (0.16 to 0.24 s).
+  - WAV read + BS.1770 meter + 16 kHz mono tap, 10 min of 44.1 kHz stereo: about 330× (1.8 s); without the tap about
+    810× (0.74 s); the meter alone about 1,300×; the resampler alone about 620× (a first direct-sinc version ran at
+    49×, so it became a polyphase filter bank).
+  - Not measured: the platform codec's own speed. Robolectric's `MediaCodec` is a stand-in and there is no emulator
+    (no AVD exists; none was created). The 50× target is the owner's phone check (Developer screen). Peak heap is
+    approximate (the app's heap after GC noise; a codec's memory is in its own process).
+- Done: all seven steps after the spike.
+  - `:core:model`: `LoudnessGain` (target −16 LUFS, +10/−20 dB caps, mono +3 dB, show offset ±6 dB, no gain when
+    off, unmeasured or absurd), `LoudnessMeasurement`, `ShowLoudness`, `DecodeProblem` (the plan called it
+    `LoudnessProblem`; it says why decoding failed, which M2-S6 will reuse).
+  - `:core:jobs` `audio/`: `LoudnessMeter` (BS.1770-4, EBU R128 gating, exact energies in 0.01 LU bins, K-weighting
+    for any rate from 4 to 384 kHz, up to 8 channels, LFE 0 and surrounds 1.41), `MonoResampler` (Kaiser-windowed
+    sinc, polyphase, any rate to 16 kHz mono), `PcmReader` (extractors driven directly; first audio track; `audio/raw`
+    in Kotlin for all eight Media3 PCM encodings, everything else through the platform codec; output format taken
+    from the codec; float blocks of 4,096 frames to a sink; limits: 2 GiB read, 1 MiB per sample, 12 h decoded,
+    20 min wall time, 10 s without progress, cancellation; out-of-memory, stack overflow and every codec exception
+    become a typed `PcmResult.Failed`; a damaged tail after some audio ends the input), `MonoTap` (the 16 kHz stream
+    for M2-S6), `LoudnessMeasurer` and `LoudnessWorker` (one unique chain, battery not low, background thread
+    priority; queued after each finished download, by a catch-up pass at start-up and with housekeeping). The log
+    line names the episode id, LUFS, time and × real time, never a path or address.
+  - `:core:data`: schema v9 (`loudness`, one row per finished download, cascading with it; `feed_settings`
+    `loudnessOff`, `loudnessOffsetDb`), `Migrations.V8_TO_V9`, `LoudnessRepository` (stores a result only while that
+    very download is the finished one), `FeedSettingsRepository.loudness/setLoudness`, `AppSettings.levelLoudness`
+    (on by default, travels with a backup), `DecodeProblem` in the restore checks.
+  - `:playback`: `LoudnessProcessor` in the sink (`NoImageRenderersFactory.buildAudioSink`, Media3's own
+    `DefaultAudioSink` plus our processor), always active on 16-bit and float PCM; 50 ms linear ramp on any change;
+    limiter at −1 dBFS (instant attack, 150 ms release, channels linked) while the gain is above 0 dB. The gain
+    follows the episode whose samples are processed: the sink's `onFlush(StreamMetadata)` names the period, hence
+    the item and its `ItemSource`; a new episode starts at its own gain, a seek keeps it. Only file items get gain.
+    `LoudnessGains` (thread-safe table) is kept by the engine for every episode in the player from
+    `PlaybackStore.loudnessGainDb` (`RoomPlaybackStore`: measurement × show setting × switch, live).
+  - `:app`: Settings › Playback "Level loudness" switch; the show page's "Loudness" menu (Off, −6, −3, Normal, +3,
+    +6 dB) beside its speed; Developer screen "Loudness measurements" (per download: LUFS and sample peak or why it
+    failed, decoded length, decode time, × real time, decoder name, channels, rate, peak heap) and a "Measure waiting
+    downloads now" button.
+- Tests added: `LoudnessGainTest` (7); `LoudnessMeterTest` (13: the 48 kHz K-weighting coefficients against
+  the standard's, a −23 dBFS stereo 1 kHz sine at −23 LUFS, other sample rates, mono, opposite-phase stereo, the
+  relative and absolute gates, all silence giving no value, 5.1 weights with LFE left out, the sample peak, a format
+  change mid-file, non-finite and huge samples, absurd formats refused; ±0.5 LU or tighter); `MonoResamplerTest` (5, including 44,099 Hz on the
+  interpolated path); `PcmReaderTest` (17: WAV end to end in all encodings, 5.1, through the meter to −23 LUFS, the
+  16 kHz tap, MP3 through a shadow codec, no decoder for ADTS AAC, a codec that throws, junk, empty, missing, PNG,
+  absurd and truncated headers, truncated MP3, each limit, cancellation, stats); `LoudnessMeasurerTest` (6);
+  `LoudnessWorkerTest` (3); `LoudnessRepositoryTest` (11); the v8 and v9 `MigrationTest` seeds; a
+  `HostileBackupTest` case (unknown problem name refused); an `AppSettingsTest` case; `LoudnessProcessorTest` (10:
+  gain applied from the first sample, streams and unmeasured episodes untouched, limiter keeps a +10 dB sine under
+  −1 dBFS and releases, float output, ramp bounded per sample, switching off mid-episode ramps back to the exact
+  input with no flush, next episode at its own gain, seek keeps it, other encodings bypassed);
+  `LoudnessBoundaryTest` (3: a real ExoPlayer with the production sink names episode 2 exactly after episode 1's
+  44,100th frame for WAV, and after its 46,080th decoded frame for MP3 through a shadow codec; a stream after a
+  download gets none); `LoudnessEngineTest` (3); a `RoomPlaybackStoreTest` case; `SettingsViewModelTest` and
+  `ShowViewModelTest` cases; `LoudnessStatsPanelTest` (2, debug).
+- Deviations from the spec, and why:
+  - The worker requires only "battery not low", not charging or idle: WorkManager can only require those, not prefer
+    them, and requiring them would leave an episode played soon after its download without gain. It runs at
+    background thread priority, one file at a time.
+  - Target −16 LUFS (common for podcasts on phones; M2.md names no number); mono files count 3 dB louder because a
+    phone plays them on both channels. Both are constants in `LoudnessGain`.
+  - Gain cut is capped at −20 dB as well as boost at +10 dB, so a broken measurement can't silence an episode.
+  - The codec path ran only against Robolectric's stand-in codec (plumbing: formats, end of stream, failures,
+    limits). Real decode speed and real codec output are the owner's phone check.
+  - Tests were written before each step's code, but in Kotlin they compile only once the API exists, so each first
+    ran against finished code (as in earlier sessions).
+  - Episodes without a measurement (not downloaded yet, still waiting, or failed) play without gain; "on by default
+    once measured" is read as the switch being on by default.
+  - No accessibility-audit case was added: the switch reuses Settings' `SwitchSetting` and the Loudness menu is the
+    same control as the speed menu beside it.
+- Manual checks for the owner (phone):
+  - Download a long episode, then open the Developer screen: its row should show LUFS and at least 50× real time,
+    with heap peak in the tens of MiB at most. Note the decoder name (`c2.android.*` or a vendor codec).
+  - The "done when": three shows recorded at clearly different levels, downloaded, played one after another, sound
+    about equally loud; listen at the join between two queued downloads with different gains (no jump, no click).
+  - Settings › Playback › Level loudness off while playing: the level glides back within a moment, no click.
+  - A show's Loudness set to +6 dB on a loud show: no clipping or pumping you notice; Off: plays as before.
+  - A streamed episode sounds exactly as before.
+- Questions for owner: none.
+- Dependencies: none added; no version catalog, Gradle or verification-metadata change. `:core:jobs` already had
+  `media3-exoplayer`; `:playback` tests use the existing `media3-test-utils-robolectric` (`ShadowMediaCodecConfig`).
+- PR: (see below)
 
 ### M2-S1 Chapters (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):

@@ -71,7 +71,7 @@ sealed interface PcmResult {
 
 /**
  * Decodes a downloaded file to float PCM (M2-S2): Media3's JVM extractors read the container (driven directly, like
- * `AudioProbe`, never `MediaExtractor`), and the first audio track's samples go to a [PcmDecoder] (the platform's
+ * `AudioProbe`, never the platform's extractor), and the first audio track's samples go to a [PcmDecoder] (the platform's
  * codecs through Media3, or raw PCM). Output keeps the source's channels and rate and is streamed to a [PcmSink] in
  * blocks of [BLOCK_FRAMES] frames, so memory stays flat however long the file is.
  *

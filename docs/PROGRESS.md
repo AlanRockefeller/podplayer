@@ -4,11 +4,11 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M1, built (M1-S11 done 2026-11-17; owner feedback and phone-check fixes on `m1-s12-owner-feedback`,
-  2026-11-18); Android Auto (M1-S10) deferred by the owner.
-- Next: the owner's phone checks and a week of daily use (M1-S11 entry), then the M1 milestone review.
-- Build status: `./gradlew check` green locally and in CI (with the 60 s fuzz runs) on the M1-S11 PR (#24),
-  2026-11-17.
+- Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
+  `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
+- Next: M2-S1 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged; the owner's
+  M2 planning questions are answered, so nothing gates S1.
+- Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
 <!-- Newest first. Copy this block for each session. -->
@@ -20,6 +20,19 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2 planning (2026-12-20)
+Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.
+- Done: `docs/milestones/M2.md` (sessions S1–S11, batching table, acceptance checklist), from ROADMAP's M2
+  outline, the code as built, the gpodder.net API 2 reference and a read-only look at the host.
+- M1 close-out: the owner reports a month of daily use. The REVIEW.md milestone review wasn't run as such; the
+  whole-codebase review (2026-11-19 to 12-01) and the bug audit (`BUG_REPORT.md`, 2026-12-20, fixes in #23–#28)
+  are the closest equivalents. Still open on the M1 checklist: first launch dark, phone call and navigation
+  prompt, resume after a reboot. Nothing was noticed lost (owner).
+- Deviations from the plan in ROADMAP, and why: the server can't use Caddy, because the host is shared and its
+  existing nginx already serves HTTPS; M2-S8/S9 put the service behind it (owner agreed). Every privileged step
+  on the host is run by the owner (M2-S9).
+- PR: branch `m2-plan`.
 
 ### Fix: the whole-codebase bug audit (2026-12-20)
 Owner: fix every bug in the audit's report (64 findings on `d2d5420`: 1 critical, 3 high, 20 medium, 40 low; the report
@@ -2399,6 +2412,14 @@ Result:
   becomes a file in `core/feed/src/fuzz/findings/` plus a named unit test for the fix. Feed-supplied URLs need
   `//` after the scheme and a plain host name (`UrlPolicy`). New screens should pass `AccessibilityAuditUiTest`
   (add a case per screen). A new file in `app/src/debug` is covered by `DebugSourceSetAbsentTest` on its own.
+
+- M2 planning (owner, 2026-12-20): M1 closed after a month of daily use with nothing noticed lost. Sync server:
+  nginx instead of Caddy on the owner's existing host, the owner runs the privileged steps; private repository
+  `podplayer-server`, stack left to Claude (Flask + gunicorn, pytest). Sync client in a new plain-Kotlin
+  `:core:sync` (CLAUDE.md row added; "wherever makes sense"). No separate Inbox: Home's New episodes gets dismiss
+  and swipe actions. Android Auto stays deferred. The second device for the sync gate is the emulator.
+  Feed URLs may go to the owner's own sync server, stored there as received (owner: the host's other users are
+  trusted); CLAUDE.md's feed-URL rule now says so.
 
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->

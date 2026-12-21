@@ -1,6 +1,6 @@
 # Roadmap after Milestone 1
 
-Each milestone below gets its own `M<n>.md` with numbered sessions, written after the previous milestone's
+M2 now has `M2.md`. Each milestone below gets its own `M<n>.md` with numbered sessions, written after the previous milestone's
 review so it reflects what was actually built. These outlines fix scope and gates only.
 
 ## M2: Ad skipping, sync and audio polish

@@ -10,6 +10,7 @@ import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.getBoundsInRoot
@@ -35,6 +36,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
+import us.dikarya.podplayer.ui.home.HomeScreen
+import us.dikarya.podplayer.ui.home.HomeViewModel
 import us.dikarya.podplayer.ui.show.ShowScreen
 import us.dikarya.podplayer.ui.show.ShowViewModel
 import us.dikarya.podplayer.ui.theme.DarkTokens
@@ -71,6 +74,30 @@ class EpisodeRowLayoutUiTest {
         val (title, star) = layOut(fontScale = 2f)
         assertTrue("star top ${star.top}, title bottom ${title.bottom}", star.top >= title.bottom)
         assertTrue("title is only ${title.right - title.left} wide", title.right - title.left > 200.dp)
+    }
+
+    /**
+     * M2-S4: Home's compact rows gained "More actions" after Play and Download. At the normal font size all three stay
+     * beside the title (the rows the owner trimmed for title room on 2026-11-16 don't grow a second line).
+     */
+    @Test
+    fun homeRowsKeepPlayDownloadAndMoreBesideTheTitleAtTheNormalFontSize() {
+        val feed = env.show("A Show With Several Words In Its Name", episodes = 2)
+        compose.setContent {
+            PodplayerTheme(DarkTokens) {
+                Box(Modifier.width(360.dp)) { HomeScreen(remember { HomeViewModel(env.deps) }, onOpenEpisode = {}, onOpenShow = {}, onDiscover = {}) }
+            }
+        }
+        val episode = "A Show With Several Words In Its Name 1"
+        compose.waitInRealTime(TIMEOUT) { compose.onAllNodesWithText(episode, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        val title = compose.onNodeWithText(episode, useUnmergedTree = true).getBoundsInRoot()
+        val play = compose.onNodeWithContentDescription(context.getString(R.string.action_play_episode, episode)).getBoundsInRoot()
+        val more = compose.onNodeWithContentDescription(context.getString(R.string.action_more_episode, episode)).getBoundsInRoot()
+        assertTrue("play at ${play.left}, title ends at ${title.right}", play.left >= title.right)
+        assertTrue("more top ${more.top}, title bottom ${title.bottom}", more.top < title.bottom)
+        assertTrue("more ends at ${more.right}", more.right <= 360.dp)
+        assertTrue("title is only ${title.right - title.left} wide", title.right - title.left > 150.dp)
+        assertTrue(feed > 0)
     }
 
     /** The bounds of episode 1's title and its star button. */

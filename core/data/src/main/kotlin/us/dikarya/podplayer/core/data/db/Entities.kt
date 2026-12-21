@@ -136,6 +136,12 @@ data class EpisodeEntity(
      * clean-up deleted it, nor after the owner did. Set only by DownloadRulesRepository; a refresh never writes it.
      */
     val autoDownloadedAt: Long? = null,
+    /**
+     * When the owner dismissed this episode from Home's New episodes (M2-S4, v11), or null. Each dismissal has a time
+     * no other has, so Undo puts back exactly the episodes it took. Set only by NewEpisodesRepository; a refresh never
+     * writes it (EpisodeFeedFields leaves it out), so no refresh brings a dismissed episode back.
+     */
+    val dismissedAt: Long? = null,
 ) {
     // No guid: feeds often use a URL as the GUID, and it may carry a token (CodeRabbit review, PR 3).
     override fun toString() =

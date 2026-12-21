@@ -59,14 +59,16 @@ class Repositories(
     val downloadRules = DownloadRulesRepository(db, clock)
     val chapters = ChapterRepository(db, clock)
     val loudness = LoudnessRepository(db)
+    val newEpisodes = NewEpisodesRepository(db, clock)
 }
 
 class EpisodeRepository internal constructor(private val db: PodDatabase) {
     fun forFeed(feedId: Long): Flow<List<Episode>> =
         db.episodes().observeForFeed(feedId).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
+    /** Home's New episodes: subscribed shows' episodes in their feed and not dismissed (M2-S4), newest first. */
     fun latest(limit: Int): Flow<List<Episode>> =
-        db.episodes().observeLatest(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
+        db.episodes().observeLatest(limit).map { rows -> rows.map { it.episode.toModel() } }.repairingReads(db)
 
     fun observe(id: Long): Flow<Episode?> = db.episodes().observe(id).map { it?.toModel() }.repairingReads(db)
 

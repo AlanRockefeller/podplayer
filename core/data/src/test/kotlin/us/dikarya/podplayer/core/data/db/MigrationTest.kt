@@ -32,6 +32,7 @@ import org.robolectric.annotation.SQLiteMode
 import us.dikarya.podplayer.core.data.TestClock
 import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.appContext
+import us.dikarya.podplayer.core.data.repo.Dismissal
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
@@ -338,11 +339,28 @@ internal object MigrationSeeds {
                 "INSERT INTO feed_settings (feedId, playbackSpeed, autoDownloadSince, loudnessOff, loudnessOffsetDb, skipIntroSeconds, skipOutroSeconds) " +
                     "VALUES (1, 1.25, NULL, 0, 3.0, 45, 120)",
                 "INSERT INTO position_log (episodeId, at, fromMs, toMs, cause, streaming) VALUES (10, 5, 0, 45000, 'SkipIntro', 0)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, fingerprint, inFeed, starred) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', 'fp', 1, 0)",
             ),
             check = { repos ->
                 assertEquals(ShowSkips(introSeconds = 45, outroSeconds = 120), repos.feedSettings.skipsNow(1))
                 assertEquals(1.25f, repos.feedSettings.speed(1).first())
                 assertEquals(PositionCause.SkipIntro, repos.logs.positionLog(10).first().single().cause)
+                // Version 11 added dismissals from Home's New episodes: nothing migrated is dismissed.
+                assertEquals(listOf(10L), repos.episodes.latest(10).first().map { it.id })
+            },
+        ),
+        11 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, fingerprint, inFeed, starred, dismissedAt) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', 'fp', 1, 0, NULL), " +
+                    "(11, 1, 'g2', 'Two', 200, 200, 'https://f.example.com/2.mp3', 'fp', 1, 0, 5000)",
+            ),
+            check = { repos ->
+                assertEquals(listOf(10L), repos.episodes.latest(10).first().map { it.id })
+                assertEquals(1, repos.newEpisodes.undo(Dismissal(at = 5000, count = 1)))
+                assertEquals(listOf(11L, 10L), repos.episodes.latest(10).first().map { it.id })
             },
         ),
     )

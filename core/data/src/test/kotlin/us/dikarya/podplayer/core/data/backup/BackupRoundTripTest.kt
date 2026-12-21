@@ -63,6 +63,8 @@ class BackupRoundTripTest {
         repos.starred.setStarred(eps.getValue("guid-4").id, true)
         clock.advance(1_000)
         repos.starred.setStarred(eps.getValue("guid-2").id, true)
+        // M2-S4: an episode dismissed from Home's New episodes stays dismissed after a restore.
+        repos.newEpisodes.dismiss(eps.getValue("guid-1").id)!!
         first.settings.setThemeMode(ThemeMode.LIGHT)
         // M1-S9b: per-show auto-download and the download rules travel too.
         repos.feedSettings.setAutoDownload(feedId, true)
@@ -107,6 +109,9 @@ class BackupRoundTripTest {
         // Stars (SPEC §7: in backups), in the same order, and a starred played episode is still played.
         assertEquals(listOf(back.getValue("guid-2").id, back.getValue("guid-4").id), restored.starred.starred().first().map { it.id })
         assertEquals(ThemeMode.LIGHT, third.settings.themeMode.first())
+        val listed = restored.episodes.latest(100).first().map { it.id }
+        assertTrue("dismissed before the backup", back.getValue("guid-1").id !in listed)
+        assertTrue(back.getValue("guid-2").id in listed)
         assertEquals(true, restored.feedSettings.autoDownload(feedId).first())
         assertEquals(autoSince, restored.feedSettings.autoDownloadSince(feedId))
         assertEquals(false, restored.feedSettings.autoDownload(other).first())

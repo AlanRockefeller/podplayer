@@ -245,8 +245,9 @@ private fun ShowsRow(shows: List<Feed>, onOpenShow: (Long) -> Unit) {
 internal fun newRowTag(episodeId: Long) = "home-new-$episodeId"
 
 /**
- * One row of New episodes with its triage (M2-S4): swipe left to dismiss, right to add to the queue or take it out.
- * The same two are TalkBack actions on the row and items in its "More actions" menu, so nothing needs a swipe.
+ * One row of New episodes with its triage (M2-S4): swipe left to dismiss, right to add to the queue (a queued row
+ * can't be swiped right, so no swipe takes an episode out of the queue unnoticed). The row's TalkBack actions and its
+ * "More actions" menu dismiss and add to or remove from the queue, so nothing needs a swipe.
  */
 @Composable
 private fun NewEpisodeRow(item: EpisodeItem, viewModel: HomeViewModel, onOpen: () -> Unit, onDownload: (Long) -> Unit) {
@@ -257,6 +258,7 @@ private fun NewEpisodeRow(item: EpisodeItem, viewModel: HomeViewModel, onOpen: (
     val title = item.episode.title.orEmpty()
     val queueLabel = stringResource(if (item.queued) R.string.action_remove_from_queue else R.string.action_add_to_queue)
     val dismissLabel = stringResource(R.string.action_dismiss)
+    val addLabel = stringResource(R.string.action_add_to_queue)
     val queue = { viewModel.actions.toggleQueue(item) }
     val dismiss = {
         val done = viewModel.dismiss(item.id)
@@ -266,11 +268,12 @@ private fun NewEpisodeRow(item: EpisodeItem, viewModel: HomeViewModel, onOpen: (
     }
     SwipeToDismissBox(
         state = swipe,
-        backgroundContent = { SwipeBackground(swipe.dismissDirection, item.queued, queueLabel, dismissLabel) },
+        backgroundContent = { SwipeBackground(swipe.dismissDirection, addLabel, dismissLabel) },
+        enableDismissFromStartToEnd = !item.queued,
         onDismiss = { direction ->
             when (direction) {
                 SwipeToDismissBoxValue.StartToEnd -> {
-                    queue()
+                    if (!item.queued) queue()
                     // Queued rows stay in the list (M2-S4), so this one springs back.
                     scope.launch { swipe.reset() }
                 }
@@ -302,7 +305,7 @@ private fun NewEpisodeRow(item: EpisodeItem, viewModel: HomeViewModel, onOpen: (
 
 /** What a swipe will do, shown under the row as it moves. Nothing while the row is at rest. */
 @Composable
-private fun RowScope.SwipeBackground(direction: SwipeToDismissBoxValue, queued: Boolean, queueLabel: String, dismissLabel: String) {
+private fun RowScope.SwipeBackground(direction: SwipeToDismissBoxValue, addLabel: String, dismissLabel: String) {
     if (direction == SwipeToDismissBoxValue.Settled) return
     val colors = PodplayerTheme.colors
     val toQueue = direction == SwipeToDismissBoxValue.StartToEnd
@@ -311,14 +314,10 @@ private fun RowScope.SwipeBackground(direction: SwipeToDismissBoxValue, queued: 
         horizontalArrangement = if (toQueue) Arrangement.Start else Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val icon = when {
-            !toQueue -> R.drawable.ic_done
-            queued -> R.drawable.ic_queue_added
-            else -> R.drawable.ic_queue_add
-        }
+        val icon = if (toQueue) R.drawable.ic_queue_add else R.drawable.ic_done
         Icon(painterResource(icon), contentDescription = null, tint = if (toQueue) colors.accent else colors.accentSecondary)
         Spacer(Modifier.width(8.dp))
-        Text(if (toQueue) queueLabel else dismissLabel, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1)
+        Text(if (toQueue) addLabel else dismissLabel, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1)
     }
 }
 

@@ -126,6 +126,12 @@ class HomeTriageUiTest {
         assertTrue("still listed", newest in listed())
         // The row springs back into place.
         compose.waitInRealTime { runCatching { compose.onNodeWithText("Alpha 1").assertIsDisplayed() }.isSuccess }
+
+        // M2.md: the swipe queues; it never takes an episode out of the queue (the menu does that).
+        row(newest).performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        assertEquals(listOf(newest), queued())
+        compose.waitInRealTime { runCatching { compose.onNodeWithText("Alpha 1").assertIsDisplayed() }.isSuccess }
     }
 
     @Test

@@ -46,7 +46,7 @@ Inbox; Home's New episodes is where episodes are triaged.
      for the Undo snackbar ("Episode dismissed" / "N episodes dismissed" · Undo) in the shell's snackbar host.
    - Each New episodes row: swipe left (end to start) to dismiss, swipe right (start to end) to add to the queue or
      take it out (the same toggle as the queue button elsewhere); the row snaps back after a queue swipe and stays in
-     the list, marked as queued. Swipe backgrounds use theme tokens and name the action.
+     the list, marked as queued. (Changed while building: the swipe only adds; see Deviations.) Swipe backgrounds use theme tokens and name the action.
    - Matching buttons: a "More actions" menu on each row (Add to queue / Remove from queue, Dismiss), as the queue
      screen has, and the same two as TalkBack custom actions on the row, so nothing needs a swipe.
    - "Dismiss all" beside the New episodes heading while the list has rows, with Undo.
@@ -65,8 +65,8 @@ Inbox; Home's New episodes is where episodes are triaged.
     (Home's list) leaves dismissed episodes out. A dismissal travels with backups as part of the database.
   - `:app`: `HomeViewModel.dismiss` (completes false when nothing was dismissed, so a swiped row comes back),
     `dismissAll`, `undoDismiss`, `dismissals`; on Home, each New episodes row swipes left to dismiss and right to add
-    to the queue or take it out (it springs back and stays, marked "In queue" with an icon in its date line), has the
-    same two as TalkBack custom actions and in a "More actions" menu, and "Dismiss all" sits beside the heading. The
+    to the queue (it springs back and stays, marked "In queue" with an icon in its date line; a queued row doesn't swipe
+    right), and has TalkBack custom actions and a "More actions" menu that dismiss and add to or remove from the queue, and "Dismiss all" sits beside the heading. The
     snackbar says "1 episode dismissed" / "N episodes dismissed" with Undo (longer for more than one). The empty list
     now says "Nothing new. Dismissed episodes are still on their show's page." New icon `ic_done` (Material Symbols
     `check`, in THIRD_PARTY).
@@ -80,15 +80,19 @@ Inbox; Home's New episodes is where episodes are triaged.
   Undo puts it back in place; started and played rows dimmed until dismissed, keeping their marks; Dismiss all beyond
   the first page and its Undo; a queued row stays listed, marked; a failed dismissal is reported and keeps the row);
   `HomeTriageUiTest` (4, Compose: swipe left dismisses, Undo brings the row back displayed and swipeable again; swipe
-  right queues and the row springs back marked "In queue"; TalkBack actions and the menu do both without swiping;
-  Dismiss all with Undo). `AccessibilityAuditUiTest.home` and `EpisodeRowLayoutUiTest` pass with the new button.
+  right queues and the row springs back marked "In queue", and a second swipe right leaves it queued; TalkBack actions
+  and the menu do both without swiping; Dismiss all with Undo); `EpisodeRowLayoutUiTest` +1 (at 360 dp and the normal
+  font size, Home's Play, Download and More actions stay beside the title, which keeps over 150 dp).
+  `AccessibilityAuditUiTest.home` (labels, 48 dp targets, nothing clipped at 100% and 200%) covers the new button and
+  the "In queue" mark (its library has queued episodes). `HomeTriageUiTest` and `HomeViewModelTest` passed 6 runs in a
+  row with Gradle and the test JVM pinned to one core that a busy loop kept loaded.
 - Deviations from the plan or the spec, and why:
   - Home rows gain a third button ("More actions") although the owner trimmed them to Play and Download for title
     room (2026-11-16): M2.md asks for buttons matching the swipes. It overlaps Download like Download overlaps Play, so
     the title loses about 36 dp; at large font sizes the buttons move under the title as before. Only Home's rows have
     it; the show page and other lists are unchanged.
-  - Swipe right toggles: on a row already queued it takes it out, like the queue button elsewhere (the background says
-    which). Every queue change shows on the row; only dismissals get an Undo bar, as M2.md asks.
+  - The plan had swipe right toggle the queue; it only adds (M2.md: "the other to queue"), so no swipe takes an episode
+    out of the queue without an Undo. A queued row doesn't swipe right; its menu and TalkBack action remove it.
   - "Dismiss all" takes every episode in New episodes from the top row on screen down, older pages not yet loaded
     included (the whole back catalogue of every subscribed show), so the list is empty afterwards. An episode that
     arrives while the owner taps is newer than that row and stays.
@@ -96,11 +100,15 @@ Inbox; Home's New episodes is where episodes are triaged.
     new one; it only leaves New episodes (M2.md: "stays in its show, unplayed, with its position").
   - A new dismissal replaces the snackbar, so Undo is offered for the latest one only (as for stars).
   - Tests were written before each rule's code but compile only once the API exists, so each first ran against
-    finished code (as in earlier sessions). Two swipe rules were checked by breaking the code on purpose (a saved swipe
-    state, so an undone row came back swiped away; no spring-back after a queue swipe): a test failed each time.
+    finished code (as in earlier sessions). Three swipe rules were checked by breaking the code on purpose, and the
+    named test failed each time: a saved swipe state, so the undone row came back swiped away
+    (`swipingLeftDismissesAndUndoBringsTheRowBackReadyToSwipeAgain`); no spring-back after a queue swipe, and a swipe
+    right that toggles (both `swipingRightQueuesAndTheRowStaysMarkedQueued`).
 - Manual checks for the owner (phone):
   - Swipe a New episodes row left: it goes, "1 episode dismissed · Undo" shows; Undo brings it back in place. Swipe one
-    right: it springs back with "In queue" and the queue icon; swipe right again takes it out.
+    right: it springs back with "In queue" and the queue icon; swiping it right again does nothing (its menu removes it).
+  - Swipe right starting at the very left edge of the screen: Android's back gesture may take it; starting a little in
+    should queue. Scroll Home quickly up and down: no row should be dismissed or queued by accident.
   - Pull to refresh, or wait for the next check: dismissed episodes don't come back. Open their show: they're there,
     unplayed or played as before, with their positions.
   - "Dismiss all", then Undo within the bar's time: everything is back. Then dismiss all for real and see new episodes

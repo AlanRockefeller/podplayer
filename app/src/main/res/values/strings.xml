@@ -149,6 +149,14 @@
     <string name="loudness_off">Off</string>
     <string name="loudness_normal">Normal</string>
     <string name="loudness_offset">%1$+d dB</string>
+    <string name="show_skip_intro">Skip intro: %1$s</string>
+    <string name="show_skip_outro">Skip outro: %1$s</string>
+    <string name="skip_off">Off</string>
+    <string name="skip_seconds">%1$d s</string>
+    <string name="skip_minutes">%1$d min</string>
+    <string name="skip_minutes_seconds">%1$d min %2$d s</string>
+    <string name="skipped_intro">Skipped intro</string>
+    <string name="skipped_outro">Skipped outro</string>
 
     <string name="episode_gone">This episode is no longer in your library.</string>
     <string name="episode_offline_stream">You\'re offline: this episode isn\'t downloaded, so it can\'t play until there is a network.</string>
@@ -370,6 +378,9 @@
     <string name="logs_cause_unexplained">Unexplained jump</string>
     <string name="logs_cause_silent_recovery">Reloaded: it was playing without sound</string>
     <string name="logs_cause_chapter">Chapter</string>
+    <string name="logs_cause_skip_intro">Skipped intro</string>
+    <string name="logs_cause_skip_outro">Skipped outro</string>
+    <string name="logs_cause_undo_skip">Skip undone</string>
     <string name="logs_event_queued">Queued</string>
     <string name="logs_event_started">Started</string>
     <string name="logs_event_resumed">Resumed</string>

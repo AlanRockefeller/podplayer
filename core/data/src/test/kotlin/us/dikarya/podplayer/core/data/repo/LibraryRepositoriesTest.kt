@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.data.FEED_URL
 import us.dikarya.podplayer.core.data.TestClock
 import us.dikarya.podplayer.core.data.db.DownloadEvent
+import us.dikarya.podplayer.core.data.db.FeedSettingsEntity
 import us.dikarya.podplayer.core.data.db.PodDatabase
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
 import us.dikarya.podplayer.core.data.episode
@@ -34,6 +35,7 @@ import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.core.model.PositionChange
+import us.dikarya.podplayer.core.model.ShowSkips
 
 /** Queue, playback records, per-show settings, episode actions, media files and the two DB logs. */
 @RunWith(AndroidJUnit4::class)
@@ -183,6 +185,33 @@ class LibraryRepositoriesTest {
         assertNull(repos.feedSettings.speed(feedId).first())
         repos.feedSettings.setSpeed(feedId, null)
         assertNull(repos.feedSettings.speed(feedId).first())
+    }
+
+    /** M2-S3: a show's intro and outro skips, 0 to 5 minutes each, beside its other settings. */
+    @Test
+    fun perShowSkipsAreStoredAndBounded() = runBlocking {
+        assertEquals(ShowSkips(), repos.feedSettings.skips(feedId).first())
+        repos.feedSettings.setSpeed(feedId, 1.5f)
+        repos.feedSettings.setSkips(feedId, ShowSkips(introSeconds = 30, outroSeconds = 90))
+        assertEquals(ShowSkips(30, 90), repos.feedSettings.skipsNow(feedId))
+        assertEquals(ShowSkips(30, 90), repos.feedSettings.skips(feedId).first())
+        assertEquals("the speed is untouched", 1.5f, repos.feedSettings.speed(feedId).first())
+        repos.feedSettings.setSkips(feedId, ShowSkips(introSeconds = 10_000, outroSeconds = -3))
+        assertEquals(ShowSkips(300, 0), repos.feedSettings.skipsNow(feedId))
+        repos.feedSettings.updateSkips(feedId) { it.copy(introSeconds = 15) }
+        assertEquals("one changed, the other kept", ShowSkips(15, 0), repos.feedSettings.skipsNow(feedId))
+        repos.feedSettings.setSkips(9_999, ShowSkips(30, 30))
+        repos.feedSettings.updateSkips(9_999) { ShowSkips(30, 30) }
+        assertEquals("no show, nothing stored", ShowSkips(), repos.feedSettings.skipsNow(9_999))
+        assertNull(db.feedSettings().get(9_999))
+    }
+
+    /** A restored backup can hold any number: it is held to the range when read. */
+    @Test
+    fun storedSkipsOutOfRangeAreHeldToItWhenRead() = runBlocking {
+        db.feedSettings().upsert(FeedSettingsEntity(feedId, skipIntroSeconds = 86_400, skipOutroSeconds = Int.MIN_VALUE))
+        assertEquals(ShowSkips(300, 0), repos.feedSettings.skipsNow(feedId))
+        assertEquals(ShowSkips(300, 0), repos.feedSettings.skips(feedId).first())
     }
 
     @Test

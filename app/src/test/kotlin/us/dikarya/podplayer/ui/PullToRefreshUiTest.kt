@@ -58,7 +58,8 @@ class PullToRefreshUiTest {
 
     @Test
     fun pullingDownOnAShowRefreshesThatShow() {
-        val feed = pull("Alpha 1") { feedId -> ShowScreen(remember { ShowViewModel(env.deps, feedId) }, onOpenEpisode = {}, onGone = {}) }
+        // The show's title: its settings fill the first screen at this test's size, so its episodes are below the fold.
+        val feed = pull("Alpha") { feedId -> ShowScreen(remember { ShowViewModel(env.deps, feedId) }, onOpenEpisode = {}, onGone = {}) }
         assertEquals(listOf<Long?>(feed), env.refreshes)
     }
 

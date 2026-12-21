@@ -34,6 +34,7 @@ import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.EpisodeActions
@@ -60,6 +61,8 @@ data class ShowUiState(
     val online: Boolean = true,
     /** M2-S2: the show's Loudness setting (Off, or an offset from the common level). */
     val loudness: ShowLoudness = ShowLoudness(),
+    /** M2-S3: the show's intro and outro skips. */
+    val skips: ShowSkips = ShowSkips(),
 )
 
 /** A show's page (SPEC §12): its episodes, sort, per-show speed, refresh and unsubscribe. */
@@ -77,6 +80,7 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
         val global: PlaybackSettings,
         val autoDownload: Boolean,
         val loudness: ShowLoudness,
+        val skips: ShowSkips,
     )
 
     private fun header(repos: Repositories) = combine(
@@ -86,8 +90,8 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
             .flowOn(Dispatchers.Default),
         repos.feedSettings.speed(feedId),
         deps.settings.playback,
-        combine(repos.feedSettings.autoDownload(feedId), repos.feedSettings.loudness(feedId)) { auto, loudness -> auto to loudness },
-    ) { feed, description, speed, global, (auto, loudness) -> Header(feed, description, speed, global, auto, loudness) }
+        combine(repos.feedSettings.autoDownload(feedId), repos.feedSettings.loudness(feedId), repos.feedSettings.skips(feedId), ::Triple),
+    ) { feed, description, speed, global, (auto, loudness, skips) -> Header(feed, description, speed, global, auto, loudness, skips) }
 
     val state: StateFlow<ShowUiState> = deps.withRepositories(ShowUiState(loading = false, gone = true)) { repos ->
         val rows = combine(
@@ -118,6 +122,7 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
                 autoDownload = header.autoDownload,
                 online = online,
                 loudness = header.loudness,
+                skips = header.skips,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), ShowUiState())
@@ -153,6 +158,19 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
      */
     fun setLoudness(setting: ShowLoudness) {
         actions.writes.launch(viewModelScope, "Show loudness") { deps.repositories()?.feedSettings?.setLoudness(feedId, setting) }
+    }
+
+    /**
+     * M2-S3: the seconds skipped at the start of this show's episodes when they start from the beginning (0: none,
+     * up to 5 min). Playback reads the stored setting by itself.
+     */
+    fun setIntroSkip(seconds: Int) = changeSkips { it.copy(introSeconds = seconds) }
+
+    /** M2-S3: the seconds before the end where this show's episodes count as ended (0: none, up to 5 min). */
+    fun setOutroSkip(seconds: Int) = changeSkips { it.copy(outroSeconds = seconds) }
+
+    private fun changeSkips(change: (ShowSkips) -> ShowSkips) {
+        actions.writes.launch(viewModelScope, "Show skips") { deps.repositories()?.feedSettings?.updateSkips(feedId, change) }
     }
 
     /** On: episodes published from now on are downloaded after each refresh (SPEC §9); the back catalogue isn't. */

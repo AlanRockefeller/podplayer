@@ -43,6 +43,8 @@ import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.core.model.PositionChange
+import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SkipRules
 
 /** The service-owned sleep timer (SPEC §10). */
 sealed interface SleepTimerState {
@@ -56,6 +58,15 @@ sealed interface SleepTimerState {
 
     data object EndOfEpisode : SleepTimerState
 }
+
+/** M2-S3: which skip an Undo offer is for. */
+enum class SkipKind { Intro, Outro }
+
+/**
+ * A skip the owner can undo for [PlaybackEngine.UNDO_MS] ("Skipped intro · Undo"): [episodeId] is the episode the
+ * skip happened in; [serial] tells one offer from the next, so an old snackbar can't undo a newer skip.
+ */
+data class SkipOffer(val kind: SkipKind, val episodeId: Long, val serial: Long)
 
 /**
  * CLAUDE.md: never lose a position. Position writes land in the order they were made: each is its own transaction,
@@ -235,6 +246,60 @@ class PlaybackEngine(
     /** The loaded episode's chapters (M2-S1), sorted by start; empty when it has none or nothing is loaded. */
     private var chapters: List<Chapter> = emptyList()
 
+    /** The next episode's length as the library knows it, read with [nextSaved], for the rules once it starts. */
+    private var nextKnown: Pair<Long, Long?>? = null
+
+    /** M2-S3: each show's skips for the episodes in the player (the loaded one and the next), kept current. */
+    private val skipsById = mutableMapOf<Long, ShowSkips>()
+
+    /** The loaded episode while it waits at its start to be played: its intro is skipped when it starts. */
+    private var introArmed: Long? = null
+
+    /** The loaded episode whose outro an Undo put back: it isn't skipped again while it stays loaded. */
+    private var outroKeptFor: Long? = null
+
+    /** True while an outro skip moves to the next episode: an intro skip there offers no Undo of its own. */
+    private var skippingOutro = false
+
+    /** An episode whose saved position an Undo is setting back: not saved from where the player has it meanwhile. */
+    private var holdSavesOf: Long? = null
+
+    private val offer = MutableStateFlow<SkipOffer?>(null)
+
+    /** The skip the owner can undo now, if any (M2-S3); gone after [UNDO_MS], or when another episode loads. */
+    val skipNotice: StateFlow<SkipOffer?> = offer
+    private var pendingUndo: PendingUndo? = null
+    private var lastSerial = 0L
+
+    private sealed interface PendingUndo {
+        val serial: Long
+
+        /** The episode that must still be loaded for this Undo to apply. */
+        val loaded: Long
+    }
+
+    private class IntroUndo(override val serial: Long, val episode: Long) : PendingUndo {
+        override val loaded: Long get() = episode
+    }
+
+    private class OutroUndo(
+        override val serial: Long,
+        val skipped: Long,
+        val atMs: Long,
+        override val loaded: Long,
+        /** The episode that started after the skip, and the position it had before. */
+        val next: Long?,
+        val nextBeforeMs: Long,
+        /** The 98% rule had marked it played during this load. */
+        val markedInLoad: Boolean,
+        /** Playing when the skip ended it (the last episode in Up Next pauses at its end). */
+        val wasPlaying: Boolean,
+    ) : PendingUndo {
+        /** Its played mark just before the skip, read in order with the writes its end makes. */
+        @Volatile
+        var playedBefore: Boolean? = null
+    }
+
     fun start() {
         check(!started) { "start() once" }
         started = true
@@ -280,6 +345,26 @@ class PlaybackEngine(
                 }
             }
         }
+        // M2-S3: the skips of each episode in the player, kept current (the owner may change them while listening).
+        // load() and reconcile() read the first value before an episode reaches the player, so none starts without.
+        scope.launch {
+            inPlayer.collectLatest { ids ->
+                skipsById.keys.retainAll(ids)
+                coroutineScope {
+                    for (id in ids) {
+                        launch {
+                            store.skips(id)
+                                .catch { e ->
+                                    if (e is CancellationException) throw e
+                                    store.log("Episode $id: no skip settings (${e.javaClass.simpleName})")
+                                    emit(ShowSkips())
+                                }
+                                .collect { skipsById[id] = it }
+                        }
+                    }
+                }
+            }
+        }
         // M2-S1: the loaded episode's chapters, loaded when it loads (never the next one's: no bulk fetches).
         scope.launch {
             loaded.collectLatest { id ->
@@ -313,6 +398,7 @@ class PlaybackEngine(
         player.removeListener(listener)
         player.removeAnalyticsListener(loads)
         sleep.value = SleepTimerState.Off
+        clearUndo()
     }
 
     // --- Commands ---
@@ -458,6 +544,7 @@ class PlaybackEngine(
         val id = startingEpisodeId(queue) ?: return null
         val episode = store.episode(id) ?: return null
         val next = queue.firstOrNull { it != id }?.let { store.episode(it) }
+        rememberSkips(episode.id, next?.id)
         awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(
             listOfNotNull(itemFor(episode), next?.let(::itemFor)),
@@ -475,6 +562,7 @@ class PlaybackEngine(
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         val start = store.startPosition(episode.id)
         if (start > 0) logPosition(episode.id, 0, start, PositionCause.Restore)
+        rememberSkips(episode.id, next?.id)
         awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
     }
@@ -569,15 +657,26 @@ class PlaybackEngine(
      * Replaces the playlist with [id] and the next queued episode, at [startAtMs] or else the saved position. Call
      * with [playlist] held.
      */
-    private suspend fun load(id: Long, play: Boolean, startAtMs: Long? = null, pausesBefore: Int? = null): Boolean {
+    private suspend fun load(
+        id: Long,
+        play: Boolean,
+        startAtMs: Long? = null,
+        pausesBefore: Int? = null,
+        /** The cause logged for [startAtMs]: a timestamp is a seek; Undo of an outro skip is UndoSkip (M2-S3). */
+        startCause: PositionCause = PositionCause.Seek,
+        /** Whether the 98% rule counts the episode as marked already (Undo puts back an episode marked played). */
+        playedMark: Boolean = false,
+    ): Boolean {
         // The engine before this one (a service that just ended) may still be writing its last position.
         handoff.await()
         val episode = store.episode(id) ?: return false
         val saved = store.startPosition(id)
         val known = episode.durationMs?.takeIf { it > 0 }
-        val start = startAtMs?.let { if (known != null) it.coerceAtMost(known) else it } ?: saved
+        var start = startAtMs?.let { if (known != null) it.coerceAtMost(known) else it } ?: saved
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         nextSaved = next?.let { it.id to store.startPosition(it.id) }
+        nextKnown = next?.let { it.id to it.durationMs }
+        rememberSkips(id, next?.id)
         // A measured download plays at its gain from its first sample (M2-S2): the last suspension before the player
         // gets the item, so nothing between here and setMediaItems can drop the value again.
         awaitGain(episode)
@@ -587,11 +686,18 @@ class PlaybackEngine(
         // episode's position under the new id. The durable id follows once the player holds the episode.
         adopt(episode.id, episode.feedId)
         currentKnownMs = episode.durationMs
+        markedPlayed = playedMark
+        // A controller's Pause that came while this loaded overrides the Play that asked for it.
+        val playing = play && (pausesBefore == null || pausesBefore == pauseRequests)
+        // M2-S3: loaded at its start (a chosen position never is), it skips its intro when it starts: now if it plays.
+        armIntro(id, if (startAtMs != null) Long.MAX_VALUE else start)
+        val introTo = if (playing && introArmed == id) SkipRules.introEnd(skipsById[id] ?: ShowSkips(), known) else null
+        if (playing) introArmed = null
+        if (introTo != null) start = introTo
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
-            // A controller's Pause that came while this loaded overrides the Play that asked for it.
-            if (play && (pausesBefore == null || pausesBefore == pauseRequests)) {
+            if (playing) {
                 player.prepare()
                 player.playWhenReady = true
                 // The listener skips our own rebuilds, so the start is recorded here (PLAY-8).
@@ -602,8 +708,12 @@ class PlaybackEngine(
         }
         lastSaveAt = clock.elapsedRealtime()
         resample()
-        if (startAtMs != null) {
-            logPosition(id, saved, start, PositionCause.Seek)
+        if (introTo != null) {
+            logPosition(id, 0, introTo, PositionCause.SkipIntro)
+            handoff.submit(persistScope) { store.savePosition(id, introTo, null) }
+            offerUndo(IntroUndo(++lastSerial, id), SkipKind.Intro, id)
+        } else if (startAtMs != null) {
+            logPosition(id, saved, start, startCause)
             handoff.submit(persistScope) { store.savePosition(id, start, null) }
         } else if (start > 0) {
             logPosition(id, 0, start, PositionCause.Restore)
@@ -694,10 +804,14 @@ class PlaybackEngine(
             }
             val wantedId = store.queue().first().firstOrNull { it != current }
             val wantedSaved = wantedId?.let { it to store.startPosition(it) }
-            val wanted = wantedId?.let { store.episode(it) }?.let(::itemFor)
+            val wantedEpisode = wantedId?.let { store.episode(it) }
+            val wanted = wantedEpisode?.let(::itemFor)
+            val wantedSkips = wantedId?.let { firstSkips(it) }
             // The episode may have ended during the lookups; the saved position changes only with the item it is for.
             if (released || currentId != current || player.mediaItemCount == 0) return
             nextSaved = wantedSaved
+            nextKnown = wantedEpisode?.let { it.id to it.durationMs }
+            if (wantedId != null && wantedSkips != null) skipsById[wantedId] = wantedSkips
             val existing = if (player.mediaItemCount > 1) player.getMediaItemAt(1) else null
             if (sameSource(existing, wanted) && player.mediaItemCount <= 2) return
             rebuilding = true
@@ -733,6 +847,10 @@ class PlaybackEngine(
             markedPlayed = false
             pausedAt = null
             currentKnownMs = null
+            introArmed = null
+            outroKeptFor = null
+            // An Undo applies only while the episode it was offered with stays loaded.
+            pendingUndo?.let { if (it.loaded != id) clearUndo() }
         }
         currentId = id
         currentFeedId = feedId
@@ -808,6 +926,177 @@ class PlaybackEngine(
         }
     }
 
+    // --- Intro and outro skips (M2-S3) ---
+
+    /** Reads the skips of [id] (and of [next], the episode after it) before they reach the player. */
+    private suspend fun rememberSkips(id: Long, next: Long?) {
+        skipsById[id] = firstSkips(id)
+        if (next != null) skipsById[next] = firstSkips(next)
+    }
+
+    private suspend fun firstSkips(id: Long): ShowSkips = try {
+        store.skips(id).first()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        store.log("Episode $id: no skip settings (${e.javaClass.simpleName})")
+        ShowSkips()
+    }
+
+    /** [id] is loaded at [startMs]: at its start, it may skip its intro once it starts; anywhere else, never. */
+    private fun armIntro(id: Long, startMs: Long) {
+        introArmed = id.takeIf { startMs < FROM_START_MS }
+    }
+
+    /**
+     * Playback of the loaded episode is starting. If it was loaded at its start and nothing moved it (a seek disarms
+     * it, so a seek to 0 never skips), its show's intro is skipped. Once per load; a resume never skips.
+     */
+    private fun maybeSkipIntro() {
+        val id = currentId ?: return
+        if (introArmed != id) return
+        introArmed = null
+        if (player.mediaItemCount == 0 || player.currentPosition >= FROM_START_MS) return
+        val target = SkipRules.introEnd(skipsById[id] ?: ShowSkips(), durationForRules()) ?: return
+        seekWithCause(target, PositionCause.SkipIntro)
+        // After an outro skip, that skip's Undo stays on offer: undoing it undoes this one too.
+        if (!skippingOutro) offerUndo(IntroUndo(++lastSerial, id), SkipKind.Intro, id)
+    }
+
+    /**
+     * Playback moved from [fromMs] to [toMs] since the last tick. Crossing the outro's start while playing ends the
+     * episode there; a seek or a resume that lands inside the outro plays it.
+     */
+    private fun maybeSkipOutro(fromMs: Long, toMs: Long): Boolean {
+        val id = currentId ?: return false
+        if (outroKeptFor == id || player.mediaItemCount == 0) return false
+        // The player's own length must be known: a length only the feed claims (hostile input) never cuts audio.
+        val playerMs = player.duration
+        if (playerMs == C.TIME_UNSET || playerMs <= 0) return false
+        val start = SkipRules.outroStart(skipsById[id] ?: ShowSkips(), durationForRules()) ?: return false
+        if (fromMs >= start || toMs < start) return false
+        skipOutro(id, toMs)
+        return true
+    }
+
+    /**
+     * Episode [id] reached its show's outro at [atMs]: it ends here as if it had ended (played, out of Up Next, the
+     * next one starts; the end-of-episode sleep timer stops at this boundary), and Undo is offered.
+     */
+    private fun skipOutro(id: Long, atMs: Long) {
+        val next = if (player.mediaItemCount > 1) player.getMediaItemAt(1).mediaId.toLongOrNull() else null
+        val nextStart = nextSaved?.takeIf { it.first == next }?.second ?: 0
+        val timerStops = sleep.value == SleepTimerState.EndOfEpisode
+        val undo = OutroUndo(
+            serial = ++lastSerial,
+            skipped = id,
+            atMs = atMs,
+            loaded = next ?: id,
+            next = next,
+            nextBeforeMs = nextStart,
+            markedInLoad = markedPlayed,
+            wasPlaying = player.playWhenReady && !timerStops,
+        )
+        // Its played mark before the skip, read in order with the writes the end of the episode makes (finished()).
+        handoff.submit(persistScope) { undo.playedBefore = store.playedNow(id) }
+        offerUndo(undo, SkipKind.Outro, id)
+        skippingOutro = true
+        try {
+            if (next != null) {
+                logPosition(id, atMs, durationForRules() ?: atMs, PositionCause.SkipOutro)
+                if (timerStops) {
+                    cancelSleepTimer()
+                    player.playWhenReady = false
+                }
+                // As at a natural end: finished, logged as the next episode, which starts at its saved position.
+                advancingAfterPause = true
+                player.seekTo(1, nextStart)
+            } else {
+                // The last episode: to its end, where the player stops and the episode is finished (STATE_ENDED).
+                seekWithCause(playerEnd(), PositionCause.SkipOutro)
+            }
+        } finally {
+            skippingOutro = false
+        }
+    }
+
+    private fun playerEnd(): Long = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: player.currentPosition
+
+    private fun offerUndo(undo: PendingUndo, kind: SkipKind, episodeId: Long) {
+        pendingUndo = undo
+        offer.value = SkipOffer(kind, episodeId, undo.serial)
+        handler.postDelayed({ if (pendingUndo?.serial == undo.serial) clearUndo() }, UNDO_MS)
+    }
+
+    private fun clearUndo() {
+        pendingUndo = null
+        offer.value = null
+    }
+
+    /**
+     * Undoes the skip offer [serial] is for, while it is offered ([skipNotice]); anything else is ignored. An intro
+     * skip goes back to 0:00. An outro skip brings the skipped episode back where the skip happened, with its played
+     * mark as it was just before and its position, at the head of Up Next; the episode that had started goes back
+     * to the next place at the position it had before. Playing or paused stays as it is.
+     */
+    fun undoSkip(serial: Long) {
+        val undo = pendingUndo
+        if (undo == null || undo.serial != serial) {
+            store.log("Ignored an Undo of a skip: it is no longer offered")
+            return
+        }
+        clearUndo()
+        when (undo) {
+            is IntroUndo -> if (currentId == undo.episode && player.mediaItemCount > 0) seekWithCause(0, PositionCause.UndoSkip)
+            is OutroUndo -> scope.launch { playlist.withLock { undoOutro(undo) } }
+        }
+    }
+
+    private suspend fun undoOutro(undo: OutroUndo) {
+        if (released) return
+        val id = undo.skipped
+        if (undo.playedBefore == null) handoff.await()
+        val playedBefore = undo.playedBefore ?: undo.markedInLoad
+        if (store.episode(id) == null) {
+            store.log("Can't undo the outro skip of episode $id: it isn't in the library any more")
+            return
+        }
+        if (released) return
+        if (currentId == id && player.mediaItemCount > 0) {
+            // The last episode in Up Next: still loaded, stopped at its end.
+            handoff.submit(persistScope) {
+                if (!playedBefore) store.markUnplayed(id)
+                store.savePosition(id, undo.atMs, null)
+                store.putAtQueueHead(id)
+            }
+            markedPlayed = playedBefore
+            outroKeptFor = id
+            seekWithCause(undo.atMs, PositionCause.UndoSkip)
+            if (undo.wasPlaying) {
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.playWhenReady = true
+            }
+            return
+        }
+        val playing = player.playWhenReady
+        val started = currentId?.takeIf { it == undo.next }
+        // The started episode's position is set back below; it isn't saved from where it is now (load would).
+        holdSavesOf = started
+        try {
+            handoff.submit(persistScope) {
+                if (started != null) store.savePosition(started, undo.nextBeforeMs, null)
+                if (!playedBefore) store.markUnplayed(id)
+                store.savePosition(id, undo.atMs, null)
+                if (started != null) store.putAtQueueHead(started)
+                store.putAtQueueHead(id)
+            }
+            load(id, play = playing, startAtMs = undo.atMs, startCause = PositionCause.UndoSkip, playedMark = playedBefore)
+        } finally {
+            holdSavesOf = null
+        }
+        if (currentId == id) outroKeptFor = id
+    }
+
     // --- Episode boundaries ---
 
     /** [previous] ended (or reached the end-of-episode timer): played, out of the queue. */
@@ -844,6 +1133,8 @@ class PlaybackEngine(
             rebuilding = false
         }
         adopt(newId, null)
+        nextKnown?.takeIf { it.first == newId }?.let { currentKnownMs = it.second }
+        nextKnown = null
         val chosenByController = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
         if (endedNaturally) {
             finished(previous)
@@ -875,6 +1166,9 @@ class PlaybackEngine(
         lastSaveAt = clock.elapsedRealtime()
         updateWakeMode()
         resample()
+        // M2-S3: an episode starting at its beginning skips its intro, now if it plays, else when it starts.
+        armIntro(newId, player.currentPosition)
+        if (player.playWhenReady) maybeSkipIntro()
     }
 
     /**
@@ -910,7 +1204,7 @@ class PlaybackEngine(
 
     private fun persist(on: CoroutineScope = scope): Job? {
         val id = currentId ?: return null
-        if (player.mediaItemCount == 0) return null
+        if (player.mediaItemCount == 0 || id == holdSavesOf) return null
         val position = player.currentPosition
         val duration = durationForRules()
         lastSaveAt = clock.elapsedRealtime()
@@ -993,6 +1287,11 @@ class PlaybackEngine(
                     currentId?.let { logPosition(it, previous.positionMs, player.currentPosition, PositionCause.Unexplained) }
                 }
                 resample()
+                if (previous != null && maybeSkipOutro(previous.positionMs, player.currentPosition)) {
+                    stepSleepTimer(now)
+                    ensureTicking()
+                    return
+                }
                 updateChapter()
                 silence.check(player.currentPosition, renderedAudioBuffers())?.let(::recoverFromSilence)
                 if (now - lastSaveAt >= SAVE_EVERY_MS) {
@@ -1046,6 +1345,8 @@ class PlaybackEngine(
                     scope.launch { switchToFile() }
                 }
             } else if (id != null) {
+                // M2-S3: the episode starts playing; still at its start, it skips its intro (once).
+                maybeSkipIntro()
                 scope.launch { store.appendAction(id, EpisodeActionKind.Play, player.currentPosition, null) }
             }
         }
@@ -1105,6 +1406,8 @@ class PlaybackEngine(
                 when (reason) {
                     Player.DISCONTINUITY_REASON_SEEK -> {
                         logPosition(id, oldPosition.positionMs, newPosition.positionMs, pendingCause ?: PositionCause.Seek)
+                        // Any seek before the episode starts (a seek to 0 too) means it doesn't start from the top.
+                        introArmed = null
                         // A seek (never our own reload, which rebuilds) makes a spot that recovered before worth
                         // reloading again if the sound drops there.
                         silentReloadAt = null
@@ -1207,6 +1510,12 @@ class PlaybackEngine(
 
         /** The longest a load waits for the episode's loudness gain before playing without it (M2-S2). */
         const val LOUDNESS_WAIT_MS = 500L
+
+        /** M2-S3: how long a skip's Undo is offered. */
+        const val UNDO_MS = 10_000L
+
+        /** An episode loaded before this far in counts as starting from the beginning (its intro is skipped). */
+        const val FROM_START_MS = 1_000L
 
         /**
          * Failures of the audio output or the decoder rather than of the bytes read (Media3's 4xxx and 5xxx codes):

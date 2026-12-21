@@ -41,6 +41,7 @@ import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.LoudnessMeasurement
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.ShowSkips
 
 /** [RoomPlaybackStore] over a real library, as the app opens it. */
 @RunWith(AndroidJUnit4::class)
@@ -133,6 +134,37 @@ class RoomPlaybackStoreTest {
         data.start()
         assertNull(withTimeout(30_000) { asked.await() })
     }
+    /** M2-S3: an episode's skips are its show's, as they change; an unknown episode skips nothing. */
+    @Test
+    fun anEpisodesSkipsAreItsShowsAndFollowChanges() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        assertEquals(ShowSkips(), store.skips(id).first())
+        repos.feedSettings.setSkips(feedId, ShowSkips(introSeconds = 45, outroSeconds = 20))
+        assertEquals(ShowSkips(45, 20), withTimeout(10_000) { store.skips(id).first { it.introSeconds == 45 } })
+        assertEquals(ShowSkips(), store.skips(9_999).first())
+    }
+
+    /** M2-S3: Undo of an outro skip takes the played mark off and keeps the position written after it. */
+    @Test
+    fun theUnplayedMarkKeepsThePosition() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        assertFalse(store.playedNow(id))
+        store.markPlayed(id)
+        assertTrue(store.playedNow(id))
+        store.markUnplayed(id)
+        store.savePosition(id, 1_740_000, null)
+        assertFalse(store.playedNow(id))
+        assertEquals(1_740_000L, store.startPosition(id))
+    }
+
     /** M2-S2: the gain follows the measurement, the show's Loudness setting and the global switch. */
     @Test
     fun theLoudnessGainFollowsMeasurementShowAndSwitch() = runBlocking {

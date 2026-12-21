@@ -8,6 +8,7 @@
 
 package us.dikarya.podplayer.ui.show
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,7 @@ import us.dikarya.podplayer.ui.player.speedText
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.feed.notes.RichStyle
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.ShowSkips
 import kotlin.math.roundToInt
 import us.dikarya.podplayer.ui.artwork.Artwork
 import us.dikarya.podplayer.ui.browse.CenteredMessage
@@ -138,6 +140,8 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                 ) {
                     SpeedPicker(state.showSpeed, state.globalSpeed, viewModel::setShowSpeed)
                     LoudnessPicker(state.loudness, viewModel::setLoudness)
+                    SkipPicker(R.string.show_skip_intro, state.skips.introSeconds, viewModel::setIntroSkip)
+                    SkipPicker(R.string.show_skip_outro, state.skips.outroSeconds, viewModel::setOutroSkip)
                     IconButton(onClick = viewModel::refresh) {
                         Icon(painterResource(R.drawable.ic_refresh), contentDescription = stringResource(R.string.action_refresh_show))
                     }
@@ -291,6 +295,43 @@ private fun LoudnessPicker(setting: ShowLoudness, onChange: (ShowLoudness) -> Un
                 DropdownMenuItem(
                     text = { Text(loudnessText(choice)) },
                     leadingIcon = { RadioButton(selected = choice == setting, onClick = null) },
+                    onClick = {
+                        open = false
+                        onChange(choice)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** M2-S3: the choices for a show's intro or outro skip, from none to 5 minutes. */
+private val SKIP_CHOICES = listOf(0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, ShowSkips.MAX_SECONDS)
+
+@Composable
+private fun skipText(seconds: Int): String = when {
+    seconds <= 0 -> stringResource(R.string.skip_off)
+    seconds < 60 -> stringResource(R.string.skip_seconds, seconds)
+    seconds % 60 == 0 -> stringResource(R.string.skip_minutes, seconds / 60)
+    else -> stringResource(R.string.skip_minutes_seconds, seconds / 60, seconds % 60)
+}
+
+/**
+ * M2-S3: a show's intro skip (the start of an episode that starts from the beginning) or outro skip (the episode
+ * counts as ended this long before its end), [label] saying which.
+ */
+@Composable
+private fun SkipPicker(@StringRes label: Int, seconds: Int, onChange: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }) {
+            Text(stringResource(label, skipText(seconds)))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            SKIP_CHOICES.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(skipText(choice)) },
+                    leadingIcon = { RadioButton(selected = choice == seconds, onClick = null) },
                     onClick = {
                         open = false
                         onChange(choice)

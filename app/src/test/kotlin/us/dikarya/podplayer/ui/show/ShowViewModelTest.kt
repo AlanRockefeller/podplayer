@@ -22,6 +22,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.data.repo.KeepAsideResult
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.discover.PreviewOutcome
 import us.dikarya.podplayer.ui.discover.rss
@@ -99,6 +100,24 @@ class ShowViewModelTest {
         assertEquals(ShowLoudness(offsetDb = -3f), env.repos.feedSettings.loudnessNow(feed))
         vm.setLoudness(ShowLoudness(off = true))
         awaitState(vm.state) { it.loudness.off }
+        assertTrue("playback follows the stored setting", env.playback.commands.isEmpty())
+    }
+
+    /** M2-S3: a show skips no intro or outro until set; the setting is stored for the show, held to 0–5 min. */
+    @Test
+    fun theShowsSkipsAreOffUntilSetAndAreStored() = runBlocking {
+        val feed = env.show("Alpha")
+        val vm = ShowViewModel(env.deps, feed)
+        assertEquals(ShowSkips(), awaitState(vm.state) { it.feed != null }.skips)
+        vm.setIntroSkip(30)
+        awaitState(vm.state) { it.skips.introSeconds == 30 }
+        vm.setOutroSkip(90)
+        awaitState(vm.state) { it.skips == ShowSkips(30, 90) }
+        assertEquals(ShowSkips(30, 90), env.repos.feedSettings.skipsNow(feed))
+        vm.setIntroSkip(0)
+        awaitState(vm.state) { it.skips == ShowSkips(0, 90) }
+        vm.setOutroSkip(100_000)
+        awaitState(vm.state) { it.skips == ShowSkips(0, ShowSkips.MAX_SECONDS) }
         assertTrue("playback follows the stored setting", env.playback.commands.isEmpty())
     }
 

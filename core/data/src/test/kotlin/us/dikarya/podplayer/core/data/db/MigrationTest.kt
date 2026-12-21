@@ -37,6 +37,7 @@ import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
+import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.core.model.ShowLoudness
 
 /**
@@ -327,6 +328,21 @@ internal object MigrationSeeds {
                 assertEquals(-19.5, repos.loudness.measurement(10)!!.integratedLufs!!, 0.0)
                 assertEquals("c2.android.mp3.decoder", repos.loudness.measurement(10)!!.decoder)
                 assertEquals(ShowLoudness(off = true, offsetDb = -3f), repos.feedSettings.loudnessNow(1))
+                // Version 10 added intro and outro skips: a migrated show skips nothing, its other settings kept.
+                assertEquals(ShowSkips(), repos.feedSettings.skipsNow(1))
+            },
+        ),
+        10 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO feed_settings (feedId, playbackSpeed, autoDownloadSince, loudnessOff, loudnessOffsetDb, skipIntroSeconds, skipOutroSeconds) " +
+                    "VALUES (1, 1.25, NULL, 0, 3.0, 45, 120)",
+                "INSERT INTO position_log (episodeId, at, fromMs, toMs, cause, streaming) VALUES (10, 5, 0, 45000, 'SkipIntro', 0)",
+            ),
+            check = { repos ->
+                assertEquals(ShowSkips(introSeconds = 45, outroSeconds = 120), repos.feedSettings.skipsNow(1))
+                assertEquals(1.25f, repos.feedSettings.speed(1).first())
+                assertEquals(PositionCause.SkipIntro, repos.logs.positionLog(10).first().single().cause)
             },
         ),
     )

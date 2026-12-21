@@ -18,6 +18,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
@@ -70,8 +73,9 @@ class StarUiTest {
             }
         }
         val star = context.getString(R.string.action_star_episode, "Alpha 1")
-        compose.waitInRealTime { compose.onAllNodesWithContentDescription(star).fetchSemanticsNodes().isNotEmpty() }
-        // At this test's 320 dp the row's buttons sit on their own line under the title (ActionsBeside), below the fold.
+        // At this test's 320 dp the row's buttons sit on their own line under the title (ActionsBeside), below the fold,
+        // and the show's settings above them fill the first screen: scroll the list to the row first.
+        compose.waitInRealTime { runCatching { compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription(star)) }.isSuccess }
         compose.onNodeWithContentDescription(star).performScrollTo().performClick()
 
         compose.waitInRealTime { starred(newest) }

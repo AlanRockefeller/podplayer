@@ -19,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.model.ShowSkips
 
 /**
  * UI2-10 (bug audit): the app-wide client polled the controller every 500 ms for the life of the process, also in
@@ -47,6 +48,26 @@ class PlaybackClientTest {
         client.connect()
         waitUntil { client.state.value.connected }
         idle()
+    }
+
+    /**
+     * M2-S3: a skip's Undo offer reaches our screens with the session's extras (the service puts the engine's offer
+     * there), without starting the position poll, and Undo goes back to the session.
+     */
+    @Test
+    fun theSkipOfferComesWithTheSessionExtrasAndUndoReachesTheSession() {
+        h.store.setSkips(1, ShowSkips(introSeconds = 30))
+        connect()
+        val forward = screens.launch { h.engine.skipNotice.collect { session.setSessionExtras(PlaybackService.skipExtras(it)) } }
+        client.play()
+        waitUntil { client.skipOffer.value != null }
+        assertEquals(h.engine.skipNotice.value, client.skipOffer.value)
+        assertFalse("the offer alone starts no polling", client.polling)
+        client.undoSkip(client.skipOffer.value!!.serial)
+        waitUntil { client.skipOffer.value == null }
+        idle()
+        assertTrue(h.player.currentPosition < 30_000)
+        forward.cancel()
     }
 
     @Test

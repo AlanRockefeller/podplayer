@@ -27,6 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.model.PlaybackSettings
+import us.dikarya.podplayer.core.model.ShowSkips
 
 /** The session is exported, so every other app is treated as hostile (CLAUDE.md "Security"). */
 @RunWith(AndroidJUnit4::class)
@@ -109,6 +110,25 @@ class SessionCallbackTest {
         // Episode 1 was started (42 s) and is left for 2, so it leaves the queue (owner, 2026-11-18).
         assertEquals(listOf(2L), h.store.queue.value)
         assertTrue(h.player.playWhenReady)
+    }
+
+    /** M2-S3: Undo of a skip comes from our own screens only, and names the offer it is for. */
+    @Test
+    fun onlyOurScreensCanUndoASkip() {
+        h.store.add(3)
+        h.store.setSkips(1, ShowSkips(introSeconds = 30))
+        h.engine.playEpisode(3)
+        idle()
+        val serial = h.engine.skipNotice.value!!.serial
+        val args = Bundle().apply { putLong(SessionCallback.Commands.ARG_SERIAL, serial) }
+        val refused = await(callback.onCustomCommand(session, otherApp, SessionCommand(SessionCallback.Commands.UNDO_SKIP, Bundle.EMPTY), args))
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, refused.resultCode)
+        assertTrue(h.player.currentPosition >= 30_000)
+        val done = await(callback.onCustomCommand(session, ownUi, SessionCommand(SessionCallback.Commands.UNDO_SKIP, Bundle.EMPTY), args))
+        idle()
+        assertEquals(SessionResult.RESULT_SUCCESS, done.resultCode)
+        assertTrue(h.player.currentPosition < 30_000)
+        assertNull(h.engine.skipNotice.value)
     }
 
     @Test

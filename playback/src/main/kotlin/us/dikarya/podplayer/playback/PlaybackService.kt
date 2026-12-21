@@ -81,8 +81,12 @@ class PlaybackService : MediaLibraryService() {
         val bufferStats = BufferStatsReporter(player, meter).also { it.start(scope) }
         // One bundle holds every extra: setSessionExtras replaces the whole set.
         scope.launch {
-            engine.sleepTimer.combine(bufferStats.stats) { sleep, stats -> sleepExtras(sleep).apply { stats?.let { putAll(it.toBundle()) } } }
-                .collect { session.setSessionExtras(it) }
+            combine(engine.sleepTimer, bufferStats.stats, engine.skipNotice) { sleep, stats, skip ->
+                sleepExtras(sleep).apply {
+                    stats?.let { putAll(it.toBundle()) }
+                    putAll(skipExtras(skip))
+                }
+            }.collect { session.setSessionExtras(it) }
         }
         this.engine = engine
         this.session = session
@@ -108,6 +112,35 @@ class PlaybackService : MediaLibraryService() {
         const val SLEEP_OFF = 0
         const val SLEEP_MINUTES = 1
         const val SLEEP_END_OF_EPISODE = 2
+
+        /** M2-S3: the skip whose Undo is offered (0: none, 1: intro, 2: outro), its episode and its serial. */
+        const val EXTRA_SKIP_KIND = "skip_kind"
+        const val EXTRA_SKIP_EPISODE = "skip_episode"
+        const val EXTRA_SKIP_SERIAL = "skip_serial"
+        private const val SKIP_NONE = 0
+        private const val SKIP_INTRO = 1
+        private const val SKIP_OUTRO = 2
+
+        /** The skip offer, for our screens, as session extras. */
+        fun skipExtras(offer: SkipOffer?): Bundle = Bundle().apply {
+            if (offer == null) {
+                putInt(EXTRA_SKIP_KIND, SKIP_NONE)
+                return@apply
+            }
+            putInt(EXTRA_SKIP_KIND, if (offer.kind == SkipKind.Intro) SKIP_INTRO else SKIP_OUTRO)
+            putLong(EXTRA_SKIP_EPISODE, offer.episodeId)
+            putLong(EXTRA_SKIP_SERIAL, offer.serial)
+        }
+
+        /** The skip offer in [extras], or null when there is none (or the extras hold something else). */
+        fun skipOfferFrom(extras: Bundle): SkipOffer? {
+            val kind = when (extras.getInt(EXTRA_SKIP_KIND, SKIP_NONE)) {
+                SKIP_INTRO -> SkipKind.Intro
+                SKIP_OUTRO -> SkipKind.Outro
+                else -> return null
+            }
+            return SkipOffer(kind, extras.getLong(EXTRA_SKIP_EPISODE, -1), extras.getLong(EXTRA_SKIP_SERIAL, -1))
+        }
 
         /** The sleep timer, for our screens, as session extras. */
         fun sleepExtras(state: SleepTimerState): Bundle = Bundle().apply {

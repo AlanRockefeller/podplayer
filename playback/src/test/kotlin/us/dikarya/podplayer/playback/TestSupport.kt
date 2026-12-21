@@ -160,7 +160,14 @@ internal class FakePlaybackStore : PlaybackStore {
     val adSkipRecords = mutableListOf<AdSkipRecord>()
     val undoneAdSkips = mutableListOf<Long>()
 
+    /** How many of the next [recordAdSkip] calls fail, as a full or locked database would. */
+    var failAdSkipRecords = 0
+
     override suspend fun recordAdSkip(skip: AdSkipRecord): Long? {
+        if (failAdSkipRecords > 0) {
+            failAdSkipRecords--
+            throw IOException("test: the skip log can't be written")
+        }
         val id = adSkipRecords.size + 1L
         adSkipRecords += skip.copy(id = id)
         return id

@@ -695,6 +695,179 @@ class AdSkipTest {
         assertEquals(1, h.store.adSkipRecords.size)
     }
 
+    /**
+     * Playback that passes the outro's start while the owner holds the seek bar (no skip then) still ends the episode
+     * there once the hold ends: the crossing is measured from the last position the hold didn't suppress (PR #35).
+     */
+    @Test
+    fun theOutroCrossedDuringAScrubHoldIsSkippedOnceTheHoldEnds() {
+        h.store.add(1, durationMs = 60_000, feedId = 1)
+        h.store.add(2, feedId = 2)
+        h.store.setSkips(1, ShowSkips(outroSeconds = 20))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 38_000)
+        idle()
+        h.engine.setScrubbing(true)
+        playUntil(42_000)
+        assertEquals("held: no outro skip yet", "1", h.player.currentMediaItem!!.mediaId)
+        h.engine.setScrubbing(false)
+        playFor(PlaybackEngine.TICK_MS + STEP_MS)
+        assertEquals("ended at the outro once the hold ended", "2", h.player.currentMediaItem!!.mediaId)
+        assertTrue(PositionCause.SkipOutro in causes(1))
+        assertEquals(SkipKind.Outro, offer()!!.kind)
+    }
+
+    /** The scrub's own seek into the outro still plays it, though playback crossed nothing before (PR #35). */
+    @Test
+    fun aScrubReleasedInsideTheOutroPlaysIt() {
+        h.store.add(1, durationMs = 60_000, feedId = 1)
+        h.store.add(2, feedId = 2)
+        h.store.setSkips(1, ShowSkips(outroSeconds = 20))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 30_000)
+        idle()
+        h.engine.setScrubbing(true)
+        playUntil(32_000)
+        // As our seek bar lets go: the seek, then the end of the scrub.
+        h.engine.sessionPlayer.seekTo(45_000)
+        h.engine.setScrubbing(false)
+        playUntil(47_000)
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertFalse(PositionCause.SkipOutro in causes(1))
+    }
+
+    /**
+     * Playback that crossed the outro's start during a hold, then a scrub released inside the outro: the owner's seek
+     * wins, and the outro plays (PR #35).
+     */
+    @Test
+    fun aScrubReleasedInsideTheOutroAfterPlaybackCrossedItDuringTheHoldPlaysIt() {
+        h.store.add(1, durationMs = 60_000, feedId = 1)
+        h.store.add(2, feedId = 2)
+        h.store.setSkips(1, ShowSkips(outroSeconds = 20))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 38_000)
+        idle()
+        h.engine.setScrubbing(true)
+        playUntil(42_000)
+        h.engine.sessionPlayer.seekTo(50_000)
+        h.engine.setScrubbing(false)
+        playUntil(52_000)
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertFalse(PositionCause.SkipOutro in causes(1))
+    }
+
+    /**
+     * Ad breaks have no such gap: a break playback passed entirely during a (renewed) hold has played, and nothing
+     * jumps back to it when the hold ends (PR #35).
+     */
+    @Test
+    fun aBreakPassedDuringAScrubHoldIsNotSkippedAfterwards() {
+        twoBreaks()
+        h.engine.playEpisode(1, startAtMs = 597_000)
+        idle()
+        h.engine.setScrubbing(true)
+        playUntil(620_000)
+        h.engine.setScrubbing(true)
+        playUntil(645_000)
+        h.engine.setScrubbing(true)
+        playUntil(662_000)
+        h.engine.setScrubbing(false)
+        playFor(1_000)
+        assertTrue(adSkips(1).isEmpty())
+        assertTrue("played on: ${at()}", at() in 662_000..664_000)
+    }
+
+    /**
+     * An ending skip made inside a player callback: Play on an episode paused in its first seconds, inside a break that
+     * runs into its outro, after Auto-skip was turned on there. Media3 reports the move to the next episode only after
+     * that callback; the next episode's pre-roll skip still joins the ending skip's single Undo, which puts both back
+     * (PR #35).
+     */
+    @Test
+    fun anEndingSkipMadeInsideAPlayerCallbackKeepsItsUndoOverTheNextPreRoll() {
+        h.store.add(1, durationMs = 120_000, feedId = 1)
+        h.store.add(2, durationMs = 1_200_000, feedId = 2)
+        h.store.setChapters(1, listOf(Chapter(0, title = "Ad"), Chapter(90_000, title = "Show")))
+        h.store.setSkips(1, ShowSkips(outroSeconds = 30))
+        h.store.setChapters(2, listOf(Chapter(0, title = "Sponsor"), Chapter(30_000, title = "Show")))
+        auto(feedId = 2)
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        playUntil(1_000)
+        h.engine.sessionPlayer.pause()
+        idle()
+        // Turned on while paused in the first seconds: the break there is skipped when playback starts.
+        auto(feedId = 1)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        // Play arrives as a player callback (onPlayWhenReadyChanged), which makes the ending skip.
+        h.engine.sessionPlayer.play()
+        idle()
+        assertEquals("2", h.player.currentMediaItem!!.mediaId)
+        assertTrue("episode 2 after its pre-roll: ${at()}", at() in 30_000..30_300)
+        assertEquals(2, h.store.adSkipRecords.size)
+        val offered = offer()!!
+        assertEquals("one offer, the ending skip's", 1L, offered.episodeId)
+        assertEquals(SkipKind.Ad, offered.kind)
+        h.engine.undoSkip(offered.serial)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertEquals("back at the break's start", 0L, at())
+        assertEquals("both records show the Undo", h.store.adSkipRecords.map { it.id }.toSet(), h.store.undoneAdSkips.toSet())
+    }
+
+    /**
+     * A skip whose record can't be written is still made and offered (playback unchanged); the record is kept and
+     * written by the next write, with its Undo, so Settings › Logs › Skips still lists it (PR #35).
+     */
+    @Test
+    fun aSkipWhoseRecordFailsIsRecordedByALaterWriteWithItsUndo() {
+        twoBreaks()
+        h.store.failAdSkipRecords = 1
+        h.engine.playEpisode(1, startAtMs = 295_000)
+        playUntil(392_000)
+        assertEquals(392_000L, adSkips(1).single().toMs)
+        val offered = offer()!!
+        assertEquals(SkipKind.Ad, offered.kind)
+        assertTrue(h.store.adSkipRecords.isEmpty())
+        assertTrue(h.store.logLines.toString(), h.store.logLines.any { "wasn't recorded" in it })
+        h.engine.undoSkip(offered.serial)
+        idle()
+        assertEquals(300_000L, at())
+        // The Undo's jump saves the position; that write stores the kept record, then its Undo.
+        val record = h.store.adSkipRecords.single()
+        assertEquals(300_000L to 392_000L, record.startMs to record.endMs)
+        assertEquals(AdSkipTrigger.Auto, record.trigger)
+        assertEquals(listOf(record.id), h.store.undoneAdSkips)
+    }
+
+    /** Records that keep failing are kept up to a limit; the oldest beyond it are dropped, and the log says so. */
+    @Test
+    fun failedSkipRecordsAreKeptUpToALimit() {
+        twoBreaks(mode = AdSkipMode.SkipButton)
+        h.store.failAdSkipRecords = Int.MAX_VALUE
+        val skips = PlaybackEngine.MAX_UNRECORDED_AD_SKIPS + 3
+        repeat(skips) {
+            h.engine.sessionPlayer.seekTo(301_000)
+            idle()
+            h.engine.skipAdBreak(1, 300_000)
+            idle()
+        }
+        assertEquals(skips, adSkips(1).size)
+        assertTrue(h.store.adSkipRecords.isEmpty())
+        assertTrue(h.store.logLines.toString(), h.store.logLines.any { "dropped" in it })
+        h.store.failAdSkipRecords = 0
+        h.engine.sessionPlayer.seekTo(320_000)
+        idle()
+        assertEquals(PlaybackEngine.MAX_UNRECORDED_AD_SKIPS, h.store.adSkipRecords.size)
+        assertTrue(h.store.adSkipRecords.all { it.trigger == AdSkipTrigger.Button })
+    }
+
     /** Stored chapters past every chapter limit (a restored backup) plan no breaks, quickly, and the log says why. */
     @Test
     fun storedChaptersPastTheLimitPlanNoBreaks() {

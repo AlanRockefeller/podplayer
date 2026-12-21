@@ -201,6 +201,29 @@ M2.md's gate ("no skip removes real content without the owner noticing"). Every 
   - CI on the review-fix commit failed `ChapterPlaybackTest.aChapterJumpWorksInEveryStateAndIsLoggedAsAChapterJump`
     (Playing: 13.2 s read after a jump to 12 s; M2-S1's test, on Media3's auto-advancing clock, not listed as flaky).
     The whole class now runs on `manualClock`, so nothing plays between the jump and the check.
+  - Second CodeRabbit pass (on the first review-fix commit), each test seen failing first for the finding's reason:
+    - Outro across a scrub hold: the tick stored the new position while the hold suppressed the outro check, so
+      playback that passed the outro's start during a hold lost the skip for good. The engine now keeps the position
+      of the last tick the hold didn't suppress and checks the crossing from it once the hold ends; any jump (the
+      owner's scrub landing in the outro, which then plays) and loading another episode clear it. Ad breaks have no
+      such gap (a break is skipped by where playback is, not by a crossing: one still playing when the hold ends is
+      skipped then, one passed during the hold has played), so they are unchanged. Tests: `AdSkipTest`
+      `theOutroCrossedDuringAScrubHoldIsSkippedOnceTheHoldEnds`, `aScrubReleasedInsideTheOutroPlaysIt`,
+      `aScrubReleasedInsideTheOutroAfterPlaybackCrossedItDuringTheHoldPlaysIt`,
+      `aBreakPassedDuringAScrubHoldIsNotSkippedAfterwards`.
+    - An ending skip made inside a player callback (Play on an episode paused in its first seconds inside a break
+      that runs into its outro, after Auto-skip was turned on there): Media3 reports the move to the next episode only
+      after that callback, and `skipOutro`'s `finally` had already cleared `movingUndo` and `skippingOutro`, so
+      the next episode's pre-roll replaced the ending skip's Undo. Both now stay until the move's transition is
+      handled (`onTransition` ends the move; loading another episode ends a stale one); a move reported at once
+      inside `seekTo` works as before. Test: `AdSkipTest.anEndingSkipMadeInsideAPlayerCallbackKeepsItsUndoOverTheNextPreRoll`.
+    - A skip whose record can't be written (an exception, or no library) is still made and offered as before; its
+      record is kept in memory (at most `MAX_UNRECORDED_AD_SKIPS`, 20, oldest dropped with a log line) and written,
+      in order, by the next write of a skip record, an Undo or a position (every 10 s while playing, and on pause,
+      seek and release); an Undo that comes first is written with it. A record written on a later try carries the
+      time it was written (the repository stamps rows itself). Records still waiting when the process dies are lost.
+      The "Later" line about this is gone. Tests: `AdSkipTest` `aSkipWhoseRecordFailsIsRecordedByALaterWriteWithItsUndo`,
+      `failedSkipRecordsAreKeptUpToALimit`.
 
 ### M2-S4 Inbox on Home (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Owner (2026-12-20): no separate
@@ -3291,8 +3314,6 @@ Result:
   - An outro (or ad-to-the-end) Undo accepted while a Play of another episode is loading under the playlist lock
     still runs after it and loads the skipped episode over the owner's choice (true of outro Undo since M2-S3). Undo
     should check that the episode it was offered for is still the loaded one when it commits.
-  - A skip whose record insert fails is still made and offered for Undo, with no row in Settings › Logs › Skips and no
-    retry; either retry the insert or call the Skips log best-effort in SPEC.
   - Unverified: a pre-roll skip made on a placeholder timeline, before Media3 knows whether the stream can seek, could
     be recorded and offered as "Skipped" while an unseekable stream plays it from 0:00. Defer the pre-roll check to the
     real timeline if a phone check shows it.

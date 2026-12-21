@@ -100,6 +100,13 @@ interface PlaybackControls {
     fun sleepAtEndOfEpisode()
 
     fun cancelSleepTimer()
+
+    /** M2-S1: jumps to [startMs] in [episodeId]; the session ignores it unless that episode is loaded. */
+    fun jumpToChapter(episodeId: Long, startMs: Long)
+
+    fun nextChapter(episodeId: Long)
+
+    fun previousChapter(episodeId: Long)
 }
 
 /**
@@ -227,6 +234,19 @@ class PlaybackClient(
     override fun sleepAtEndOfEpisode() = custom(SessionCallback.Commands.SLEEP_END_OF_EPISODE) {}
 
     override fun cancelSleepTimer() = custom(SessionCallback.Commands.SLEEP_CANCEL) {}
+
+    override fun jumpToChapter(episodeId: Long, startMs: Long) = custom(SessionCallback.Commands.JUMP_TO_CHAPTER) {
+        putLong(SessionCallback.Commands.ARG_EPISODE_ID, episodeId)
+        putLong(SessionCallback.Commands.ARG_START_MS, startMs)
+    }
+
+    override fun nextChapter(episodeId: Long) = custom(SessionCallback.Commands.NEXT_CHAPTER) {
+        putLong(SessionCallback.Commands.ARG_EPISODE_ID, episodeId)
+    }
+
+    override fun previousChapter(episodeId: Long) = custom(SessionCallback.Commands.PREVIOUS_CHAPTER) {
+        putLong(SessionCallback.Commands.ARG_EPISODE_ID, episodeId)
+    }
 
     private fun custom(action: String, args: Bundle.() -> Unit) {
         controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle().apply(args))

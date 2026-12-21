@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.robolectric.Shadows.shadowOf
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
@@ -211,6 +212,22 @@ internal class FakePlaybackStore : PlaybackStore {
 
     override fun log(message: String) {
         logLines += message
+    }
+
+    /** Each episode's chapters (M2-S1), as the store would emit them. */
+    private val chapterFlows = mutableMapOf<Long, MutableStateFlow<List<Chapter>>>()
+
+    /** Episode ids [loadChapters] was called for, in order. */
+    val chapterLoads = mutableListOf<Long>()
+
+    fun setChapters(id: Long, chapters: List<Chapter>) {
+        chapterFlows.getOrPut(id) { MutableStateFlow(emptyList()) }.value = chapters
+    }
+
+    override fun chapters(id: Long): Flow<List<Chapter>> = chapterFlows.getOrPut(id) { MutableStateFlow(emptyList()) }
+
+    override suspend fun loadChapters(id: Long) {
+        chapterLoads += id
     }
 }
 

@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterList
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -220,6 +222,9 @@ class PlaybackEngine(
 
     private class Sample(val positionMs: Long, val at: Long, val speed: Float)
 
+    /** The loaded episode's chapters (M2-S1), sorted by start; empty when it has none or nothing is loaded. */
+    private var chapters: List<Chapter> = emptyList()
+
     fun start() {
         check(!started) { "start() once" }
         started = true
@@ -239,6 +244,19 @@ class PlaybackEngine(
                 if (id != null) {
                     store.episodeExists(id).first { !it }
                     scope.launch { reconcile() }
+                }
+            }
+        }
+        // M2-S1: the loaded episode's chapters, loaded when it loads (never the next one's: no bulk fetches).
+        scope.launch {
+            loaded.collectLatest { id ->
+                chapters = emptyList()
+                updateChapter()
+                if (id == null) return@collectLatest
+                launch { store.loadChapters(id) }
+                store.chapters(id).collect { list ->
+                    chapters = list
+                    updateChapter()
                 }
             }
         }
@@ -307,6 +325,44 @@ class PlaybackEngine(
         val reported = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
         val known = currentKnownMs?.takeIf { it > 0 }
         return if (reported != null && known != null) maxOf(reported, known) else reported ?: known
+    }
+
+    // --- Chapters (M2-S1). From our screens only; a list or button for another episode than the loaded one does nothing.
+
+    /** Jumps to [startMs] in episode [episodeId]. Valid in every player state; logged with cause Chapter. */
+    fun jumpToChapter(episodeId: Long, startMs: Long) {
+        if (!isLoaded(episodeId, "jump to a chapter")) return
+        seekWithCause(clampToDuration(startMs.coerceAtLeast(0)), PositionCause.Chapter)
+    }
+
+    /** The next listed chapter of [episodeId], if there is one after the position. */
+    fun nextChapter(episodeId: Long) {
+        if (!isLoaded(episodeId, "go to the next chapter")) return
+        val next = ChapterList.next(chapters, player.currentPosition, durationForRules()) ?: return
+        seekWithCause(next.startMs, PositionCause.Chapter)
+    }
+
+    /** The start of the current chapter, or the one before when just past a start ([ChapterList.previous]). */
+    fun previousChapter(episodeId: Long) {
+        if (!isLoaded(episodeId, "go to the previous chapter")) return
+        val previous = ChapterList.previous(chapters, player.currentPosition, durationForRules()) ?: return
+        seekWithCause(previous.startMs, PositionCause.Chapter)
+    }
+
+    private fun isLoaded(episodeId: Long, what: String): Boolean {
+        if (episodeId == currentId && player.mediaItemCount > 0) return true
+        store.log("Ignored a request to $what of episode $episodeId: it isn't the one loaded")
+        return false
+    }
+
+    /** Shows the current chapter's title in the session's metadata (notification, lock screen, car). */
+    private fun updateChapter() {
+        val title = if (chapters.isEmpty() || player.mediaItemCount == 0) {
+            null
+        } else {
+            ChapterList.current(chapters, player.currentPosition, durationForRules())?.title
+        }
+        sessionPlayer.showChapter(title)
     }
 
     fun skipBack() {
@@ -871,6 +927,7 @@ class PlaybackEngine(
                     currentId?.let { logPosition(it, previous.positionMs, player.currentPosition, PositionCause.Unexplained) }
                 }
                 resample()
+                updateChapter()
                 silence.check(player.currentPosition, renderedAudioBuffers())?.let(::recoverFromSilence)
                 if (now - lastSaveAt >= SAVE_EVERY_MS) {
                     persist()
@@ -996,6 +1053,7 @@ class PlaybackEngine(
             }
             pendingCause = null
             resample()
+            updateChapter()
         }
 
         override fun onPlayerError(error: PlaybackException) {

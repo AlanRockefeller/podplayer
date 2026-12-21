@@ -11,6 +11,8 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
@@ -147,4 +149,13 @@ interface PlaybackStore {
 
     /** A line for the app log. Callers never put URLs here unredacted. */
     fun log(message: String)
+
+    /** The chapters the player uses for [id] (M2-S1), sorted by start, as they change. */
+    fun chapters(id: Long): Flow<List<Chapter>> = flowOf(emptyList())
+
+    /**
+     * Loads [id]'s chapters if due: the feed's chapters file through the gate, the download's own. Called for the
+     * loaded episode only, never for the one waiting next (no bulk fetches).
+     */
+    suspend fun loadChapters(id: Long) = Unit
 }

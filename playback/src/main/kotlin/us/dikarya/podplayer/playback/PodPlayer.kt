@@ -13,6 +13,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.lang.reflect.InvocationHandler
@@ -32,6 +33,8 @@ import java.util.IdentityHashMap
  * - the playlist is a projection of the database queue (CLAUDE.md): a controller's additions go to the queue, and
  *   its other edits (clear, remove, replace, or setting an empty list) are ignored, so they can never end, skip or
  *   unload the episode (PLAY-1).
+ * - the now-playing metadata (notification, lock screen, car) carries the current chapter's title as its second
+ *   line (M2-S1); the item's own metadata, which our screens read, stays the episode's.
  */
 class PodPlayer internal constructor(private val exo: ExoPlayer, private val engine: PlaybackEngine) : ForwardingPlayer(exo) {
     override fun play() = engine.requestPlay()
@@ -132,6 +135,27 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
 
     override fun getShuffleModeEnabled(): Boolean = false
 
+    /** The current chapter's title, shown under the episode title (M2-S1); null: the show's name, as without chapters. */
+    private var chapterTitle: String? = null
+
+    /**
+     * Shows [title] as the current chapter. Only the session's metadata changes, so the item and its audio are
+     * untouched (no glitch). Main thread.
+     */
+    internal fun showChapter(title: String?) {
+        if (title == chapterTitle) return
+        chapterTitle = title
+        val metadata = mediaMetadata
+        wrappers.keys.toList().forEach { it.onMediaMetadataChanged(metadata) }
+    }
+
+    override fun getMediaMetadata(): MediaMetadata = withChapter(exo.mediaMetadata)
+
+    private fun withChapter(metadata: MediaMetadata): MediaMetadata {
+        val title = chapterTitle ?: return metadata
+        return metadata.buildUpon().setArtist(title).setSubtitle(title).build()
+    }
+
     override fun getAvailableCommands(): Player.Commands = ours(exo.availableCommands)
 
     override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
@@ -157,7 +181,8 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
     }
 
     /**
-     * [listener], hearing every event, with available commands as [getAvailableCommands] reports them. A proxy, not
+     * [listener], hearing every event, with available commands and metadata as [getAvailableCommands] and
+     * [getMediaMetadata] report them. A proxy, not
      * Kotlin's `by`: every Player.Listener method is a Java default method, and `by` forwards none of those.
      */
     private fun withOurCommands(listener: Player.Listener): Player.Listener =
@@ -170,6 +195,7 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
             "hashCode" -> System.identityHashCode(proxy)
             "toString" -> "PodPlayer listener for $listener"
             "onAvailableCommandsChanged" -> listener.onAvailableCommandsChanged(ours(args!![0] as Player.Commands))
+            "onMediaMetadataChanged" -> listener.onMediaMetadataChanged(withChapter(args!![0] as MediaMetadata))
             else -> try {
                 method.invoke(listener, *(args ?: emptyArray()))
             } catch (e: InvocationTargetException) {

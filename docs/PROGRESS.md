@@ -3077,7 +3077,7 @@ Result:
   `SessionCallbackTest.onlyOurScreensCanUndoASkip` (position not below 30 s right after Undo; passes locally) and
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
-  the database). `main` has had `ShareIntoAppUiTest` fail the same way before.
+  the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet
   to see what was dismissed or to put one back in New episodes once its Undo bar is gone. Its show page still lists
   it, and it can be played from there, but it can't be returned to New episodes from that page. Auto-download still

@@ -2981,8 +2981,6 @@ Result:
 - `itunes:new-feed-url` (a feed that moved without a 301) is not in SPEC §4's field list and isn't parsed yet.
 - RSS 1.0 (RDF) feeds, Atom `xml:base` relative URLs, and `feed://`/`pcast://` URLs in OPML and Discover
   (convert to https?) if a real subscription needs them.
-- Flaky on CI: `ShareIntoAppUiTest > aListSharedWhileTheAppIsOpenOpensTheImporterFilledIn` (AssertionError at
-  `ShareIntoAppUiTest.kt:66`; twice on #31, once on a docs-only PR; older than M2-S1, left unchanged in #31).
 
 ## Known issues
 <!-- Bugs found but not yet fixed, with how to reproduce. -->

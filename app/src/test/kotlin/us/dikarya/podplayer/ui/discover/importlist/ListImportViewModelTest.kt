@@ -8,6 +8,7 @@ package us.dikarya.podplayer.ui.discover.importlist
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
@@ -25,6 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.data.repo.MoveResult
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
@@ -385,6 +387,18 @@ class ListImportViewModelTest {
         val vm = ListImportViewModel(env.deps)
         assertEquals("Gardening", awaitState(vm.state) { it.text.isNotEmpty() }.text)
         assertNull(env.deps.sharedText.value)
+    }
+
+    @Test
+    fun theSharedTextShowsAtOnceNotAfterTheLibraryAnswers() {
+        // ShareIntoAppUiTest failed on CI: the importer opened with an empty field. Its state waited for the
+        // subscribed-address query (Room, on its own thread) before showing the text it already held.
+        env.deps.sharedText.value = "Gardening"
+        val vm = ListImportViewModel(env.deps)
+        assertEquals("Gardening", vm.state.value.text)
+        vm.onTextChange("Gardening\nThe Daily")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Gardening\nThe Daily", vm.state.value.text)
     }
 
     @Test

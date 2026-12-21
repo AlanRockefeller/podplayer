@@ -20,10 +20,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.AdBreaks
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSpan
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterList
 import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.playback.BufferStats
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.playback.SleepUi
@@ -67,6 +71,13 @@ data class PlayerUiState(
     val currentChapter: Chapter? = null,
     /** Where chapters start on the seek bar (every chapter inside the episode, after 0). */
     val chapterMarks: List<Long> = emptyList(),
+    /**
+     * M2-S5: the ad breaks the session would skip (or offer to), drawn on the seek bar: the same rule over the same
+     * chapters, length and settings as the session's. Empty while ad skipping is off for this show.
+     */
+    val adBands: List<AdSpan> = emptyList(),
+    /** M2-S5: the break playing now that "Skip ad" skips, from the session. */
+    val adBreak: AdBreakNotice? = null,
 ) {
     val remainingMs: Long? get() = durationMs?.let { (it - positionMs).coerceAtLeast(0) }
 
@@ -89,7 +100,12 @@ fun availableFraction(positionMs: Long, bufferedMs: Long, durationMs: Long?, dow
 class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
     val actions = EpisodeActions(deps, viewModelScope)
 
-    private class Library(val item: EpisodeItem?, val showSpeed: Float?, val chapters: List<Chapter> = emptyList())
+    private class Library(
+        val item: EpisodeItem?,
+        val showSpeed: Float?,
+        val chapters: List<Chapter> = emptyList(),
+        val adSkip: AdSkipConfig = AdSkipConfig(),
+    )
 
     private fun library(repos: Repositories, id: Long?): Flow<Library> {
         if (id == null) return flowOf(Library(null, null))
@@ -105,6 +121,9 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
                 // The playback fields are filled in below from the live session state.
                 Library(EpisodeItem.of(episode, feed, record, media, queued, PlaybackUiState(episodeId = id)), showSpeed)
             }.combine(repos.chapters.chosen(id)) { library, chapters -> Library(library.item, library.showSpeed, chapters) }
+                .combine(combine(repos.feedSettings.adSkipMode(episode.feedId), deps.settings.adSkip) { show, global -> global.configFor(show) }) { library, adSkip ->
+                    Library(library.item, library.showSpeed, library.chapters, adSkip)
+                }
         }
     }
 
@@ -119,10 +138,12 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
         } else {
             deps.playback.state.map { it.episodeId }.distinctUntilChanged().flatMapLatest { library(repos, it) }
         }
-        combine(deps.playback.state, lib, deps.settings.playback) { playback, library, settings -> build(playback, library, settings) }
+        combine(deps.playback.state, lib, deps.settings.playback, deps.playback.adBreak) { playback, library, settings, ad ->
+            build(playback, library, settings, ad)
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), PlayerUiState())
 
-    private fun build(playback: PlaybackUiState, library: Library, settings: PlaybackSettings): PlayerUiState {
+    private fun build(playback: PlaybackUiState, library: Library, settings: PlaybackSettings, ad: AdBreakNotice?): PlayerUiState {
         val id = playback.episodeId
         // A player that stopped on an error keeps playWhenReady; it isn't playing (UI2-4).
         val playing = playback.playWhenReady && !playback.failed
@@ -161,6 +182,8 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             chapters = ChapterList.listed(chapters, rulesMs),
             currentChapter = ChapterList.current(chapters, playback.positionMs, rulesMs),
             chapterMarks = ChapterList.marks(chapters, rulesMs),
+            adBands = AdBreaks.plan(chapters, rulesMs, library.adSkip),
+            adBreak = ad?.takeIf { it.episodeId == id },
         )
     }
 
@@ -224,6 +247,12 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
     fun previousChapter() {
         state.value.episodeId?.let(deps.playback::previousChapter)
     }
+
+    /** M2-S5: skips the break the button was drawn for; the session ignores it once playback has left that break. */
+    fun skipAd(notice: AdBreakNotice) = deps.playback.skipAdBreak(notice.episodeId, notice.startMs)
+
+    /** M2-S5: the seek bar is being dragged, or was let go: the session skips nothing meanwhile. */
+    fun setScrubbing(active: Boolean) = deps.playback.setScrubbing(active)
 
     fun sleepAfter(minutes: Int) = deps.playback.sleepAfterMinutes(minutes)
 

@@ -37,6 +37,12 @@ import us.dikarya.podplayer.core.feed.FeedFormat
 import us.dikarya.podplayer.core.feed.ParsedEnclosure
 import us.dikarya.podplayer.core.feed.ParsedEpisode
 import us.dikarya.podplayer.core.feed.ParsedFeed
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipRecord
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.LoudnessMeasurement
 import us.dikarya.podplayer.core.model.MediaFile
@@ -146,6 +152,34 @@ class RoomPlaybackStoreTest {
         repos.feedSettings.setSkips(feedId, ShowSkips(introSeconds = 45, outroSeconds = 20))
         assertEquals(ShowSkips(45, 20), withTimeout(10_000) { store.skips(id).first { it.introSeconds == 45 } })
         assertEquals(ShowSkips(), store.skips(9_999).first())
+    }
+
+    /**
+     * M2-S5: an episode's ad skipping is its show's mode (else the global default) with the global categories, as they
+     * change; an unknown episode is Off. Skips are recorded and an Undo marked.
+     */
+    @Test
+    fun anEpisodesAdSkippingIsItsShowsModeOrTheDefaultAndSkipsAreRecorded() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        assertEquals(AdSkipConfig(), store.adSkip(id).first())
+        data.settings.setAdSkipDefaultMode(AdSkipMode.SkipButton)
+        data.settings.setAdSkipCategory(BreakCategory.CreatorAppeal, true)
+        val defaults = withTimeout(10_000) { store.adSkip(id).first { it.mode == AdSkipMode.SkipButton } }
+        assertEquals(setOf(BreakCategory.PaidAd, BreakCategory.CrossPromo, BreakCategory.CreatorAppeal), defaults.categories)
+        repos.feedSettings.setAdSkipMode(feedId, AdSkipMode.Off)
+        assertEquals(AdSkipMode.Off, withTimeout(10_000) { store.adSkip(id).first { it.mode == AdSkipMode.Off } }.mode)
+        assertEquals(AdSkipConfig(), store.adSkip(9_999).first())
+        val recordId = store.recordAdSkip(
+            AdSkipRecord(episodeId = id, at = 0, startMs = 0, endMs = 30_000, category = BreakCategory.PaidAd, source = BreakSource.Chapter, trigger = AdSkipTrigger.Auto),
+        )!!
+        store.markAdSkipUndone(recordId)
+        val logged = repos.logs.adSkips(10).first().single()
+        assertEquals(recordId, logged.id)
+        assertTrue(logged.undoneAt != null)
     }
 
     /** M2-S3: Undo of an outro skip takes the played mark off and keeps the position written after it. */

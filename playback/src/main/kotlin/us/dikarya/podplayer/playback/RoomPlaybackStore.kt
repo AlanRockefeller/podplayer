@@ -19,6 +19,8 @@ import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.core.data.DataLayer
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
@@ -196,6 +198,19 @@ class RoomPlaybackStore(
         val repos = repos() ?: return@flow emit(ShowSkips())
         val feedId = repos.episodes.get(id)?.feedId ?: return@flow emit(ShowSkips())
         emitAll(repos.feedSettings.skips(feedId))
+    }
+
+    override fun adSkip(id: Long): Flow<AdSkipConfig> = flow {
+        val repos = repos() ?: return@flow emit(AdSkipConfig())
+        val feedId = repos.episodes.get(id)?.feedId ?: return@flow emit(AdSkipConfig())
+        val config = combine(repos.feedSettings.adSkipMode(feedId), data.settings.adSkip) { show, global -> global.configFor(show) }
+        emitAll(config.distinctUntilChanged())
+    }
+
+    override suspend fun recordAdSkip(skip: AdSkipRecord): Long? = repos()?.logs?.addAdSkip(skip)
+
+    override suspend fun markAdSkipUndone(recordId: Long) {
+        repos()?.logs?.markAdSkipUndone(recordId)
     }
 
     private companion object {

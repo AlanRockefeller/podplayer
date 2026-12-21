@@ -49,6 +49,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.dikarya.podplayer.R
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipSettings
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.ui.show.adSkipModeText
 import us.dikarya.podplayer.core.data.settings.ThemeMode
 import us.dikarya.podplayer.ui.notes.openLink
 import us.dikarya.podplayer.ui.player.ChoiceRow
@@ -162,6 +166,7 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         checked = state.levelLoudness,
         onChange = viewModel::setLevelLoudness,
     )
+    AdSkipSettingsGroup(state.adSkip, viewModel)
     AutoPlayDevices(state.bluetoothDevices, viewModel::setIgnoreAutoPlay)
 }
 
@@ -194,6 +199,35 @@ private fun AutoPlayDevices(devices: List<BluetoothDeviceUi>, onChange: (String,
             Checkbox(checked = device.ignoreAutoPlay, onCheckedChange = null)
             Text(device.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         }
+    }
+}
+
+/** M2-S5: the default ad-skip mode for every show, and which kinds of marked breaks count. */
+@Composable
+private fun AdSkipSettingsGroup(adSkip: AdSkipSettings, viewModel: SettingsViewModel) {
+    SubHeading(R.string.settings_ad_skip)
+    ChoiceSetting(
+        title = R.string.settings_ad_skip_default_mode,
+        body = stringResource(R.string.settings_ad_skip_body),
+        value = adSkipModeText(adSkip.defaultMode),
+        choices = AdSkipMode.entries,
+        selected = adSkip.defaultMode,
+        label = { adSkipModeText(it) },
+        onPick = viewModel::setAdSkipDefaultMode,
+    )
+    BreakCategory.entries.forEach { category ->
+        val (title, body) = when (category) {
+            BreakCategory.PaidAd -> R.string.settings_ad_category_paid to R.string.settings_ad_category_paid_body
+            BreakCategory.CrossPromo -> R.string.settings_ad_category_promo to R.string.settings_ad_category_promo_body
+            BreakCategory.CreatorAppeal -> R.string.settings_ad_category_appeal to R.string.settings_ad_category_appeal_body
+            BreakCategory.IntroOutro -> R.string.settings_ad_category_intro_outro to R.string.settings_ad_category_intro_outro_body
+        }
+        SwitchSetting(
+            title = title,
+            body = stringResource(body),
+            checked = category in adSkip.categories,
+            onChange = { viewModel.setAdSkipCategory(category, it) },
+        )
     }
 }
 

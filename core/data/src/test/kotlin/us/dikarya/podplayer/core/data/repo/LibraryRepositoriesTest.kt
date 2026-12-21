@@ -36,6 +36,11 @@ import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.core.model.PositionChange
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipRecord
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakSource
 
 /** Queue, playback records, per-show settings, episode actions, media files and the two DB logs. */
 @RunWith(AndroidJUnit4::class)
@@ -204,6 +209,55 @@ class LibraryRepositoriesTest {
         repos.feedSettings.updateSkips(9_999) { ShowSkips(30, 30) }
         assertEquals("no show, nothing stored", ShowSkips(), repos.feedSettings.skipsNow(9_999))
         assertNull(db.feedSettings().get(9_999))
+    }
+
+    /** M2-S5: a show's ad-skip mode; null (no row, or never set) is the global default. */
+    @Test
+    fun perShowAdSkipModeIsStoredWithNullForTheDefault() = runBlocking {
+        assertNull(repos.feedSettings.adSkipMode(feedId).first())
+        repos.feedSettings.setSkips(feedId, ShowSkips(introSeconds = 30))
+        repos.feedSettings.setAdSkipMode(feedId, AdSkipMode.AutoSkip)
+        assertEquals(AdSkipMode.AutoSkip, repos.feedSettings.adSkipModeNow(feedId))
+        assertEquals(AdSkipMode.AutoSkip, repos.feedSettings.adSkipMode(feedId).first())
+        assertEquals("the other settings are untouched", ShowSkips(introSeconds = 30), repos.feedSettings.skipsNow(feedId))
+        repos.feedSettings.setAdSkipMode(feedId, AdSkipMode.Off)
+        assertEquals("Off for this show is its own choice, not the default", AdSkipMode.Off, repos.feedSettings.adSkipModeNow(feedId))
+        repos.feedSettings.setAdSkipMode(feedId, null)
+        assertNull(repos.feedSettings.adSkipModeNow(feedId))
+        repos.feedSettings.setAdSkipMode(9_999, AdSkipMode.AutoSkip)
+        assertNull("no show, nothing stored", db.feedSettings().get(9_999))
+    }
+
+    /** M2-S5: every ad skip is recorded with its episode, place and source, so Settings › Logs can list it. */
+    @Test
+    fun adSkipsAreRecordedNewestFirstAndAnUndoIsMarked() = runBlocking {
+        val first = repos.logs.addAdSkip(AdSkipRecord(episodeId = ids[0], at = 0, startMs = 300_000, endMs = 392_000, category = BreakCategory.PaidAd, source = BreakSource.Chapter, trigger = AdSkipTrigger.Auto))
+        clock.advance(1_000)
+        val second = repos.logs.addAdSkip(AdSkipRecord(episodeId = ids[1], at = 0, startMs = 0, endMs = 30_000, category = BreakCategory.CrossPromo, source = BreakSource.Chapter, trigger = AdSkipTrigger.Button))
+        val log = repos.logs.adSkips(10).first()
+        assertEquals(listOf(second, first), log.map { it.id })
+        assertEquals("the clock stamps the row", clock.now, log.first().at)
+        assertEquals(AdSkipTrigger.Button, log.first().trigger)
+        assertEquals(300_000L to 392_000L, log.last().startMs to log.last().endMs)
+        assertNull(log.last().undoneAt)
+        clock.advance(500)
+        repos.logs.markAdSkipUndone(first)
+        val undoneAt = clock.now
+        clock.advance(500)
+        repos.logs.markAdSkipUndone(first)
+        assertEquals("the first Undo's time stays", undoneAt, repos.logs.adSkips(10).first().last().undoneAt)
+        repos.logs.markAdSkipUndone(9_999)
+        assertNull(repos.logs.adSkips(10).first().first().undoneAt)
+    }
+
+    @Test
+    fun theAdSkipLogIsCappedAndOutlivesAnUnsubscribe() = runBlocking {
+        repeat(LogRepository.KEEP_ROWS + 20) {
+            repos.logs.addAdSkip(AdSkipRecord(episodeId = ids[2], at = 0, startMs = it * 1_000L, endMs = it * 1_000L + 20_000, category = BreakCategory.PaidAd, source = BreakSource.Chapter, trigger = AdSkipTrigger.Auto))
+        }
+        assertEquals(LogRepository.KEEP_ROWS, repos.logs.adSkips(LogRepository.KEEP_ROWS * 2).first().size)
+        repos.feeds.unsubscribe(feedId)
+        assertEquals(LogRepository.KEEP_ROWS, repos.logs.adSkips(LogRepository.KEEP_ROWS * 2).first().size)
     }
 
     /** A restored backup can hold any number: it is held to the range when read. */

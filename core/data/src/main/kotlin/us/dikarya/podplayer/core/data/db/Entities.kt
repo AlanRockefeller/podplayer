@@ -11,6 +11,10 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.ChapterProblem
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DecodeProblem
@@ -199,7 +203,7 @@ data class PlaybackRecordEntity(
     val updatedAt: Long,
 )
 
-/** Per-show settings. Ad-skip settings join later (M2); loudness joined in M2-S2, intro and outro skips in M2-S3. */
+/** Per-show settings: loudness joined in M2-S2, intro and outro skips in M2-S3, the ad-skip mode in M2-S5. */
 @Entity(
     tableName = "feed_settings",
     foreignKeys = [
@@ -223,6 +227,8 @@ data class FeedSettingsEntity(
     @ColumnInfo(defaultValue = "0") val skipIntroSeconds: Int = 0,
     /** Seconds before the end where an episode counts as ended, 0 to 300 (M2-S3, v10). */
     @ColumnInfo(defaultValue = "0") val skipOutroSeconds: Int = 0,
+    /** The show's ad-skip mode, or null for the global default (M2-S5, v12). */
+    val adSkipMode: AdSkipMode? = null,
 )
 
 /** Append-only history for M2 sync. Deleting the episode keeps the action (episodeId becomes null). */
@@ -279,6 +285,26 @@ data class PositionLogEntity(
     val toMs: Long,
     val cause: PositionCause,
     val streaming: Boolean,
+)
+
+/**
+ * One ad skip (M2-S5, v12), so the owner can review every skip in Settings › Logs and M2-S7 can correct them. Like the
+ * position log, [episodeId] has no foreign key: the record outlives an unsubscribe.
+ */
+@Entity(tableName = "ad_skips", indices = [Index(value = ["at"])])
+data class AdSkipEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val episodeId: Long,
+    val at: Long,
+    /** The break's start (where Undo goes back to) and end (where the skip landed). */
+    val startMs: Long,
+    val endMs: Long,
+    val category: BreakCategory,
+    val source: BreakSource,
+    /** Auto-skip or the owner's "Skip ad" (`trigger` is an SQL keyword). */
+    val skippedBy: AdSkipTrigger,
+    /** When the owner undid it, or null. */
+    val undoneAt: Long? = null,
 )
 
 enum class RefreshOutcome { Updated, NotModified, Failed }

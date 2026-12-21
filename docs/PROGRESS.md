@@ -4,13 +4,14 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 to S4 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 to S5 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
 - M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
 - M2-S3 (skip intro and outro) done on branch `m2-s3-skip-intro-outro`; schema is v10.
 - M2-S4 (inbox on Home: dismiss, swipe, Dismiss all) done on branch `m2-s4-home-triage`; schema is v11.
-- Next: M2-S5 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
+- M2-S5 (ad skipping: modes and publisher ad chapters) done on branch `m2-s5-ad-modes-chapters`; schema is v12.
+- Next: M2-S6 and M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -23,6 +24,147 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2-S5 Ad skipping: modes and publisher ad chapters (2026-12-21)
+Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2, SPEC §10,
+M2.md's gate ("no skip removes real content without the owner noticing"). Every rule gets a test before its code.
+1. Model (`:core:model`, `AdBreaks.kt`, tests first in `AdBreaksTest`):
+   - `AdBreak` (start, end, `BreakCategory`: paid ad, cross-promo, creator appeal, intro/outro; `BreakSource`: chapter,
+     sound template; confidence), `AdSkipMode` (Off, Skip button, Auto-skip), `AdSkipSettings` (the global default
+     mode, Off, and one switch per category) and `AdSkipConfig` (one episode's mode and categories, resolved).
+   - `AdChapterWords`: a small word list. A title marks a break only when the whole title is an ad phrase ("Ad",
+     "Sponsor", "Ad break"), starts with one followed by a separator ("Sponsor: Acme", "Ad - Acme") or a "by" phrase
+     ("Sponsored by Acme", "Brought to you by Acme"), or ends with one in brackets ("Acme (sponsor)"). Whole words,
+     `Locale.ROOT`, so "Adventure", "Why ads ruin the web" and "Advertising history" are not breaks. Owner-editable later.
+   - Explicit ad flags: none of the formats we read has one (the Podcasting 2.0 JSON chapters spec defines `startTime`,
+     `title`, `img`, `url`, `toc`, `endTime`, `location`; ID3 CHAP and MP4 chapter tracks have no such field). Recorded
+     as a deviation rather than invented.
+   - `AdBreaks.fromChapters(chapters, lengthMs)`: every chapter (toc or not) whose title matches; its end is its own end,
+     else the next chapter's start, else the episode's length; no length known and no end: no break. Each break must be
+     10 s to 10 min, else it is ignored.
+   - `AdBreaks.spans(breaks, categories)`: switched-on categories only; overlapping and adjacent breaks merge into one
+     span while the span stays within 10 min (a hostile feed titling every chapter "Sponsor" can't skip a whole episode
+     in one jump), and an auto-skip never chains into the next span (below).
+   - New position-log cause `AdSkip` (Undo reuses `UndoSkip`).
+2. Storage (`:core:data`, schema v12, tests first): `feed_settings.adSkipMode` (null = the global default);
+   table `ad_skips` (episode, time, break start and end, category, source, auto or button, undone time), kept to
+   1,000 rows, so Settings › Logs can list every skip and M2-S7's "this wasn't an ad" has rows to correct;
+   `Migrations.V11_TO_V12`, the v11 seed checks the defaults after migrating, a v12 seed; the new enum columns join the
+   restore checks (`SqliteFiles.enumColumns`), and reads tolerate unknown values. `FeedSettingsRepository.adSkipMode`,
+   `AdSkipLogRepository` (`record`, `markUndone`, `list`). `AppSettings.adSkip` (default mode and category switches;
+   default Off, with paid ads and cross-promos on and creator appeals and intros/outros off, since "Intro" chapters
+   often hold real content), backed up with the other settings.
+3. Engine (`:playback`, tests first in `AdSkipTest`, real ExoPlayer on `manualClock`):
+   - `PlaybackStore.adSkip(id)` (the resolved mode and categories, live), `recordAdSkip`, `markAdSkipUndone`. The
+     engine reads the stored chapters and the mode of the loaded and the next episode before they reach the player
+     (no fetch for the next one), so a break at 0:00 is known when an episode starts.
+   - Auto-skip: while playing, a position inside a span jumps to its end, logs `AdSkip`, records the skip and offers
+     "Skipped 1:32 · Undo" (the same 10 s offer and serial as M2-S3; an ad skip replaces an intro Undo on offer; an ad
+     skip inside an outro skip's move to the next episode keeps the outro's Undo, which undoes both).
+   - A span that reaches the end of the episode, or the show's outro, ends the episode through the outro's path
+     (played, out of Up Next, next one starts, the end-of-episode sleep timer stops there) and its Undo.
+   - Seeking into a span (any seek, a chapter jump, a resume at a saved position, a chosen start) plays it; the next
+     span still skips. A jump of our own that lands on the next span's start plays that one too (no chains).
+     Chapters or a mode that arrive while the position is already inside a span don't jump either.
+   - Undo returns to the span's start and switches that span off for this episode (kept per episode while the
+     service runs); the played mark the jump's 98% check set is put back, in order with the other writes.
+   - Skip button mode: `adBreak` (the span the position is in, when it isn't being auto-skipped and wasn't undone);
+     `skipAdBreak(episodeId, startMs)` jumps with the same Undo, recorded as a button skip; a stale tap does nothing.
+   - Scrubbing: our seek bar tells the session while a finger is on it (`setScrubbing`); no ad or outro skip then.
+     It ends on release, and by itself after 30 s, so a lost signal can't switch skipping off.
+   - Mode Off: no skip, no button, no record, whatever the chapters say; intro and outro skips work as before.
+   - Session: the offer's kind Ad with the skipped length in the extras, the break in progress as its own extras and
+     `PlaybackControls.adBreak` flow, own-UI-only commands `SKIP_AD_BREAK` and `SET_SCRUBBING`; `CommandMatrixTest`
+     gains them in every state.
+4. UI (`:app`): the show page gets an "Ad skipping" menu (Default, Off, Skip button, Auto-skip); Settings › Playback
+   gets an "Ad skipping" section (default mode, four category switches); the seek bar draws hatched bands for the spans
+   in an existing token (`warning`; SPEC's token table can't be edited here) when the mode isn't Off, and TalkBack hears
+   how many breaks there are; "Skip ad" on the full player and the mini player while a break plays; the Undo bar says
+   "Skipped 1:32"; Settings › Logs gains a "Skips" tab (episode, where, how long, category, source, auto or button,
+   undone) and the label for `AdSkip`.
+5. Tests listed per step, plus `RoomPlaybackStoreTest`, `PlayerViewModelTest`, `ShowViewModelTest`, Compose tests for
+   the button, bands, menus and the Skips tab, and `AccessibilityAuditUiTest` cases. Then `./gradlew check`, PROGRESS,
+   branch `m2-s5-ad-modes-chapters`, PR.
+- Done: all five steps.
+  - `:core:model`: `AdBreaks.kt` (`AdChapterWords`, `AdBreaks.fromChapters`/`spans`/`plan`/`spanAt`, the modes,
+    settings and records); `PositionCause.AdSkip`.
+  - `:core:data`: schema v12 (`feed_settings.adSkipMode`, table `ad_skips` with an index on `at`, `V11_TO_V12`);
+    `FeedSettingsRepository.adSkipMode`/`adSkipModeNow`/`setAdSkipMode`; `LogRepository.addAdSkip`,
+    `markAdSkipUndone`, `adSkips` (kept to 1,000 rows, no foreign key, so the record outlives an unsubscribe);
+    `AppSettings.adSkip`, `setAdSkipDefaultMode`, `setAdSkipCategory` (one key per category); the three enum columns
+    of `ad_skips` and `feed_settings.adSkipMode` join the restore checks.
+  - `:playback`: the engine's ad-break section (`rememberAds`, `maybeSkipAd`, `skipAdBreak`, `setScrubbing`,
+    `undoAd`, `adBreak` flow); a break that reaches the episode's end or its outro goes through `skipOutro`, whose
+    Undo now also switches that break off and marks the record undone. "Landed" rule: the break holding the position
+    of the last seek, resume, chosen start or jump of our own plays; an intro skip is ours and chooses nothing, so an
+    intro skip into a pre-roll skips it. `RoomPlaybackStore.adSkip` (show mode, else the default, with the global
+    categories), `recordAdSkip`, `markAdSkipUndone`. Session extras `ad_*` and `skip_skipped_ms`, commands
+    `SKIP_AD_BREAK` and `SET_SCRUBBING` (own UI only), `PlaybackControls.adBreak`, `skipAdBreak`, `setScrubbing`.
+  - `:app`: the show page's "Ad skipping: Default (Off)" menu; Settings › Playback › Ad skipping ("For every show",
+    four category switches); hatched bands on the seek bar in the `warning` token, and TalkBack reads "Seek. 2 ad
+    breaks marked on the seek bar"; "Skip ad" under the seek bar and in the mini player; "Skipped 1:32 · Undo";
+    the seek bar reports a drag to the session (start, end, and end on leaving the screen); Settings › Logs › Skips
+    (auto or button, where, category, undone time) and the "Skipped ad break" cause.
+- Tests added:
+  - `AdBreaksTest` (23): word-list positives and negatives ("Adventure time", "Why ads ruin the web", "Ad-free life",
+    "AD 1066", "Introduction", "Patreon's new rules explained"), separators, "by" phrases, bracketed suffixes, a leading
+    emoji; break ends (next chapter, own end, toc=false, 0:00, to the end, no length), 10 s and 10 min bounds,
+    negative and unsorted chapters, 10,000 chapters; categories, merging, the 10 min cap on a merged span, half-open
+    `spanAt`, mode Off plans nothing; the settings defaults.
+  - `:core:data`: `AppSettingsTest` (defaults, persist, travel with a backup, an unknown stored mode reads Off);
+    `LibraryRepositoriesTest` (a show's mode, null for the default, no show no row; the skip log newest first, the
+    first Undo time kept, capped at 1,000, outlives an unsubscribe); the v11 `MigrationTest` seed checks the defaults
+    after migrating and a v12 seed; `HostileBackupTest` refuses unknown values in the four new enum columns.
+  - `AdSkipTest` (28, real ExoPlayer on `manualClock`): auto-skip, its log, record and offer; Undo back to the
+    break's start, the break then plays for the episode; a stale second Undo; adjacent breaks in one jump; no chain of
+    jumps; a break at 0:00 (playing, waiting paused, after an intro skip that lands in it, in the next episode after a
+    natural end); a resume inside a break plays it; a break to the end (next starts; Undo brings the episode back
+    unplayed and first in Up Next; the last episode stops; into the outro; the end-of-episode sleep timer); the 98%
+    mark set by a jump and put back by Undo; breaks under 10 s or over 10 min ignored; seeks into, across and out of a
+    break; chapter jump and skip back into one; chapters or a mode arriving inside a break; mode Off with ad chapters
+    (no skip, no button, no record, intro and outro still work); Skip button mode's notice for the break's length;
+    the button's skip, Undo and stale taps; the button while paused; scrubbing holds skips, ends by itself after 30 s,
+    and holds the outro too.
+  - `PlaybackServiceTest` (the Ad offer and the break round-trip through the extras; malformed ones are none),
+    `SessionCallbackTest` (Skip ad and scrubbing from our screens only), `PlaybackClientTest` (the break arrives with
+    the extras; Skip ad reaches the session), `RoomPlaybackStoreTest` (show mode or default with the categories,
+    live; records and Undo), `CommandMatrixTest` (episode 1 now has an auto-skipped 11 s sponsor break; five new
+    commands in every state).
+  - `:app`: `PlayerViewModelTest` (bands by the same rule and length, none while off; Skip ad and scrubbing commands
+    name the episode's break; another episode's break is no button); `AdSkipUiTest` (6, Compose: "Skipped 1:32"
+    and Undo; the player's Skip ad and the bands' TalkBack count; the mini player's Skip ad; the show page's menu
+    including back to Default; Settings' default mode and category switches; the Skips log with its Undo time);
+    `AccessibilityAuditUiTest` `playerWithAdBreak` and `shellWithAdBreak` at 100% and 200%.
+- Deviations from the spec, and why:
+  - No chapter format we read has an ad flag (Podcasting 2.0 JSON chapters: `startTime`, `title`, `img`, `url`,
+    `toc`, `endTime`, `location`; ID3 CHAP and MP4 chapter tracks have none), so breaks come from the word list
+    only. Nothing was invented.
+  - The skip log lives in `LogRepository` (`addAdSkip`, `markAdSkipUndone`, `adSkips`) beside the other logs,
+    not in a separate `AdSkipLogRepository` as the plan said.
+  - An ad skip at the start of the next episode during an outro skip's move offers no Undo of its own (like the
+    intro). The outro's Undo puts that episode's position back; it doesn't mark that ad skip undone or switch its
+    break off.
+  - Undo goes to the break's start even when the skip happened later inside it (after a scrub hold ran out, say).
+  - Undone breaks are remembered per episode (the last 50 episodes) while the service runs, not stored; the seek bar
+    still bands a break the owner undid.
+  - A break that ends the episode needs the player's own length, as the outro does; a length only the feed claims
+    never ends an episode.
+  - "Skip ad" is on our screens only: no notification, lock-screen or Android Auto button (added to "Later").
+  - The bands use the existing `warning` token (SPEC's token table isn't edited by sessions).
+  - Tests were written before each rule's code but, in Kotlin, first compile against the finished API. The landed
+    rule was checked by breaking it on purpose (only our own jumps counted as landing): four seek tests failed.
+- Manual checks for the owner (phone):
+  - Few shows title their ad breaks as chapters. On one that does (a chapter list with "Sponsor" or "Ad"), set the
+    show page's Ad skipping to "Skip automatically": playback jumps over the break, "Skipped m:ss · Undo" shows, and
+    Undo goes back to the break's start and plays it. The seek bar shows the breaks as striped bands.
+  - Set it to "Skip button": "Skip ad" appears under the seek bar and in the mini player during the break, and only
+    then.
+  - Drag the seek bar slowly across a band while playing: nothing jumps until you let go; letting go inside a break
+    plays it.
+  - Settings › Logs › Skips lists each skip, with "Undone at" after an Undo.
+  - TalkBack on the seek bar says how many ad breaks are marked.
+- Questions for owner: none.
+- Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 
 ### M2-S4 Inbox on Home (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Owner (2026-12-20): no separate
@@ -3025,6 +3167,13 @@ Result:
   top row plus the highest stored episode id, in one SQL statement), never the state at tap time. A Home row's swipe state is plain `remember`, not saveable, so a row that comes
   back after Undo is in place.
 
+- Ad skipping (M2-S5): breaks come only from chapters the show titles as ads (`AdChapterWords`; no format has an ad
+  flag), 10 s to 10 min each, merged into spans of at most 10 min. Off by default; paid ads and promos on, requests
+  for support and intro/outro chapters off. The break holding the position of the last seek, resume, chosen start or
+  jump of our own plays ("landed"), so seeking into a break plays it and jumps never chain. Undo goes back to the
+  break's start and switches it off for that episode. A break that reaches the end or the outro ends the episode
+  through the outro path. Our seek bar holds ad and outro skips while dragged (30 s at most).
+
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
@@ -3099,6 +3248,10 @@ Result:
   to see what was dismissed or to put one back in New episodes once its Undo bar is gone. Its show page still lists
   it, and it can be played from there, but it can't be returned to New episodes from that page. Auto-download still
   fetches a new episode the owner dismissed before it finished downloading.
+- Ad skipping (M2-S5): "Skip ad" and its Undo only in the app (a notification, lock-screen or Android Auto button
+  needs a custom command those controllers are allowed); categories per show; an owner-editable word list; undone
+  breaks kept across restarts and left out of the seek bar's bands; an ad skip during an outro skip's move could join
+  that Undo fully (mark it undone, switch its break off).
 - Skip intro and outro (M2-S3): Undo is offered only in the app; a notification, widget or Android Auto Undo button
   could come later (a custom session command those controllers would need to be allowed).
 - Chapter images (M2-S1): not decoded; a chapter with an image shows the episode artwork. When added, through the

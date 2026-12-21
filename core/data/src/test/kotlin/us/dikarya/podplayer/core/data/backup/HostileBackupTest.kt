@@ -287,6 +287,32 @@ class HostileBackupTest {
                 ),
             ),
         )
+        // M2-S5: a show's ad-skip mode and the skip log's enums.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(BackupArchive.DATABASE, tamperedDatabase("INSERT OR REPLACE INTO feed_settings (feedId, adSkipMode) SELECT id, 'Always' FROM feeds LIMIT 1")),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy) VALUES (1, 0, 0, 20000, 'Weather', 'Chapter', 'Auto')"),
+            ),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy) VALUES (1, 0, 0, 20000, 'PaidAd', 'Psychic', 'Auto')"),
+            ),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy) VALUES (1, 0, 0, 20000, 'PaidAd', 'Chapter', 'Telepathy')"),
+            ),
+        )
         // Codex review (PR 3): an unknown position-log cause passed, and reading the log back then failed.
         refused(
             RestoreProblem.UnexpectedContent,

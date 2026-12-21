@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import us.dikarya.podplayer.core.data.db.AdSkipEntity
 import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.db.DownloadLogEntity
 import us.dikarya.podplayer.core.data.db.EpisodeActionEntity
@@ -26,6 +27,8 @@ import us.dikarya.podplayer.core.data.db.RefreshLogEntity
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
 import us.dikarya.podplayer.core.data.db.RowLimits.repairingReads
 import us.dikarya.podplayer.core.data.media.MediaPaths
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.EpisodeAction
@@ -318,6 +321,18 @@ class FeedSettingsRepository internal constructor(private val db: PodDatabase, p
     private fun FeedSettingsEntity?.skips() =
         if (this == null) ShowSkips() else ShowSkips(skipIntroSeconds, skipOutroSeconds).normalized()
 
+    /** M2-S5: the show's own ad-skip mode, or null for the global default. */
+    fun adSkipMode(feedId: Long): Flow<AdSkipMode?> = db.feedSettings().observe(feedId).map { it?.adSkipMode }.distinctUntilChanged()
+
+    suspend fun adSkipModeNow(feedId: Long): AdSkipMode? = db.feedSettings().get(feedId)?.adSkipMode
+
+    /** [mode] null goes back to the global default. Does nothing for a show that's gone. */
+    suspend fun setAdSkipMode(feedId: Long, mode: AdSkipMode?) = db.withTransaction {
+        if (db.feeds().get(feedId) == null) return@withTransaction
+        val old = db.feedSettings().get(feedId) ?: FeedSettingsEntity(feedId)
+        db.feedSettings().upsert(old.copy(adSkipMode = mode))
+    }
+
     /** Out-of-range speeds are clamped; NaN or null clears the override. */
     suspend fun setSpeed(feedId: Long, speed: Float?) = db.withTransaction {
         if (db.feeds().get(feedId) == null) return@withTransaction
@@ -505,6 +520,28 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
 
     fun positionLog(limit: Int): Flow<List<PositionChange>> = db.logs().observePositions(limit).map { rows ->
         rows.map { PositionChange(it.id, it.episodeId, it.at, it.fromMs, it.toMs, it.cause, it.streaming) }
+    }
+
+    /**
+     * M2-S5: one ad skip, for Settings › Logs. [AdSkipRecord.at] and [AdSkipRecord.undoneAt] are ignored: the row
+     * gets this clock's time and starts not undone. Returns the row's id, for [markAdSkipUndone].
+     */
+    suspend fun addAdSkip(skip: AdSkipRecord): Long = db.withTransaction {
+        val id = db.logs().insertAdSkip(
+            AdSkipEntity(0, skip.episodeId, clock(), skip.startMs, skip.endMs, skip.category, skip.source, skip.trigger, null),
+        )
+        db.logs().trimAdSkips(KEEP_ROWS)
+        id
+    }
+
+    /** The owner undid skip [id]; a second Undo keeps the first one's time. Unknown ids change nothing. */
+    suspend fun markAdSkipUndone(id: Long) {
+        db.logs().markAdSkipUndone(id, clock())
+    }
+
+    /** The ad skips, newest first. */
+    fun adSkips(limit: Int): Flow<List<AdSkipRecord>> = db.logs().observeAdSkips(limit).map { rows ->
+        rows.map { AdSkipRecord(it.id, it.episodeId, it.at, it.startMs, it.endMs, it.category, it.source, it.skippedBy, it.undoneAt) }
     }
 
     private fun clean(message: String?): String? = message?.let { scrubUrls(it).take(MAX_MESSAGE) }

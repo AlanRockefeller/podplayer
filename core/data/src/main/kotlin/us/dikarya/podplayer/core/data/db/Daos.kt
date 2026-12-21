@@ -569,6 +569,19 @@ interface LogDao {
 
     @Query("DELETE FROM position_log WHERE id NOT IN (SELECT id FROM position_log ORDER BY id DESC LIMIT :keep)")
     suspend fun trimPositions(keep: Int): Int
+
+    @Insert
+    suspend fun insertAdSkip(entry: AdSkipEntity): Long
+
+    /** The first Undo's time stays. */
+    @Query("UPDATE ad_skips SET undoneAt = :at WHERE id = :id AND undoneAt IS NULL")
+    suspend fun markAdSkipUndone(id: Long, at: Long): Int
+
+    @Query("SELECT * FROM ad_skips ORDER BY at DESC, id DESC LIMIT :limit")
+    fun observeAdSkips(limit: Int): Flow<List<AdSkipEntity>>
+
+    @Query("DELETE FROM ad_skips WHERE id NOT IN (SELECT id FROM ad_skips ORDER BY id DESC LIMIT :keep)")
+    suspend fun trimAdSkips(keep: Int): Int
 }
 
 /** The feed's chapters address for an episode, as stored with it. */

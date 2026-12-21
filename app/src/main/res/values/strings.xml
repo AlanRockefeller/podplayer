@@ -166,6 +166,31 @@
     <string name="skip_minutes_seconds">%1$d min %2$d s</string>
     <string name="skipped_intro">Skipped intro</string>
     <string name="skipped_outro">Skipped outro</string>
+    <!-- M2-S5: ad skipping. %1$s is how much was skipped, like 1:32. -->
+    <string name="skipped_ad">Skipped %1$s</string>
+    <string name="player_skip_ad">Skip ad</string>
+    <!-- %1$s: how many ad breaks are marked, from player_ad_breaks. -->
+    <string name="player_seek_with_breaks">Seek. %1$s</string>
+    <plurals name="player_ad_breaks">
+        <item quantity="one">%1$d ad break marked on the seek bar</item>
+        <item quantity="other">%1$d ad breaks marked on the seek bar</item>
+    </plurals>
+    <string name="show_ad_skip">Ad skipping: %1$s</string>
+    <string name="ad_skip_default">Default (%1$s)</string>
+    <string name="ad_skip_off">Off</string>
+    <string name="ad_skip_button">Skip button</string>
+    <string name="ad_skip_auto">Skip automatically</string>
+    <string name="settings_ad_skip">Ad skipping</string>
+    <string name="settings_ad_skip_default_mode">For every show</string>
+    <string name="settings_ad_skip_body">For shows that mark their ad breaks as chapters. Each show can choose its own on its page.</string>
+    <string name="settings_ad_category_paid">Paid ads and sponsors</string>
+    <string name="settings_ad_category_paid_body">Chapters called Ad, Sponsor, Commercial or Brought to you by</string>
+    <string name="settings_ad_category_promo">Promos</string>
+    <string name="settings_ad_category_promo_body">Chapters called Promo: trailers for other shows</string>
+    <string name="settings_ad_category_appeal">Requests for support</string>
+    <string name="settings_ad_category_appeal_body">Chapters called Patreon, Support the show or Donate</string>
+    <string name="settings_ad_category_intro_outro">Intro and outro chapters</string>
+    <string name="settings_ad_category_intro_outro_body">Chapters called Intro, Outro, Theme music or Credits</string>
 
     <string name="episode_gone">This episode is no longer in your library.</string>
     <string name="episode_offline_stream">You\'re offline: this episode isn\'t downloaded, so it can\'t play until there is a network.</string>
@@ -361,6 +386,7 @@
     <string name="logs_title">Logs</string>
     <string name="logs_tab_app">App</string>
     <string name="logs_tab_playback">Playback</string>
+    <string name="logs_tab_skips">Skips</string>
     <string name="logs_tab_downloads">Downloads</string>
     <string name="logs_tab_refresh">Refresh</string>
     <string name="logs_tab_crashes">Crashes</string>
@@ -390,6 +416,15 @@
     <string name="logs_cause_skip_intro">Skipped intro</string>
     <string name="logs_cause_skip_outro">Skipped outro</string>
     <string name="logs_cause_undo_skip">Skip undone</string>
+    <string name="logs_cause_ad_skip">Skipped ad break</string>
+    <string name="logs_ad_skipped_auto">Ad break skipped automatically</string>
+    <string name="logs_ad_skipped_button">Ad break skipped with Skip ad</string>
+    <string name="logs_ad_break">%1$s to %2$s · %3$s · from the chapters</string>
+    <string name="logs_ad_undone">Undone at %1$s</string>
+    <string name="ad_category_paid">Paid ad</string>
+    <string name="ad_category_promo">Promo</string>
+    <string name="ad_category_appeal">Request for support</string>
+    <string name="ad_category_intro_outro">Intro or outro</string>
     <string name="logs_event_queued">Queued</string>
     <string name="logs_event_started">Started</string>
     <string name="logs_event_resumed">Resumed</string>

@@ -39,6 +39,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.robolectric.Shadows.shadowOf
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
@@ -140,6 +142,32 @@ internal class FakePlaybackStore : PlaybackStore {
     override fun skips(id: Long): Flow<ShowSkips> {
         val feedId = episodes[id]?.feedId ?: return MutableStateFlow(ShowSkips())
         return showSkips.getOrPut(feedId) { MutableStateFlow(ShowSkips()) }
+    }
+
+    /** M2-S5: each show's ad-skip mode and categories, by feed id, resolved as the real store does. */
+    private val showAdSkips = mutableMapOf<Long, MutableStateFlow<AdSkipConfig>>()
+
+    fun setAdSkip(feedId: Long, config: AdSkipConfig) {
+        showAdSkips.getOrPut(feedId) { MutableStateFlow(AdSkipConfig()) }.value = config
+    }
+
+    override fun adSkip(id: Long): Flow<AdSkipConfig> {
+        val feedId = episodes[id]?.feedId ?: return MutableStateFlow(AdSkipConfig())
+        return showAdSkips.getOrPut(feedId) { MutableStateFlow(AdSkipConfig()) }
+    }
+
+    /** Every ad skip recorded, with the id the store gave it, and the ids marked undone. */
+    val adSkipRecords = mutableListOf<AdSkipRecord>()
+    val undoneAdSkips = mutableListOf<Long>()
+
+    override suspend fun recordAdSkip(skip: AdSkipRecord): Long? {
+        val id = adSkipRecords.size + 1L
+        adSkipRecords += skip.copy(id = id)
+        return id
+    }
+
+    override suspend fun markAdSkipUndone(recordId: Long) {
+        undoneAdSkips += recordId
     }
 
     override suspend fun markUnplayed(id: Long) {

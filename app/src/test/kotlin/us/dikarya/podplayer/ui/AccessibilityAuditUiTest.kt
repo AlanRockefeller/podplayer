@@ -71,7 +71,10 @@ import us.dikarya.podplayer.ui.home.HomeScreen
 import us.dikarya.podplayer.ui.home.HomeViewModel
 import us.dikarya.podplayer.ui.library.LibraryScreen
 import us.dikarya.podplayer.ui.library.LibraryViewModel
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.ui.player.ChaptersSheetContent
 import us.dikarya.podplayer.ui.player.PlayerScreen
@@ -164,6 +167,24 @@ class AccessibilityAuditUiTest {
     @Test fun playerWithChapters() = audit(seed = { ids ->
         runBlocking { env.browse.repos.chapters.saveChapters(ids.second, ChapterSource.Feed, LONG_CHAPTERS, url = "https://c.example.com/c.json") }
     }) { PlayerScreen(remember { PlayerViewModel(browse) }, onOpenEpisode = {}, onOpenQueue = {}) }
+
+    /** M2-S5: the player and the mini player during an ad break: Skip ad, and the bands on the seek bar. */
+    @Test fun playerWithAdBreak() = audit(seed = ::seedAdBreak) { PlayerScreen(remember { PlayerViewModel(browse) }, onOpenEpisode = {}, onOpenQueue = {}) }
+
+    @Test fun shellWithAdBreak() = audit(seed = ::seedAdBreak) { AppShell(themeMode = ThemeMode.DARK, onThemeModeChange = {}, browse = browse, settings = env.deps) }
+
+    private fun seedAdBreak(ids: Pair<Long, Long>) {
+        runBlocking {
+            env.browse.repos.chapters.saveChapters(
+                ids.second,
+                ChapterSource.Feed,
+                listOf(Chapter(0, title = "Show"), Chapter(540_000, title = "Sponsor"), Chapter(660_000, title = "Show")),
+                url = "https://c.example.com/c.json",
+            )
+            env.browse.repos.feedSettings.setAdSkipMode(ids.first, AdSkipMode.SkipButton)
+        }
+        env.browse.playback.adBreak.value = AdBreakNotice(ids.second, 540_000, 660_000, BreakCategory.PaidAd)
+    }
 
     @Test fun chaptersSheet() = audit(withLibrary = false) { ChaptersSheetContent(LONG_CHAPTERS, LONG_CHAPTERS[1], onJump = {}) }
 

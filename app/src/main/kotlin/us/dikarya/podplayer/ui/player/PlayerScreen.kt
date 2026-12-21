@@ -25,6 +25,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -50,10 +52,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -144,7 +148,13 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
             )
         }
         Spacer(Modifier.height(16.dp))
-        SeekBar(state, viewModel::seekTo)
+        SeekBar(state, viewModel::seekTo, viewModel::setScrubbing)
+        // M2-S5: while a break the session would skip plays (Skip button mode, or one chosen in Auto-skip mode).
+        state.adBreak?.let { notice ->
+            Button(onClick = { viewModel.skipAd(notice) }, modifier = Modifier.padding(top = 4.dp).heightIn(min = 48.dp).testTag(TAG_SKIP_AD)) {
+                Text(stringResource(R.string.player_skip_ad))
+            }
+        }
         if (state.failed) {
             Text(stringResource(R.string.player_failed), style = MaterialTheme.typography.bodyMedium, color = colors.error, textAlign = TextAlign.Center)
         }
@@ -266,14 +276,23 @@ private fun NextChapterButton(viewModel: PlayerViewModel) {
  */
 @OptIn(ExperimentalMaterial3Api::class) // Slider's track slot, for the buffered mark.
 @Composable
-private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
+private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit, onScrub: (Boolean) -> Unit) {
     val colors = PodplayerTheme.colors
     val duration = state.durationMs
     val drag = remember { SeekDrag() }
     val episodeId = state.episodeId
     LaunchedEffect(episodeId) { drag.onEpisode(episodeId) }
     val dragging = drag.shown(episodeId)
-    val description = stringResource(R.string.player_seek)
+    // M2-S5: the session holds its ad and outro skips while the finger is on the bar, so nothing jumps under it.
+    var scrubbing by remember { mutableStateOf(false) }
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    DisposableEffect(Unit) { onDispose { if (scrubbing) currentOnScrub(false) } }
+    val bandCount = state.adBands.size
+    val description = if (bandCount == 0) {
+        stringResource(R.string.player_seek)
+    } else {
+        stringResource(R.string.player_seek_with_breaks, pluralStringResource(R.plurals.player_ad_breaks, bandCount, bandCount))
+    }
     if (duration != null && duration > 0) {
         val shown = dragging ?: (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
         val available = state.availableFraction
@@ -281,10 +300,25 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
         // M2-S1: chapter starts are cut into the track in the screen's background colour.
         val marks = state.chapterMarks.map { (it.toFloat() / duration).coerceIn(0f, 1f) }
         val markColor = colors.background
+        // M2-S5: ad breaks are hatched bands in the warning colour.
+        val bands = state.adBands.map { (it.startMs.toFloat() / duration).coerceIn(0f, 1f) to (it.endMs.toFloat() / duration).coerceIn(0f, 1f) }
+        val bandColor = colors.warning
         Slider(
             value = shown,
-            onValueChange = { drag.move(it, episodeId) },
-            onValueChangeFinished = { drag.release(episodeId)?.let { onSeek((it * duration).toLong()) } },
+            onValueChange = {
+                if (!scrubbing) {
+                    scrubbing = true
+                    onScrub(true)
+                }
+                drag.move(it, episodeId)
+            },
+            onValueChangeFinished = {
+                if (scrubbing) {
+                    scrubbing = false
+                    onScrub(false)
+                }
+                drag.release(episodeId)?.let { onSeek((it * duration).toLong()) }
+            },
             // A stream the session can't seek in (UI2-8): the bar still shows progress but can't be dragged.
             enabled = state.seekable,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
@@ -305,6 +339,26 @@ private fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
                                     size = Size(size.width * available - start, size.height),
                                     blendMode = BlendMode.SrcAtop,
                                 )
+                            }
+                            val stripe = AD_STRIPE_GAP.toPx()
+                            for ((from, to) in bands) {
+                                val left = size.width * from
+                                val right = size.width * to
+                                if (right <= left) continue
+                                clipRect(left = left, right = right) {
+                                    // Diagonal stripes across the band, drawn only over the track (SrcAtop).
+                                    var x = left - size.height
+                                    while (x < right) {
+                                        drawLine(
+                                            color = bandColor,
+                                            start = Offset(x, size.height),
+                                            end = Offset(x + size.height, 0f),
+                                            strokeWidth = stripe / 2,
+                                            blendMode = BlendMode.SrcAtop,
+                                        )
+                                        x += stripe
+                                    }
+                                }
                             }
                             val markWidth = CHAPTER_MARK_WIDTH.toPx()
                             for (mark in marks) {
@@ -486,6 +540,11 @@ private fun chapterTitle(chapter: Chapter, listed: List<Chapter>): String =
     chapter.title ?: stringResource(R.string.chapter_untitled, listed.indexOf(chapter) + 1)
 
 internal const val TAG_CURRENT_CHAPTER = "current_chapter"
+
+internal const val TAG_SKIP_AD = "skip_ad"
+
+/** M2-S5: the distance between the stripes of an ad break's band on the seek bar. */
+private val AD_STRIPE_GAP = 6.dp
 
 /** How wide a chapter mark is cut into the seek bar's track. */
 private val CHAPTER_MARK_WIDTH = 2.dp

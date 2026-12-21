@@ -34,6 +34,10 @@ import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.appContext
 import us.dikarya.podplayer.core.data.repo.Dismissal
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.AdSkipRecord
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.EpisodeActionKind
@@ -361,6 +365,28 @@ internal object MigrationSeeds {
                 assertEquals(listOf(10L), repos.episodes.latest(10).first().map { it.id })
                 assertEquals(1, repos.newEpisodes.undo(Dismissal(at = 5000, count = 1)))
                 assertEquals(listOf(11L, 10L), repos.episodes.latest(10).first().map { it.id })
+                // Version 12 added ad skipping: no show has a mode of its own (the global default, Off), no skips logged.
+                assertNull(repos.feedSettings.adSkipModeNow(1))
+                assertEquals(emptyList<AdSkipRecord>(), repos.logs.adSkips(10).first())
+            },
+        ),
+        12 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO feed_settings (feedId, playbackSpeed, autoDownloadSince, loudnessOff, loudnessOffsetDb, skipIntroSeconds, skipOutroSeconds, adSkipMode) " +
+                    "VALUES (1, NULL, NULL, 0, 0, 30, 0, 'AutoSkip')",
+                "INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy, undoneAt) " +
+                    "VALUES (10, 5, 300000, 392000, 'PaidAd', 'Chapter', 'Auto', 9), (10, 7, 0, 30000, 'CrossPromo', 'Chapter', 'Button', NULL)",
+                "INSERT INTO position_log (episodeId, at, fromMs, toMs, cause, streaming) VALUES (10, 5, 300000, 392000, 'AdSkip', 0)",
+            ),
+            check = { repos ->
+                assertEquals(AdSkipMode.AutoSkip, repos.feedSettings.adSkipModeNow(1))
+                assertEquals(ShowSkips(introSeconds = 30), repos.feedSettings.skipsNow(1))
+                val skips = repos.logs.adSkips(10).first()
+                assertEquals(listOf(AdSkipTrigger.Button, AdSkipTrigger.Auto), skips.map { it.trigger })
+                assertEquals(9L, skips.last().undoneAt)
+                assertEquals(BreakCategory.CrossPromo, skips.first().category)
+                assertEquals(PositionCause.AdSkip, repos.logs.positionLog(10).first().single().cause)
             },
         ),
     )

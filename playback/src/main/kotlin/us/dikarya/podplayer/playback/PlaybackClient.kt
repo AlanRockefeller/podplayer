@@ -116,6 +116,15 @@ interface PlaybackControls {
 
     /** Undoes the skip of offer [serial]; the session ignores it once that offer is gone. */
     fun undoSkip(serial: Long)
+
+    /** M2-S5: the ad break "Skip ad" would skip now, or null; like [skipOffer], apart from [state]. */
+    val adBreak: StateFlow<AdBreakNotice?>
+
+    /** Skips the break of [episodeId] starting at [startMs]; the session ignores it unless playback is in that break. */
+    fun skipAdBreak(episodeId: Long, startMs: Long)
+
+    /** Our seek bar is being dragged ([active]) or was let go: no ad or outro skip meanwhile. */
+    fun setScrubbing(active: Boolean)
 }
 
 /**
@@ -135,6 +144,8 @@ class PlaybackClient(
     override val state: StateFlow<PlaybackUiState> = mutable.asStateFlow()
     private val offer = MutableStateFlow<SkipOffer?>(null)
     override val skipOffer: StateFlow<SkipOffer?> = offer.asStateFlow()
+    private val ad = MutableStateFlow<AdBreakNotice?>(null)
+    override val adBreak: StateFlow<AdBreakNotice?> = ad.asStateFlow()
 
     /** The connection being made, so [release] can end it before it completes. */
     private var connection: ListenableFuture<MediaController>? = null
@@ -160,6 +171,7 @@ class PlaybackClient(
                     main.removeCallbacks(poll)
                     mutable.value = PlaybackUiState()
                     offer.value = null
+                    ad.value = null
                 }
             })
             .buildAsync()
@@ -197,6 +209,7 @@ class PlaybackClient(
         pending = null
         mutable.value = PlaybackUiState()
         offer.value = null
+        ad.value = null
     }
 
     /** The last command sent before the session connected (a tap right after the app opened). */
@@ -263,6 +276,15 @@ class PlaybackClient(
 
     override fun undoSkip(serial: Long) = custom(SessionCallback.Commands.UNDO_SKIP) {
         putLong(SessionCallback.Commands.ARG_SERIAL, serial)
+    }
+
+    override fun skipAdBreak(episodeId: Long, startMs: Long) = custom(SessionCallback.Commands.SKIP_AD_BREAK) {
+        putLong(SessionCallback.Commands.ARG_EPISODE_ID, episodeId)
+        putLong(SessionCallback.Commands.ARG_START_MS, startMs)
+    }
+
+    override fun setScrubbing(active: Boolean) = custom(SessionCallback.Commands.SET_SCRUBBING) {
+        putBoolean(SessionCallback.Commands.ARG_ACTIVE, active)
     }
 
     private fun custom(action: String, args: Bundle.() -> Unit) {
@@ -335,6 +357,7 @@ class PlaybackClient(
             seekable = canSeekIn(c),
         )
         offer.value = PlaybackService.skipOfferFrom(extras)
+        ad.value = PlaybackService.adBreakFrom(extras)
     }
 
     companion object {

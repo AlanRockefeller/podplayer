@@ -20,10 +20,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.MediaFile
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
@@ -109,6 +112,43 @@ class PlayerViewModelTest {
         awaitState(vm.state) { it.episodeId == second }
         vm.jumpToChapter(shown.episodeId!!, shown.chapters[1])
         assertEquals("chapter $first at 60000", env.playback.commands.last())
+    }
+
+    /**
+     * M2-S5: the seek bar bands the breaks the session would skip (the same rule over the same chapters, length and
+     * settings), none while ad skipping is off; Skip ad names the break the session offers for this episode.
+     */
+    @Test
+    fun adBreaksAreBandedAndSkipAdNamesTheSessionsBreak() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 310_000, durationMs = 1_200_000)
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Show"), Chapter(300_000, title = "Sponsor"), Chapter(392_000, title = "Show"), Chapter(1_500_000, title = "Ad")),
+            url = "https://show.example.com/c.json",
+        )
+        val withChapters = awaitState(vm.state) { it.chapters.isNotEmpty() }
+        assertTrue("ad skipping is off by default: no bands", withChapters.adBands.isEmpty())
+        env.deps.settings.setAdSkipDefaultMode(AdSkipMode.SkipButton)
+        val banded = awaitState(vm.state) { it.adBands.isNotEmpty() }
+        // The last break runs to the end of the episode by the rules' length: the library's 30 min, longer than the session's.
+        assertEquals(listOf(300_000L to 392_000L, 1_500_000L to 1_800_000L), banded.adBands.map { it.startMs to it.endMs })
+        env.repos.feedSettings.setAdSkipMode(banded.item!!.episode.feedId, AdSkipMode.Off)
+        awaitState(vm.state) { it.adBands.isEmpty() }
+
+        val notice = AdBreakNotice(episode, 300_000, 392_000, BreakCategory.PaidAd)
+        env.playback.adBreak.value = notice
+        val offered = awaitState(vm.state) { it.adBreak != null }
+        assertEquals(notice, offered.adBreak)
+        vm.skipAd(offered.adBreak!!)
+        vm.setScrubbing(true)
+        vm.setScrubbing(false)
+        assertEquals(listOf("skip ad $episode at 300000", "scrubbing true", "scrubbing false"), env.playback.commands.takeLast(3))
+        // Another episode's break (playback moved on) is no button here.
+        env.playback.adBreak.value = notice.copy(episodeId = episode + 1_000)
+        awaitState(vm.state) { it.adBreak == null }
+        Unit
     }
 
     @Test

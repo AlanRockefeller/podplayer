@@ -26,6 +26,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.ShowSkips
 
@@ -129,6 +132,36 @@ class SessionCallbackTest {
         assertEquals(SessionResult.RESULT_SUCCESS, done.resultCode)
         assertTrue(h.player.currentPosition < 30_000)
         assertNull(h.engine.skipNotice.value)
+    }
+
+    /** M2-S5: "Skip ad" and the seek bar's scrub signal come from our own screens only. */
+    @Test
+    fun onlyOurScreensCanSkipAnAdBreakOrHoldSkipsWhileScrubbing() {
+        h.store.add(4, durationMs = 1_200_000)
+        h.store.setChapters(4, listOf(Chapter(0, title = "Show"), Chapter(300_000, title = "Sponsor"), Chapter(392_000, title = "Show")))
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.SkipButton))
+        h.store.positions[4] = 310_000
+        h.engine.playEpisode(4)
+        idle()
+        h.engine.sessionPlayer.pause()
+        idle()
+        assertEquals(300_000L, h.engine.adBreak.value?.startMs)
+        val args = Bundle().apply {
+            putLong(SessionCallback.Commands.ARG_EPISODE_ID, 4)
+            putLong(SessionCallback.Commands.ARG_START_MS, 300_000)
+        }
+        val skip = SessionCommand(SessionCallback.Commands.SKIP_AD_BREAK, Bundle.EMPTY)
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, await(callback.onCustomCommand(session, otherApp, skip, args)).resultCode)
+        assertTrue(h.player.currentPosition < 392_000)
+        assertEquals(SessionResult.RESULT_SUCCESS, await(callback.onCustomCommand(session, ownUi, skip, args)).resultCode)
+        idle()
+        assertEquals(392_000L, h.player.currentPosition)
+        val scrub = SessionCommand(SessionCallback.Commands.SET_SCRUBBING, Bundle.EMPTY)
+        val on = Bundle().apply { putBoolean(SessionCallback.Commands.ARG_ACTIVE, true) }
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, await(callback.onCustomCommand(session, otherApp, scrub, on)).resultCode)
+        assertEquals(SessionResult.RESULT_SUCCESS, await(callback.onCustomCommand(session, ownUi, scrub, on)).resultCode)
+        assertTrue(callback.onConnect(session, ownUi).availableSessionCommands.contains(skip))
+        assertFalse(callback.onConnect(session, otherApp).availableSessionCommands.contains(scrub))
     }
 
     @Test

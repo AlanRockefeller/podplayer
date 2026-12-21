@@ -19,6 +19,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.model.AdSkipConfig
+import us.dikarya.podplayer.core.model.AdSkipMode
+import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ShowSkips
 
 /**
@@ -67,6 +70,29 @@ class PlaybackClientTest {
         waitUntil { client.skipOffer.value == null }
         idle()
         assertTrue(h.player.currentPosition < 30_000)
+        forward.cancel()
+    }
+
+    /** M2-S5: the break "Skip ad" would skip reaches our screens with the extras, and the tap goes back to the session. */
+    @Test
+    fun theAdBreakComesWithTheSessionExtrasAndSkipAdReachesTheSession() {
+        h.store.add(4, durationMs = 1_200_000)
+        h.store.setChapters(4, listOf(Chapter(0, title = "Show"), Chapter(300_000, title = "Sponsor"), Chapter(392_000, title = "Show")))
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.SkipButton))
+        h.store.positions[4] = 310_000
+        connect()
+        val forward = screens.launch { h.engine.adBreak.collect { session.setSessionExtras(PlaybackService.adBreakExtras(it)) } }
+        h.engine.playEpisode(4)
+        idle()
+        h.engine.sessionPlayer.pause()
+        waitUntil { client.adBreak.value != null }
+        assertEquals(h.engine.adBreak.value, client.adBreak.value)
+        client.setScrubbing(true)
+        client.setScrubbing(false)
+        client.skipAdBreak(4, client.adBreak.value!!.startMs)
+        waitUntil { client.adBreak.value == null }
+        idle()
+        assertEquals(392_000L, h.player.currentPosition)
         forward.cancel()
     }
 

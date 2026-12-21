@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
@@ -19,6 +20,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.dikarya.podplayer.R
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.ui.artwork.Artwork
 import us.dikarya.podplayer.ui.browse.EpisodeTitleStyle
 import us.dikarya.podplayer.ui.browse.ShowNameLine
@@ -42,11 +45,11 @@ import us.dikarya.podplayer.ui.theme.PodplayerTheme
 fun MiniPlayerBar(viewModel: MiniPlayerViewModel, onOpen: (Long) -> Unit) {
     LaunchedEffect(viewModel) { viewModel.connect() }
     val state by viewModel.state.collectAsStateWithLifecycle()
-    state?.let { MiniPlayer(it, onToggle = viewModel::togglePlay, onOpen = { onOpen(it.episodeId) }) }
+    state?.let { MiniPlayer(it, onToggle = viewModel::togglePlay, onOpen = { onOpen(it.episodeId) }, onSkipAd = viewModel::skipAd) }
 }
 
 @Composable
-fun MiniPlayer(state: MiniPlayerUi, onToggle: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun MiniPlayer(state: MiniPlayerUi, onToggle: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier, onSkipAd: (AdBreakNotice) -> Unit = {}) {
     val colors = PodplayerTheme.colors
     Column(modifier.fillMaxWidth().background(colors.surfaceElevated).testTag(TAG_MINI_PLAYER)) {
         val progress = state.progress
@@ -66,6 +69,12 @@ fun MiniPlayer(state: MiniPlayerUi, onToggle: () -> Unit, onOpen: () -> Unit, mo
                 ShowNameLine(state.showTitle)
                 Text(state.title ?: stringResource(R.string.untitled_episode), style = EpisodeTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            // M2-S5: "Skip ad" while a break the session would skip plays.
+            state.adBreak?.let { notice ->
+                TextButton(onClick = { onSkipAd(notice) }, modifier = Modifier.heightIn(min = 48.dp).testTag(TAG_MINI_SKIP_AD)) {
+                    Text(stringResource(R.string.player_skip_ad))
+                }
+            }
             IconButton(onClick = onToggle) {
                 Icon(
                     painterResource(if (state.playing) R.drawable.ic_pause else R.drawable.ic_play),
@@ -78,3 +87,4 @@ fun MiniPlayer(state: MiniPlayerUi, onToggle: () -> Unit, onOpen: () -> Unit, mo
 }
 
 const val TAG_MINI_PLAYER = "mini-player"
+const val TAG_MINI_SKIP_AD = "mini-player-skip-ad"

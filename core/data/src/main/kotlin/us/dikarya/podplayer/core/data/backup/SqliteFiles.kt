@@ -82,6 +82,9 @@ internal object SchemaCheck {
         val out = sortedSetOf<String>()
         // pragma_table_xinfo (with generated columns) needs SQLite 3.26; Android 10 has 3.22, which can't read a file
         // with generated columns at all. The reference is described on the same phone, so both sides match.
+        // Android creates UTF-8 databases and copies keep their encoding, so a backup in another one isn't ours, and
+        // the row-size check below, which measures text in the database's encoding, relies on it being UTF-8.
+        out += "encoding " + db.rawQuery("PRAGMA encoding", null).use { if (it.moveToFirst()) it.getString(0) else "" }
         val columnList = if (sqliteAtLeast(db, 3, 26)) {
             "SELECT name, upper(type), \"notnull\", pk, hidden FROM pragma_table_xinfo(?)"
         } else {
@@ -164,7 +167,8 @@ internal object SchemaCheck {
                 buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
             }
             if (columns.isEmpty()) continue
-            // Lengths in bytes: a CAST to BLOB gives text's UTF-8 bytes, which is what the window stores.
+            // Lengths in bytes: a CAST to BLOB gives text's bytes in the database's encoding, UTF-8 here ([describe]
+            // refuses any other), which is what the window stores.
             val size = columns.joinToString(" + ") { (name, _) -> "COALESCE(length(CAST(${quote(name)} AS BLOB)), 0)" }
             val blobs = columns.filter { (_, type) -> type != "BLOB" }.map { (name, _) -> "typeof(${quote(name)}) = 'blob'" }
             val anyBlob = if (blobs.isEmpty()) "0" else "SUM(CASE WHEN ${blobs.joinToString(" OR ")} THEN 1 ELSE 0 END)"

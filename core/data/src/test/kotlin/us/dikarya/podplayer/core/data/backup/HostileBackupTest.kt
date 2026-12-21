@@ -6,6 +6,8 @@
 
 package us.dikarya.podplayer.core.data.backup
 
+import android.content.ContentValues
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
@@ -313,5 +315,61 @@ class HostileBackupTest {
         layer.close()
         layer = layers.open(BackupLimits(maxValidateMs = 0))
         refused(RestoreProblem.TooLarge, zip(good.toList()))
+    }
+
+    /** The good database rebuilt as UTF-16, which Podplayer never writes (Android creates UTF-8 databases). */
+    private fun utf16Database(): ByteArray {
+        val source = File(tmp.root, "utf8-${Random.nextInt()}.db").apply { writeBytes(good.getValue(BackupArchive.DATABASE)) }
+        val target = File(tmp.root, "utf16-${Random.nextInt()}.db")
+        val flags = SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+        val from = SQLiteDatabase.openDatabase(source.path, null, flags)
+        val to = SQLiteDatabase.openDatabase(target.path, null, flags or SQLiteDatabase.CREATE_IF_NECESSARY)
+        try {
+            to.execSQL("PRAGMA encoding = 'UTF-16le'")
+            val objects = from.rawQuery(
+                "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' " +
+                    "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END",
+                null,
+            ).use { c -> buildList { while (c.moveToNext()) add(Triple(c.getString(0), c.getString(1), c.getString(2))) } }
+            for ((type, name, sql) in objects) {
+                to.execSQL(sql)
+                if (type != "table") continue
+                from.rawQuery("SELECT * FROM \"$name\"", null).use { c ->
+                    while (c.moveToNext()) {
+                        val values = ContentValues()
+                        for (i in 0 until c.columnCount) {
+                            when (c.getType(i)) {
+                                Cursor.FIELD_TYPE_NULL -> values.putNull(c.getColumnName(i))
+                                Cursor.FIELD_TYPE_INTEGER -> values.put(c.getColumnName(i), c.getLong(i))
+                                Cursor.FIELD_TYPE_FLOAT -> values.put(c.getColumnName(i), c.getDouble(i))
+                                Cursor.FIELD_TYPE_BLOB -> values.put(c.getColumnName(i), c.getBlob(i))
+                                else -> values.put(c.getColumnName(i), c.getString(i))
+                            }
+                        }
+                        to.insertOrThrow("\"$name\"", null, values)
+                    }
+                }
+            }
+            to.version = from.version
+            assertEquals("UTF-16le", to.rawQuery("PRAGMA encoding", null).use { it.moveToFirst(); it.getString(0) })
+        } finally {
+            from.close()
+            to.close()
+        }
+        return target.readBytes()
+    }
+
+    @Test
+    fun aDatabaseNotInUtf8IsRefusedRatherThanMismeasured() {
+        // CodeRabbit review (PR #28): the row-size check measures CAST(text AS BLOB), which is UTF-8 bytes only in a
+        // UTF-8 database. In a UTF-16 one a readable 1,100,000-character ASCII description measured 2,200,000 bytes.
+        // Podplayer only ever writes UTF-8 databases, so any other encoding isn't one of its backups.
+        refused(RestoreProblem.UnexpectedContent, with(BackupArchive.DATABASE, utf16Database()))
+    }
+
+    @Test
+    fun aLongAsciiDescriptionInAUtf8BackupIsMeasuredInUtf8() {
+        val description = tamperedDatabase("UPDATE feeds SET description = substr(hex(zeroblob(550000)), 1, 1100000)")
+        assertTrue(stage(with(BackupArchive.DATABASE, description)) is StageResult.Staged)
     }
 }

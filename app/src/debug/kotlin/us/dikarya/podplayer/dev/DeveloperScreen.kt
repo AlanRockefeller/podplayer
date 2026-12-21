@@ -103,6 +103,7 @@ private fun DeveloperContent(repos: Repositories) {
     val refreshLog by repos.logs.refreshLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val downloadLog by repos.logs.downloadLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val positionLog by repos.logs.positionLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
+    val loudness by repos.loudness.all(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val queue by repos.queue.episodes().collectAsStateWithLifecycle(emptyList())
     val keyboard = LocalSoftwareKeyboardController.current
     val wifiOnly by graph.settings.downloadsWifiOnly.collectAsStateWithLifecycle(true)
@@ -258,6 +259,14 @@ private fun DeveloperContent(repos: Repositories) {
             }
         }
 
+        item {
+            Heading(R.string.dev_loudness)
+            OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { graph.jobs.loudness.measurePending() } }) {
+                Text(stringResource(R.string.dev_loudness_measure_now))
+            }
+        }
+        if (loudness.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
+        items(loudness, key = { "l-${it.measurement.episodeId}" }) { LoudnessStatsRow(it) }
         logSection(R.string.dev_position_log, positionLog, key = { "p-${it.id}" }) { PositionLogRow(it) }
         logSection(R.string.dev_refresh_log, refreshLog, key = { "r-${it.id}" }) { RefreshLogRow(it, feeds) }
         logSection(R.string.dev_download_log, downloadLog, key = { "d-${it.id}" }) { DownloadLogRow(it) }

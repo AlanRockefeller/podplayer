@@ -145,6 +145,10 @@
     <string name="speed_default_label">Speed: %1$s (default)</string>
     <string name="speed_show_label">Speed: %1$s (this show)</string>
     <string name="speed_use_default">Default speed (%1$s)</string>
+    <string name="loudness_label">Loudness: %1$s</string>
+    <string name="loudness_off">Off</string>
+    <string name="loudness_normal">Normal</string>
+    <string name="loudness_offset">%1$+d dB</string>
 
     <string name="episode_gone">This episode is no longer in your library.</string>
     <string name="episode_offline_stream">You\'re offline: this episode isn\'t downloaded, so it can\'t play until there is a network.</string>
@@ -275,6 +279,8 @@
     <string name="settings_seconds">%1$d s</string>
     <string name="settings_rewind_after_pause">Rewind after a long pause</string>
     <string name="settings_rewind_body">Go back %1$d s when playback resumes after a pause of %2$s or more.</string>
+    <string name="settings_level_loudness">Level loudness</string>
+    <string name="settings_level_loudness_body">Downloaded episodes play at a similar loudness, so you don\'t reach for the volume between shows. Streams play as they are.</string>
     <string name="settings_rewind_by">Rewind by</string>
     <string name="settings_rewind_after">After a pause of</string>
     <string name="settings_minutes">%1$d min</string>

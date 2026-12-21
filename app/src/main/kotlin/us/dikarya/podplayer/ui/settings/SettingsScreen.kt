@@ -156,6 +156,12 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             onPick = viewModel::setRewindAfterMinutes,
         )
     }
+    SwitchSetting(
+        title = R.string.settings_level_loudness,
+        body = stringResource(R.string.settings_level_loudness_body),
+        checked = state.levelLoudness,
+        onChange = viewModel::setLevelLoudness,
+    )
     AutoPlayDevices(state.bluetoothDevices, viewModel::setIgnoreAutoPlay)
 }
 

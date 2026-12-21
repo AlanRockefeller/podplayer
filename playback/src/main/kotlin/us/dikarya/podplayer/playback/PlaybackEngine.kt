@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.Clock
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -25,8 +26,10 @@ import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -105,6 +108,8 @@ class PlaybackEngine(
     private val renderedAudioBuffers: () -> Int? = { player.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount },
     /** Shared by the engines of one process, so a new one reads positions after the last one's final write. */
     private val handoff: SaveHandoff = SaveHandoff(),
+    /** M2-S2: the gains the player's loudness stage reads, kept here for every episode in the player. */
+    private val loudness: LoudnessGains? = null,
 ) {
     /** The player the session exposes: commands from controllers go through here. */
     val sessionPlayer: PodPlayer = PodPlayer(player, this)
@@ -159,6 +164,9 @@ class PlaybackEngine(
 
     /** The episode loaded in the player, as a Flow, so the engine notices it leaving the library (DATA-5). */
     private val loaded = MutableStateFlow<Long?>(null)
+
+    /** The episodes in the player (the loaded one and the next), for their loudness gains. */
+    private val inPlayer = MutableStateFlow<Set<Long>>(emptySet())
 
     private var currentId: Long? = null
         set(value) {
@@ -245,6 +253,28 @@ class PlaybackEngine(
                 if (id != null) {
                     store.episodeExists(id).first { !it }
                     scope.launch { reconcile() }
+                }
+            }
+        }
+        // M2-S2: the gain of each episode in the player, ready before the sink reaches its first sample. The sink
+        // picks the gain per episode itself (LoudnessProcessor), so nothing here waits for the transition.
+        loudness?.let { gains ->
+            scope.launch {
+                inPlayer.collectLatest { ids ->
+                    gains.retainOnly(ids)
+                    coroutineScope {
+                        for (id in ids) {
+                            launch {
+                                store.loudnessGainDb(id)
+                                    .catch { e ->
+                                        if (e is CancellationException) throw e
+                                        store.log("Episode $id: no loudness gain (${e.javaClass.simpleName})")
+                                        emit(null)
+                                    }
+                                    .collect { gains.set(id, it) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1020,6 +1050,10 @@ class PlaybackEngine(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = onTransition(mediaItem, reason)
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            inPlayer.value = (0 until player.mediaItemCount).mapNotNull { ItemSource.of(player.getMediaItemAt(it))?.episodeId }.toSet()
+        }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             // A jump moves the position without audio: the silence watch starts again from here.

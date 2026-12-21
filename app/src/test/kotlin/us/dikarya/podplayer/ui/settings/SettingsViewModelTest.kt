@@ -130,6 +130,19 @@ class SettingsViewModelTest {
         assertTrue(14 in SettingsViewModel.UNPLAYED_DAYS_CHOICES && CleanUpSettings.NEVER in SettingsViewModel.UNPLAYED_DAYS_CHOICES)
     }
 
+    /** M2-S2: "Level loudness" is on by default, and turning it off lasts. */
+    @Test
+    fun levelLoudnessIsOnByDefaultAndPersists() {
+        val first = open()
+        val vm = SettingsViewModel(first.deps)
+        assertTrue(awaitState(vm.state) { !it.loading }.levelLoudness)
+        vm.setLevelLoudness(false)
+        awaitState(vm.state) { !it.levelLoudness }
+        first.close()
+        env = null
+        assertFalse(awaitState(SettingsViewModel(open().deps).state) { !it.loading }.levelLoudness)
+    }
+
     @Test
     fun autoDownloadAndCleanUpSettingsPersistAcrossARestart() {
         val first = open()

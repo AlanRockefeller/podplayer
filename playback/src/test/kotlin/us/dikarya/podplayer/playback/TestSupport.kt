@@ -92,6 +92,10 @@ internal class FakePlaybackStore : PlaybackStore {
     val saves = mutableListOf<Pair<Long, Long>>()
     val logLines = mutableListOf<String>()
 
+    /** M2-S2: each episode's loudness gain, as the real store derives it. */
+    val loudness = mutableMapOf<Long, MutableStateFlow<Float?>>()
+    val loudnessAsked = mutableListOf<Long>()
+
     /** Artwork [fetchArtwork] produces (a sandbox cache URI in the app), by episode id. */
     val fetchableArtwork = mutableMapOf<Long, Uri>()
     val artworkFetches = mutableListOf<Long>()
@@ -186,6 +190,11 @@ internal class FakePlaybackStore : PlaybackStore {
     }
 
     override fun settings(): Flow<PlaybackSettings> = settings
+
+    override fun loudnessGainDb(id: Long): Flow<Float?> {
+        loudnessAsked += id
+        return loudness.getOrPut(id) { MutableStateFlow(null) }
+    }
 
     override suspend fun showSpeed(feedId: Long): Float? {
         beforeShowSpeed(feedId)
@@ -342,6 +351,7 @@ internal class Harness(
     val faults = RendererFaults()
     val player: ExoPlayer = testPlayer(sources, clock, faults)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val gains = LoudnessGains()
 
     /**
      * The audio buffers handed to the output, as the engine's silence watch sees them. The fake media holds a
@@ -353,6 +363,7 @@ internal class Harness(
         persistScope = persistScope ?: scope,
         renderedAudioBuffers = { renderedAudioBuffers() },
         handoff = handoff,
+        loudness = gains,
     )
 
     init {

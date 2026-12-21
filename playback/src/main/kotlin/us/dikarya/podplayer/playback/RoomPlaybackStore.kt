@@ -9,6 +9,7 @@ package us.dikarya.podplayer.playback
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -21,6 +22,7 @@ import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
+import us.dikarya.podplayer.core.model.LoudnessGain
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
@@ -173,6 +175,15 @@ class RoomPlaybackStore(
     }
 
     override suspend fun loadChapters(id: Long) = loadChapters.invoke(id)
+
+    override fun loudnessGainDb(id: Long): Flow<Float?> = flow {
+        val repos = repos() ?: return@flow emit(null)
+        val feedId = repos.episodes.get(id)?.feedId ?: return@flow emit(null)
+        val gains = combine(repos.loudness.observe(id), repos.feedSettings.loudness(feedId), data.settings.levelLoudness) { measured, show, on ->
+            LoudnessGain.gainDb(measured?.integratedLufs, measured?.channels ?: 0, on, show.off, show.offsetDb)
+        }
+        emitAll(gains.distinctUntilChanged())
+    }
 
     private companion object {
         const val TAG = "Playback"

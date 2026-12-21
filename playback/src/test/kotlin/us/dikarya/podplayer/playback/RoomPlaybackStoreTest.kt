@@ -37,6 +37,10 @@ import us.dikarya.podplayer.core.feed.FeedFormat
 import us.dikarya.podplayer.core.feed.ParsedEnclosure
 import us.dikarya.podplayer.core.feed.ParsedEpisode
 import us.dikarya.podplayer.core.feed.ParsedFeed
+import us.dikarya.podplayer.core.model.DownloadState
+import us.dikarya.podplayer.core.model.LoudnessMeasurement
+import us.dikarya.podplayer.core.model.MediaFile
+import us.dikarya.podplayer.core.model.ShowLoudness
 
 /** [RoomPlaybackStore] over a real library, as the app opens it. */
 @RunWith(AndroidJUnit4::class)
@@ -128,5 +132,30 @@ class RoomPlaybackStoreTest {
         delay(300)
         data.start()
         assertNull(withTimeout(30_000) { asked.await() })
+    }
+    /** M2-S2: the gain follows the measurement, the show's Loudness setting and the global switch. */
+    @Test
+    fun theLoudnessGainFollowsMeasurementShowAndSwitch() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        assertEquals("not measured", null, store.loudnessGainDb(id).first())
+        repos.media.upsert(MediaFile(id, "media/$id/a.mp3", DownloadState.Downloading, 0, null, null, null))
+        repos.media.markComplete(id, 1_000, 60_000, "audio/mpeg", 10)
+        val measured = LoudnessMeasurement(id, 10, -22.0, 0.5f, 2, 44_100, 60_000, 100, 0, "raw", null, 11)
+        assertTrue(repos.loudness.store(measured))
+        assertEquals(6f, withTimeout(10_000) { store.loudnessGainDb(id).first { it != null } })
+        repos.feedSettings.setLoudness(feedId, ShowLoudness(offsetDb = -3f))
+        assertEquals(3f, withTimeout(10_000) { store.loudnessGainDb(id).first { it == 3f } })
+        repos.feedSettings.setLoudness(feedId, ShowLoudness(off = true))
+        assertEquals(null, withTimeout(10_000) { store.loudnessGainDb(id).first { it == null } })
+        repos.feedSettings.setLoudness(feedId, ShowLoudness())
+        data.settings.setLevelLoudness(false)
+        assertEquals(null, withTimeout(10_000) { store.loudnessGainDb(id).first() })
+        data.settings.setLevelLoudness(true)
+        assertEquals(6f, withTimeout(10_000) { store.loudnessGainDb(id).first { it != null } })
+        assertEquals("unknown episode", null, store.loudnessGainDb(id + 100).first())
     }
 }

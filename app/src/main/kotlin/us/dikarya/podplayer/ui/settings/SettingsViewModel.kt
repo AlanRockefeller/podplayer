@@ -54,6 +54,8 @@ data class SettingsUiState(
     val lastRefreshAt: Long? = null,
     /** When the next background check is due, or null when none is scheduled. */
     val nextRefreshAt: Long? = null,
+    /** M2-S2: downloaded episodes play at a similar loudness (on by default). */
+    val levelLoudness: Boolean = true,
 )
 
 data class BluetoothDeviceUi(val name: String, val ignoreAutoPlay: Boolean)
@@ -85,6 +87,7 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
         val stoppedAt: Long?,
         val devices: List<BluetoothDeviceUi>,
         val refresh: RefreshInfo,
+        val levelLoudness: Boolean,
     )
 
     private class RefreshInfo(val schedule: RefreshSchedule, val lastAt: Long?, val nextAt: Long?)
@@ -98,7 +101,7 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
         RefreshInfo(schedule, last, next)
     }
 
-    private val devicesAndRefresh = combine(devices, refreshInfo) { devices, refresh -> devices to refresh }
+    private val devicesAndRefresh = combine(devices, refreshInfo, deps.settings.levelLoudness) { devices, refresh, level -> Triple(devices, refresh, level) }
 
     private val more = combine(
         deps.settings.autoDownloadNewShows,
@@ -106,7 +109,7 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
         deps.settings.cleanUp,
         deps.autoDownloadStoppedAt,
         devicesAndRefresh,
-    ) { newShows, wifiOnly, cleanUp, stoppedAt, (devices, refresh) -> More(newShows, wifiOnly, cleanUp, stoppedAt, devices, refresh) }
+    ) { newShows, wifiOnly, cleanUp, stoppedAt, (devices, refresh, level) -> More(newShows, wifiOnly, cleanUp, stoppedAt, devices, refresh, level) }
 
     val state: StateFlow<SettingsUiState> = combine(
         deps.settings.playback,
@@ -119,6 +122,7 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
             false, playback, wifiOnly, cap, usage.usedBytes, usage.downloads, usage.freeBytes,
             more.newShows, more.wifiOnly, more.cleanUp, more.stoppedAt, more.devices,
             refresh = more.refresh.schedule, lastRefreshAt = more.refresh.lastAt, nextRefreshAt = more.refresh.nextAt,
+            levelLoudness = more.levelLoudness,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), SettingsUiState())
 
@@ -126,6 +130,9 @@ class SettingsViewModel(private val deps: SettingsDeps) : ViewModel() {
     fun setIgnoreAutoPlay(deviceName: String, ignore: Boolean) = write { deps.settings.setIgnoreAutoPlay(deviceName, ignore) }
 
     fun setSpeed(speed: Float) = write { deps.settings.setPlaybackSpeed(speed) }
+
+    /** M2-S2: playback follows at once; a playing episode ramps to or from its gain. */
+    fun setLevelLoudness(on: Boolean) = write { deps.settings.setLevelLoudness(on) }
 
     fun setRefreshOnWifi(minutes: Int) = write {
         deps.settings.setRefreshSchedule(deps.settings.refreshSchedule.first().copy(wifiMinutes = minutes))

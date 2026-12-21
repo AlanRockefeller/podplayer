@@ -60,7 +60,9 @@ import androidx.media3.extractor.metadata.Chapter as MediaChapter
  *
  * Review fixes (PR #31): an ADTS file's ID3 tag arrives as metadata samples and is decoded from them; a `CHAP` end
  * of 0xFFFFFFFF ("no end", which Media3 drops the chapter for) is found by [Id3ChapterEnds] first and shown to the
- * extractors as the chapter's start, so the chapter is kept with no end; the deadline is checked after the last read.
+ * extractors as the chapter's start, so the chapter is kept with no end; the deadline is checked after the last read;
+ * `CHAP` and `CTOC` frames nested too deeply are refused before Media3 decodes them (it calls itself for each level),
+ * and a stack overflow while decoding is a malformed file, like any other extractor failure.
  */
 @OptIn(markerClass = [UnstableApi::class])
 class FileChapterReader(
@@ -91,6 +93,11 @@ class FileChapterReader(
         } catch (_: OutOfMemoryError) {
             log?.w(TAG, "A downloaded file declared a part too large for memory; its chapters were not read")
             ChaptersResult.Rejected(ChapterProblem.TooLarge)
+        } catch (_: StackOverflowError) {
+            // Media3's ID3 decoder calls itself for the frames inside a chapter. Id3ChapterEnds refuses a deep nest
+            // first, but not one it can't see (unsynchronised, or in a second tag): still a typed result (PR #31).
+            log?.w(TAG, "A downloaded file nested its chapter frames too deeply; its chapters were not read")
+            ChaptersResult.Rejected(ChapterProblem.Malformed)
         }
     }
 
@@ -166,6 +173,9 @@ class FileChapterReader(
                     }
                     false
                 } catch (e: OutOfMemoryError) {
+                    candidates.forEach { it.release() }
+                    throw e
+                } catch (e: StackOverflowError) {
                     candidates.forEach { it.release() }
                     throw e
                 }

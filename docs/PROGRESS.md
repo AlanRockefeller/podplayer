@@ -154,6 +154,31 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
      corpus), `FileChapterReaderTest` (MP3 and ADTS), seeds in `core/testing/.../corpus/id3/`, and the Jazzer target
      `Id3ChapterEndsFuzzTest` (`./gradlew :core:feed:fuzzId3Chapters`, in `fuzz` and CI; seeds replayed by `check`).
   The chapters fuzz target now also checks link length and code-point formatting. No dependency or catalog change.
+- Review fixes, second round (CodeRabbit on 8628da7), each test seen failing for the finding's reason first:
+  10. Nested chapter frames: Media3's ID3 decoder calls itself for the frames inside a `CHAP` or `CTOC`, so a deep
+      nest overflowed the stack and the `StackOverflowError` escaped `FileChapterReader` (the overlay of item 9 only
+      widened an old gap: any valid outer `CHAP` recursed). `Id3ChapterEnds` now walks into every `CHAP`/`CTOC` Media3
+      decodes in place (grouped and data-length frames too; inner frames bounded by the tag, as Media3 bounds them),
+      counted in the same frame, byte and time limits, and rejects the file as `Malformed` past 4 levels
+      (`Id3ScanLimits.maxNesting`; real tags have 1). What it can't follow (a v2.3 tag unsynchronised as a whole, an
+      unsynchronised v2.4 frame, a second tag) is caught: the reader turns a `StackOverflowError` from sniffing or
+      reading into `Malformed` (extractors released), so the last good chapters stay. Tests: `Id3ChapterEndsTest`
+      (limit and limit + 1, v2.3, inside a `CTOC`, a grouped outer frame, a 1,000-byte element id, 200,000 levels
+      refused reading at most 4 KiB, 1,000 real chapters with their frames still pass), `FileChapterReaderTest`
+      (200,000 levels in MP3 and ADTS, and the unsynchronised v2.3 nest that really overflows inside Media3, all
+      `Malformed`; an extractor that overflows in sniff or read), and the seed `corpus/id3/nested-chapters.id3`.
+  11. `Id3ChapterEnds` asks the deadline once more after the walk, so a deadline that passed during the last read is
+      `TooSlow`, not `Found` (`Id3ChapterEndsTest`).
+  12. One length for the screen and the engine: `PlaybackRecord.lengthForRules` (`:core:model`, the longer of the
+      player's and the library's, the probe's else the feed's) is what `PlaybackEngine.durationForRules` and
+      `PlayerViewModel` use, so the chapter list, marks, current chapter and seek bar match what Next and Previous
+      reach. The seek bar uses the same length (before, the player's estimate won when known). `PlayedRuleTest`,
+      `PlayerViewModelTest` (player 20 min, feed 30: a chapter at 25 min is listed and marked).
+  13. At widths under 304 dp of content (a 320 dp phone) the previous/next chapter buttons get their own row under
+      the transport; at 360 dp nothing changed. `PlayerScreenUiTest` at `w320dp`: every transport control's target
+      is 48 dp, inside the screen and unclipped (the next-chapter button measured 16 dp before); the accessibility
+      audit still passes.
+  No dependency or catalog change.
 
 ### M2 planning (2026-12-20)
 Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.
@@ -2684,7 +2709,14 @@ Result:
 - `itunes:new-feed-url` (a feed that moved without a 301) is not in SPEC §4's field list and isn't parsed yet.
 - RSS 1.0 (RDF) feeds, Atom `xml:base` relative URLs, and `feed://`/`pcast://` URLs in OPML and Discover
   (convert to https?) if a real subscription needs them.
+- Flaky on CI: `ShareIntoAppUiTest > aListSharedWhileTheAppIsOpenOpensTheImporterFilledIn` (AssertionError at
+  `ShareIntoAppUiTest.kt:66`; twice on #31, once on a docs-only PR; older than M2-S1, left unchanged in #31).
 
 ## Known issues
 <!-- Bugs found but not yet fixed, with how to reproduce. -->
+- Deeply nested ID3 `CHAP`/`CTOC` frames (found in the #31 review, older than M2): Media3's ID3 decoder overflows the
+  stack on them outside the chapter reader too. `AudioProbe` (after a download) catches no `StackOverflowError`,
+  and ExoPlayer's loader rethrows an `Error` while playing such a file or stream. Reproduce: an MP3 starting with
+  `TestId3.nested(200_000)` (`core/jobs` tests). Fix: run `Id3ChapterEnds`' nesting check (or catch the error)
+  before probing and before playing.
 - (Fixed in M1-S9b: the `LogExportTest` flake was `AppLog` losing a line to a folder-creation race.)

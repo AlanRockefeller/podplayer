@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterList
+import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.playback.BufferStats
 import us.dikarya.podplayer.playback.PlaybackUiState
@@ -41,7 +42,10 @@ data class PlayerUiState(
     val positionMs: Long = 0,
     /** How far the session has loaded ahead; see [availableFraction]. */
     val bufferedMs: Long = 0,
-    /** The session's length, else the download's or the feed's while the player doesn't know it yet. */
+    /**
+     * The engine's length: the longer of the session's and the library's (the download probe's, else the feed's),
+     * [PlaybackRecord.lengthForRules]; the saved one while neither is known. Chapters, marks and the seek bar use it.
+     */
     val durationMs: Long? = null,
     val speed: Float = 1.0f,
     /** The show's own speed, or null when it uses [globalSpeed]. */
@@ -127,7 +131,10 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             playing = playing,
             livePositionMs = playback.positionMs,
         )
-        val durationMs = playback.durationMs ?: item?.durationMs
+        // The same length the engine's chapter commands and rules use, over the same two lengths, so a chapter shown is
+        // one Next can reach and none it reaches is hidden (CodeRabbit review, PR #31).
+        val libraryMs = item?.let { it.download?.probedDurationMs ?: it.episode.durationMs }
+        val durationMs = PlaybackRecord.lengthForRules(playback.durationMs, libraryMs) ?: item?.durationMs
         val chapters = library.chapters.takeIf { item != null }.orEmpty()
         return PlayerUiState(
             loading = false,

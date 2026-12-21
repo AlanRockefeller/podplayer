@@ -325,17 +325,12 @@ class PlaybackEngine(
     }
 
     /**
-     * The episode's length for our rules (98% played, holding skips and timestamps to the episode, the stored
-     * length): the longer of the player's and the library's (the download probe's, else the feed's). A stream's or
-     * part-download's length is Media3's estimate from the first frame's bitrate, which a VBR file or an inserted
-     * ad at another bitrate can make far too short (PLAY-4); a length too long only delays the 98% mark to the
-     * real end, which marks the episode played anyway.
+     * The episode's length for our rules (98% played, holding skips and timestamps to the episode, chapters, the
+     * stored length): the longer of the player's and the library's, [PlaybackRecord.lengthForRules], which the player
+     * screen uses too (PLAY-4; CodeRabbit review, PR #31).
      */
-    private fun durationForRules(): Long? {
-        val reported = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
-        val known = currentKnownMs?.takeIf { it > 0 }
-        return if (reported != null && known != null) maxOf(reported, known) else reported ?: known
-    }
+    private fun durationForRules(): Long? =
+        PlaybackRecord.lengthForRules(player.duration.takeIf { it != C.TIME_UNSET }, currentKnownMs)
 
     // --- Chapters (M2-S1). From our screens only; a list or button for another episode than the loaded one does nothing.
 

@@ -64,6 +64,30 @@ internal object TestId3 {
         return frame("CTOC", body.toByteArray())
     }
 
+    /**
+     * A tag of [levels] `CHAP` frames, each inside the one before, each from 0 to 1,000 ms (so Media3 decodes the frames
+     * inside every one, calling itself). Written outside in, each frame's size known in advance. [major] 3 uses plain
+     * frame sizes; [tagFlags] 0x80 marks a v2.3 tag unsynchronised as a whole (with no 0xFF byte, it reads the same).
+     */
+    fun nested(levels: Int, major: Int = 4, tagFlags: Int = 0): ByteArray {
+        val each = 10 + 2 + 16
+        val out = ByteArray(10 + levels * each)
+        "ID3".toByteArray().copyInto(out)
+        out[3] = major.toByte()
+        out[5] = tagFlags.toByte()
+        syncsafe(levels * each).copyInto(out, 6)
+        for (level in 0 until levels) {
+            val at = 10 + level * each
+            val body = (levels - level) * each - 10
+            "CHAP".toByteArray(Charsets.ISO_8859_1).copyInto(out, at)
+            (if (major == 4) syncsafe(body) else int32(body)).copyInto(out, at + 4)
+            // Flags 0; element id "n" and its zero byte; start 0; end 1,000; offsets 0.
+            out[at + 10] = 'n'.code.toByte()
+            int32(1_000).copyInto(out, at + 16)
+        }
+        return out
+    }
+
     private fun frame(id: String, body: ByteArray): ByteArray =
         id.toByteArray(Charsets.ISO_8859_1) + syncsafe(body.size) + byteArrayOf(0, 0) + body
 

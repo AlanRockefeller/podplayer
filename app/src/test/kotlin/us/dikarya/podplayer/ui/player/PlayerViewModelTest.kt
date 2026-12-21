@@ -143,6 +143,30 @@ class PlayerViewModelTest {
         assertFalse(closed.loading)
     }
 
+    /**
+     * CodeRabbit review, PR #31: the screen took the player's length over the library's, while the engine's chapter
+     * commands use the longer of the two. A stream the player thinks is 20 minutes long, of an episode the feed says
+     * is 30, hid a chapter at 25 minutes that Next still went to. The screen now uses the engine's length.
+     */
+    @Test
+    fun theScreenUsesTheSameLengthAsTheEngine() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 600_000, durationMs = 1_200_000)
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Intro"), Chapter(1_500_000, title = "Late")),
+            url = "https://show.example.com/c.json",
+        )
+        val state = awaitState(vm.state) { it.chapters.isNotEmpty() }
+        assertEquals(listOf("Intro", "Late"), state.chapters.map { it.title })
+        assertEquals(listOf(1_500_000L), state.chapterMarks)
+        assertEquals("the feed's 30 minutes, longer than the player's 20", 1_800_000L, state.durationMs)
+        // A player that knows a longer length than the library wins in turn.
+        env.playback.state.value = env.playback.state.value.copy(durationMs = 2_400_000)
+        assertEquals(2_400_000L, awaitState(vm.state) { it.durationMs == 2_400_000L }.durationMs)
+    }
+
     @Test
     fun theScreenShowsTheSessionsEpisodePositionAndLength() {
         val (episode, vm) = playing()

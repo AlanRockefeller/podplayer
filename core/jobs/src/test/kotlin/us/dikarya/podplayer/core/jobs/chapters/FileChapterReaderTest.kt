@@ -227,6 +227,33 @@ class FileChapterReaderTest {
         assertEquals(expected, chapters(reader.read(fileOf(TestId3.tag(open) + TestAdts.aac(40)))))
     }
 
+    /**
+     * CodeRabbit review, PR #31: Media3 decodes the frames inside a CHAP by calling itself, so a deep nest overflowed
+     * the stack and the StackOverflowError escaped the reader (it caught only runtime exceptions and out-of-memory).
+     * The pre-scan refuses the nest before Media3 sees it; a nest the pre-scan can't see (a v2.3 tag unsynchronised as
+     * a whole) overflows inside Media3 and is still a typed result, so the last good chapters stay.
+     */
+    @Test
+    fun deeplyNestedChapterFramesAreRejectedNotACrash() {
+        val malformed = ChaptersResult.Rejected(ChapterProblem.Malformed)
+        assertEquals(malformed, reader.read(fileOf(TestId3.nested(200_000) + TestAudio.mp3(400))))
+        assertEquals(malformed, reader.read(fileOf(TestId3.nested(200_000, major = 3, tagFlags = 0x80) + TestAudio.mp3(400))))
+        assertEquals(malformed, reader.read(fileOf(TestId3.nested(200_000) + TestAdts.aac(40))))
+        // A shallow nest is an ordinary file: the outer chapter is read.
+        assertEquals(listOf(Chapter(0, 1_000)), chapters(reader.read(fileOf(TestId3.nested(3) + TestAudio.mp3(400)))))
+    }
+
+    /** Whatever Media3 decodes, a StackOverflowError in sniffing or reading is a malformed file, and the extractors are released. */
+    @Test
+    fun aStackOverflowInsideAnExtractorIsAMalformedFile() {
+        for (inSniff in listOf(true, false)) {
+            val extractor = OverflowingExtractor(inSniff)
+            val overflowing = FileChapterReader(extractors = { arrayOf(extractor) })
+            assertEquals(ChaptersResult.Rejected(ChapterProblem.Malformed), overflowing.read(fileOf(TestAudio.mp3(10))))
+            assertTrue("released (overflow in sniff: $inSniff)", extractor.released)
+        }
+    }
+
     @Test
     fun brokenFilesAreTypedResults() {
         assertEquals(ChaptersResult.Rejected(ChapterProblem.Malformed), reader.read(fileOf(ByteArray(0))))
@@ -250,6 +277,24 @@ class FileChapterReaderTest {
         val result = chapters(reader.read(fileOf(TestMp4.m4a(nero = marks))))
         assertEquals(listOf(0L to "One", 2_000L to "Two"), result.map { it.startMs to it.title })
         assertNull(result.first().url)
+    }
+}
+
+/** Overflows the stack, as Media3's ID3 decoder can on a deep nest: in [sniff] when [inSniff], else in [read]. */
+@OptIn(markerClass = [UnstableApi::class])
+private class OverflowingExtractor(private val inSniff: Boolean) : Extractor {
+    var released = false
+
+    override fun sniff(input: ExtractorInput): Boolean = if (inSniff) throw StackOverflowError() else true
+
+    override fun init(output: ExtractorOutput) = Unit
+
+    override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int = throw StackOverflowError()
+
+    override fun seek(position: Long, timeUs: Long) = Unit
+
+    override fun release() {
+        released = true
     }
 }
 

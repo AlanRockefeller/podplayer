@@ -155,6 +155,62 @@ class Id3ChapterEndsTest {
         assertEquals(Id3ScanResult.Rejected(ChapterProblem.TooSlow), scan(tag) { ++calls > 5 })
     }
 
+    /**
+     * CodeRabbit review, PR #31: Media3 decodes the frames inside a `CHAP` or `CTOC` by calling itself, so a deep nest
+     * of them overflowed the stack (a StackOverflowError, which escaped the reader). Nesting deeper than
+     * [Id3ScanLimits.maxNesting] is refused before Media3 sees the tag, whatever the chapters' times.
+     */
+    @Test
+    fun chapterFramesNestedTooDeeplyAreRejected() {
+        val most = Id3ScanLimits().maxNesting
+        val malformed = Id3ScanResult.Rejected(ChapterProblem.Malformed)
+        assertEquals(emptyList<OpenChapterEnd>(), ends(TestTags.tag(listOf(TestTags.nest(most)))))
+        assertEquals(malformed, scan(TestTags.tag(listOf(TestTags.nest(most + 1)))))
+        assertEquals(malformed, scan(TestTags.tag(listOf(TestTags.nest(most + 1, major = 3)), major = 3)))
+        // After ordinary frames, and with the outer chapter open-ended.
+        val open = TestTags.chap("open", 1_000, -1, subFrames = TestTags.nest(most))
+        assertEquals(malformed, scan(TestTags.tag(listOf(TestTags.chap("a", 0, 1_000, "A"), open))))
+        // In a table of contents, after its entries.
+        assertEquals(malformed, scan(TestTags.tag(listOf(TestTags.ctoc("toc", listOf("a", "b"), subFrames = TestTags.nest(most))))))
+        // A grouped outer frame: Media3 skips its group byte and decodes the rest.
+        val grouped = TestTags.frame("CHAP", byteArrayOf(7) + TestTags.chapBody("g", 0, 1_000, subFrames = TestTags.nest(most)), flags = 0x0040)
+        assertEquals(malformed, scan(TestTags.tag(listOf(grouped))))
+        // An element id longer than one read still hides nothing.
+        val longId = TestTags.chap("x".repeat(1_000), 0, 1_000, subFrames = TestTags.nest(most))
+        assertEquals(malformed, scan(TestTags.tag(listOf(longId))))
+        // 200,000 levels (5.6 MB) are refused at once, reading a few hundred bytes.
+        val deep = TestTags.tag(listOf(TestTags.nest(200_000)))
+        val took = measureTime { assertEquals(malformed, scan(deep, Id3ScanLimits(maxBytesRead = 4_096))) }
+        assertTrue("took $took", took < 2.seconds)
+    }
+
+    /** The nesting walk counts frames and bytes like the rest: a real tag's 1,000 chapters, each with its frames, pass. */
+    @Test
+    fun aThousandChaptersWithTheirFramesPass() {
+        val chaps = List(1_000) {
+            val link = TestTags.frame("WXXX", byteArrayOf(0, 0) + "https://show.example.org/$it".toByteArray())
+            val picture = TestTags.frame("APIC", byteArrayOf(0) + "image/jpeg".toByteArray() + byteArrayOf(0, 3, 0) + ByteArray(2_000))
+            TestTags.chap("c$it", it * 1_000, if (it % 2 == 0) -1 else it * 1_000 + 500, "Chapter $it", subFrames = link + picture)
+        }
+        val toc = TestTags.ctoc("toc", List(200) { "c$it" }, subFrames = TestTags.frame("TIT2", byteArrayOf(3) + "Contents".toByteArray()))
+        val tag = TestTags.tag(listOf(toc) + chaps)
+        assertEquals(500, ends(tag).size)
+        assertSound(tag, ends(tag))
+    }
+
+    /** CodeRabbit review, PR #31: a deadline that passed during the last read was not noticed, and the ends were accepted. */
+    @Test
+    fun aDeadlineThatPassesDuringTheLastReadIsTooSlow() {
+        val tag = TestTags.tag(listOf(TestTags.chap("a", 1_000, -1)))
+        var late = false
+        val file = TestTags.readAt(tag)
+        // The time runs out while the chapter's own bytes (after its frame header, at 20) are read, not at the one-byte
+        // read that checks the tag's last byte is in the file.
+        val slowLastRead = ReadAt { position, into, count -> file.read(position, into, count).also { if (position >= 20 && count > 1) late = true } }
+        assertEquals(Id3ScanResult.Rejected(ChapterProblem.TooSlow), Id3ChapterEnds.scan(slowLastRead, Id3ScanLimits()) { late })
+        assertEquals(listOf(1_000), ends(tag).map { it.startMs })
+    }
+
     /** The fuzz seeds in `corpus/id3` (:core:testing), one expectation each. */
     @Test
     fun theCorpus() {
@@ -174,6 +230,7 @@ class Id3ChapterEndsTest {
             assertEquals(name, starts, ends.map { it.startMs })
             assertSound(bytes, ends)
         }
+        assertEquals(Id3ScanResult.Rejected(ChapterProblem.Malformed), scan(Fixtures.bytes("corpus/id3/nested-chapters.id3")))
     }
 
     @Test
@@ -212,7 +269,26 @@ internal object TestTags {
         return "ID3".toByteArray() + byteArrayOf(major.toByte(), 0, flags.toByte()) + synchSafe(body.size) + body
     }
 
-    fun chap(id: String, startMs: Int, endMs: Int, title: String? = null, major: Int = 4, flags: Int = 0, plainSize: Boolean = false): ByteArray {
+    fun chap(
+        id: String,
+        startMs: Int,
+        endMs: Int,
+        title: String? = null,
+        major: Int = 4,
+        flags: Int = 0,
+        plainSize: Boolean = false,
+        subFrames: ByteArray = ByteArray(0),
+    ): ByteArray = frame("CHAP", chapBody(id, startMs, endMs, title, major, plainSize, subFrames), major, flags, plainSize)
+
+    fun chapBody(
+        id: String,
+        startMs: Int,
+        endMs: Int,
+        title: String? = null,
+        major: Int = 4,
+        plainSize: Boolean = false,
+        subFrames: ByteArray = ByteArray(0),
+    ): ByteArray {
         val body = ByteArrayOutputStream()
         body.write(id.toByteArray(Charsets.ISO_8859_1))
         body.write(0)
@@ -221,8 +297,46 @@ internal object TestTags {
         body.write(int32(-1))
         body.write(int32(-1))
         title?.let { body.write(frame("TIT2", byteArrayOf(3) + it.toByteArray(Charsets.UTF_8), major, plainSize = plainSize)) }
-        return frame("CHAP", body.toByteArray(), major, flags, plainSize)
+        body.write(subFrames)
+        return body.toByteArray()
     }
+
+    /** A table of contents (top-level, ordered) naming [children], then [subFrames]. At most 255 children. */
+    fun ctoc(id: String, children: List<String>, major: Int = 4, subFrames: ByteArray = ByteArray(0)): ByteArray {
+        val body = ByteArrayOutputStream()
+        body.write(id.toByteArray(Charsets.ISO_8859_1))
+        body.write(0)
+        body.write(0x03)
+        body.write(children.size)
+        for (child in children) {
+            body.write(child.toByteArray(Charsets.ISO_8859_1))
+            body.write(0)
+        }
+        body.write(subFrames)
+        return frame("CTOC", body.toByteArray(), major)
+    }
+
+    /**
+     * [levels] `CHAP` frames, each inside the one before, each from 0 to 1,000 ms (so Media3 decodes the frames inside
+     * every one). Written outside in, each frame's size known in advance, so 200,000 levels take one pass.
+     */
+    fun nest(levels: Int, major: Int = 4): ByteArray {
+        val each = NEST_FRAME
+        val out = ByteArray(levels * each)
+        for (level in 0 until levels) {
+            val at = level * each
+            val body = (levels - level) * each - 10
+            "CHAP".toByteArray(Charsets.ISO_8859_1).copyInto(out, at)
+            (if (major == 4) synchSafe(body) else int32(body)).copyInto(out, at + 4)
+            // Flags 0; element id "n" and its zero byte; start 0; end 1,000; offsets 0.
+            out[at + 10] = 'n'.code.toByte()
+            int32(1_000).copyInto(out, at + 16)
+        }
+        return out
+    }
+
+    /** One level of [nest]: a frame header, "n", a zero byte and four times. */
+    private const val NEST_FRAME = 10 + 2 + 16
 
     fun frame(id: String, body: ByteArray, major: Int = 4, flags: Int = 0, plainSize: Boolean = false): ByteArray =
         id.toByteArray(Charsets.ISO_8859_1) + (if (major == 4 && !plainSize) synchSafe(body.size) else int32(body.size)) +

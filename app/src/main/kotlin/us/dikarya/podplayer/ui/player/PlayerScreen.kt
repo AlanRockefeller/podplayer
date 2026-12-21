@@ -9,6 +9,7 @@ package us.dikarya.podplayer.ui.player
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
@@ -152,36 +153,17 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
         val panel = BuildTypeSetup.bufferStatsPanel
         if (state.buffering && stats != null && panel != null) panel(stats)
         val hasChapters = state.chapters.isNotEmpty()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            if (hasChapters) {
-                IconButton(onClick = viewModel::previousChapter) {
-                    Icon(painterResource(R.drawable.ic_skip_previous), contentDescription = stringResource(R.string.player_chapter_previous))
-                }
-            }
-            IconButton(onClick = viewModel::skipBack, modifier = Modifier.size(64.dp)) {
-                NumberedSkipIcon(
-                    R.drawable.ic_replay,
-                    state.skipBackSeconds,
-                    pluralStringResource(R.plurals.player_skip_back, state.skipBackSeconds, state.skipBackSeconds),
-                )
-            }
-            FilledIconButton(onClick = viewModel::togglePlay, modifier = Modifier.size(80.dp)) {
-                Icon(
-                    painterResource(if (state.playing) R.drawable.ic_pause else R.drawable.ic_play),
-                    contentDescription = stringResource(if (state.playing) R.string.action_pause else R.string.action_play),
-                    modifier = Modifier.size(44.dp),
-                )
-            }
-            IconButton(onClick = viewModel::skipForward, modifier = Modifier.size(64.dp)) {
-                NumberedSkipIcon(
-                    R.drawable.ic_forward_media,
-                    state.skipForwardSeconds,
-                    pluralStringResource(R.plurals.player_skip_forward, state.skipForwardSeconds, state.skipForwardSeconds),
-                )
-            }
-            if (hasChapters) {
-                IconButton(onClick = viewModel::nextChapter) {
-                    Icon(painterResource(R.drawable.ic_skip_next), contentDescription = stringResource(R.string.player_chapter_next))
+        // The chapter buttons sit beside the transport when it all fits (the owner's 360 dp); narrower, they get a row
+        // of their own, so every target keeps 48 dp (CodeRabbit review, PR #31: at 320 dp next chapter had 16 dp).
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val chaptersBeside = hasChapters && maxWidth >= TRANSPORT_WITH_CHAPTERS
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Transport(state, viewModel, chapters = chaptersBeside)
+                if (hasChapters && !chaptersBeside) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        PreviousChapterButton(viewModel)
+                        NextChapterButton(viewModel)
+                    }
                 }
             }
         }
@@ -231,6 +213,50 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
                 Text(stringResource(R.string.player_open_episode))
             }
         }
+    }
+}
+
+/** Skip back, play or pause, skip forward; with [chapters], the previous and next chapter buttons at either end. */
+@Composable
+private fun Transport(state: PlayerUiState, viewModel: PlayerViewModel, chapters: Boolean) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        if (chapters) PreviousChapterButton(viewModel)
+        IconButton(onClick = viewModel::skipBack, modifier = Modifier.size(64.dp)) {
+            NumberedSkipIcon(
+                R.drawable.ic_replay,
+                state.skipBackSeconds,
+                pluralStringResource(R.plurals.player_skip_back, state.skipBackSeconds, state.skipBackSeconds),
+            )
+        }
+        FilledIconButton(onClick = viewModel::togglePlay, modifier = Modifier.size(80.dp)) {
+            Icon(
+                painterResource(if (state.playing) R.drawable.ic_pause else R.drawable.ic_play),
+                contentDescription = stringResource(if (state.playing) R.string.action_pause else R.string.action_play),
+                modifier = Modifier.size(44.dp),
+            )
+        }
+        IconButton(onClick = viewModel::skipForward, modifier = Modifier.size(64.dp)) {
+            NumberedSkipIcon(
+                R.drawable.ic_forward_media,
+                state.skipForwardSeconds,
+                pluralStringResource(R.plurals.player_skip_forward, state.skipForwardSeconds, state.skipForwardSeconds),
+            )
+        }
+        if (chapters) NextChapterButton(viewModel)
+    }
+}
+
+@Composable
+private fun PreviousChapterButton(viewModel: PlayerViewModel) {
+    IconButton(onClick = viewModel::previousChapter) {
+        Icon(painterResource(R.drawable.ic_skip_previous), contentDescription = stringResource(R.string.player_chapter_previous))
+    }
+}
+
+@Composable
+private fun NextChapterButton(viewModel: PlayerViewModel) {
+    IconButton(onClick = viewModel::nextChapter) {
+        Icon(painterResource(R.drawable.ic_skip_next), contentDescription = stringResource(R.string.player_chapter_next))
     }
 }
 
@@ -463,6 +489,9 @@ internal const val TAG_CURRENT_CHAPTER = "current_chapter"
 
 /** How wide a chapter mark is cut into the seek bar's track. */
 private val CHAPTER_MARK_WIDTH = 2.dp
+
+/** Skip back (64 dp), play (80 dp), skip forward (64 dp) and the two 48 dp chapter buttons side by side. */
+private val TRANSPORT_WITH_CHAPTERS = 64.dp + 80.dp + 64.dp + 48.dp + 48.dp
 
 /** The buffered part of the seek bar: the played colour, faded, over the unplayed track. */
 private const val BUFFERED_ALPHA = 0.4f

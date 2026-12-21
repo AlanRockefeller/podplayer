@@ -218,6 +218,9 @@ class DataLayer(
         val db = PodDatabases.builder(appContext, files.databaseFile) {
             log.e(TAG, "SQLite reported a damaged database; the file is kept for the next start's check")
         }.build()
+        // Rows too big to read that a library read repaired (DATA-1) go to the log the owner reads; the messages hold
+        // counts and exception types only, and AppLog redacts every line anyway.
+        db.rowLimitsLog = { message -> log.w(TAG, message) }
         try {
             // Opening runs any migrations now, not on the first query from some screen.
             db.openHelper.writableDatabase

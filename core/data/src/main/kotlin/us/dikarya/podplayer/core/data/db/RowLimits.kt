@@ -7,8 +7,11 @@
 package us.dikarya.podplayer.core.data.db
 
 import android.database.sqlite.SQLiteBlobTooBigException
+import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import android.os.CancellationSignal
 import android.util.Log
+import androidx.core.database.sqlite.transaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +33,9 @@ import kotlinx.coroutines.withContext
  * - When a refresh is stored (FeedRepository.applyRefresh): [fit] drops the JSON extras, then cuts notes or the
  *   description, and the refresh reports how many rows it cut, as the parser does for a field over its cap.
  * - A row an older version stored is cut down by [repair], in plain SQL that never reads the row through a cursor:
- *   once on the upgrade to v6, and again whenever a library read meets a row too big to read ([repairingReads]).
+ *   once on the upgrade to v6, on every restored backup before its rows are checked ([repairInTransaction]; a
+ *   backup taken while DATA-1 had stored such a row is exactly the one its owner restores), and again whenever a
+ *   library read meets a row too big to read ([repairingReads]).
  */
 object RowLimits {
     /** Half of Android's default 2 MiB CursorWindow, so a row always fits with room to spare. */
@@ -84,17 +89,43 @@ object RowLimits {
      * the description), stopping as soon as the row fits. Reads only row ids through a cursor. Returns the number
      * of rows that were over the limit. Call it inside a transaction.
      */
-    fun repair(db: SupportSQLiteDatabase): Int =
-        repairTable(db, "feeds", bytesSql(FEED_TEXT_COLUMNS), FEED_STEPS) +
-            repairTable(db, "episodes", bytesSql(EPISODE_TEXT_COLUMNS), EPISODE_STEPS)
+    fun repair(db: SupportSQLiteDatabase): Int = repair(
+        ids = { sql -> db.query(sql).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
+        exec = db::execSQL,
+    )
 
-    private fun repairTable(db: SupportSQLiteDatabase, table: String, bytes: String, steps: List<String>): Int {
-        val ids = db.query("SELECT id FROM $table WHERE $bytes > $MAX_ROW_BYTES").use { cursor ->
-            buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
-        }
+    /**
+     * [repair] on a plain SQLite connection, in its own transaction: a restored backup's staged copy, checked outside
+     * Room (BackupManager). Run it only once the file's schema matched this version's, so the tables and columns exist
+     * and no trigger of the file's own runs on these updates. A [cancel]led check (the restore's deadline, BAK-5) stops
+     * the scans and stops between updates, each of which touches at most a chunk of rows, and the transaction rolls
+     * back with an [android.os.OperationCanceledException].
+     */
+    internal fun repairInTransaction(db: SQLiteDatabase, cancel: CancellationSignal? = null): Int = db.transaction {
+        repair(
+            ids = { sql -> rawQuery(sql, null, cancel).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } } },
+            exec = { sql ->
+                cancel?.throwIfCanceled()
+                execSQL(sql)
+            },
+        )
+    }
+
+    private fun repair(ids: (String) -> List<Long>, exec: (String) -> Unit): Int =
+        repairTable(ids, exec, "feeds", bytesSql(FEED_TEXT_COLUMNS), FEED_STEPS) +
+            repairTable(ids, exec, "episodes", bytesSql(EPISODE_TEXT_COLUMNS), EPISODE_STEPS)
+
+    private fun repairTable(
+        query: (String) -> List<Long>,
+        exec: (String) -> Unit,
+        table: String,
+        bytes: String,
+        steps: List<String>,
+    ): Int {
+        val ids = query("SELECT id FROM $table WHERE $bytes > $MAX_ROW_BYTES")
         for (chunk in ids.chunked(CHUNK)) {
             val inList = chunk.joinToString(",")
-            for (step in steps) db.execSQL("UPDATE $table SET $step WHERE id IN ($inList) AND $bytes > $MAX_ROW_BYTES")
+            for (step in steps) exec("UPDATE $table SET $step WHERE id IN ($inList) AND $bytes > $MAX_ROW_BYTES")
         }
         return ids.size
     }
@@ -164,7 +195,6 @@ object RowLimits {
     }
 
     private const val CHUNK = 500
-    private const val TAG = "RowLimits"
 
     /**
      * For a library Flow: a row too big to read (DATA-1) is repaired and the query runs again, and any other read
@@ -176,9 +206,9 @@ object RowLimits {
      * query runs again at once after the first repair that cut something; a repair that failed (storage full,
      * say) or found nothing to cut is tried again after a pause, which grows until a read succeeds.
      */
-    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = repairingReads { repair(db) }
+    internal fun <T> Flow<T>.repairingReads(db: PodDatabase): Flow<T> = repairingReads(log = { db.rowLimitsLog(it) }) { repair(db) }
 
-    internal fun <T> Flow<T>.repairingReads(repair: suspend () -> Int): Flow<T> {
+    internal fun <T> Flow<T>.repairingReads(log: (String) -> Unit = { Log.w("RowLimits", it) }, repair: suspend () -> Int): Flow<T> {
         val reads = this
         return flow {
             // For this collector, since its last value: failed tries, and whether a repair already cut rows.
@@ -196,10 +226,10 @@ object RowLimits {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Log.w(TAG, "A library read met a row too big to read, and the repair failed (${e.javaClass.simpleName})")
+                            log("A library read met a row too big to read, and the repair failed (${e.javaClass.simpleName})")
                             null
                         }
-                        if (rows != null) Log.w(TAG, "A library read met a row too big to read; repaired $rows rows")
+                        if (rows != null) log("A library read met a row too big to read; repaired $rows rows")
                         if (rows != null && rows > 0 && !repaired) {
                             repaired = true
                         } else {
@@ -208,7 +238,7 @@ object RowLimits {
                         true
                     }
                     else -> {
-                        Log.w(TAG, "A library read failed (${cause.javaClass.simpleName}); trying again")
+                        log("A library read failed (${cause.javaClass.simpleName}); trying again")
                         delay(pause(failures++))
                         true
                     }

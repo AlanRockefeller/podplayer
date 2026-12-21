@@ -117,9 +117,10 @@ class ShowPreviewViewModel(private val deps: BrowseDeps, private val feedUrl: St
         work?.cancel()
         mutable.value = ShowPreviewState.Loading
         work = viewModelScope.launch {
-            val existing = deps.repositories()?.feeds?.feeds()?.first()?.firstOrNull { it.url == feedUrl }
+            // Every address of a subscribed show, the ones its feed moved from too: Apple keeps listing the old one (UI1-4).
+            val existing = deps.repositories()?.feeds?.subscribedUrls()?.first()?.get(feedUrl)
             if (existing != null) {
-                openedId.value = existing.id
+                openedId.value = existing
                 return@launch
             }
             if (!deps.online.value) {

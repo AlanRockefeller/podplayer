@@ -26,6 +26,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.data.repo.MoveResult
+import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.net.FetchResult
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
@@ -529,6 +531,26 @@ class ListImportViewModelTest {
         assertEquals(emptyList<String>(), summary.unmatchedEpisodes)
         val science = env.repos.feeds.feeds().first().single()
         assertTrue(env.repos.episodes.forFeed(science.id).first().single { it.title == "Episode 3" }.starred)
+    }
+
+    /** UI1-4: a list naming a show at the address its feed moved from marks it as already subscribed. */
+    @Test
+    fun aShowWhoseFeedMovedIsAlreadySubscribedAtItsOldAddress() = runBlocking {
+        appleAnswers()
+        val old = "https://feeds.example.com/science.xml"
+        val id = (env.repos.feeds.subscribe(old, ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        assertEquals(MoveResult.Moved, env.repos.feeds.moveUrl(id, "https://moved.example.com/science.xml"))
+        val vm = ListImportViewModel(env.deps)
+        vm.onTextChange(old)
+        vm.findShows()
+        val state = awaitState(vm.state) { s -> s.rows.isNotEmpty() && !s.matching && s.subscribedUrls.isNotEmpty() }
+        assertEquals(old, state.rows.single().chosenHit?.feedUrl)
+        assertEquals(id, state.subscribedUrls[old])
+        vm.confirm()
+        val summary = awaitState(vm.state) { it.summary != null }.summary!!
+        assertEquals(1, summary.alreadySubscribed)
+        assertEquals(0, summary.added)
+        assertEquals(listOf(id), env.repos.feeds.feeds().first().map { it.id })
     }
 
     @Test

@@ -113,6 +113,12 @@ class FeedPreviewerTest {
         assertEquals(OpmlOutcome.Failed(DiscoverProblem.FileUnreadable), OpmlFile.read { null })
         assertEquals(OpmlOutcome.Failed(DiscoverProblem.FileUnreadable), OpmlFile.read { throw IOException("gone") })
         assertEquals(OpmlOutcome.Failed(DiscoverProblem.FileUnreadable), OpmlFile.read { throw SecurityException("no") })
+        // UI1-8: a third-party documents provider can throw any runtime exception, from opening or from reading.
+        assertEquals(OpmlOutcome.Failed(DiscoverProblem.FileUnreadable), OpmlFile.read { throw UnsupportedOperationException("provider") })
+        val broken = object : InputStream() {
+            override fun read(): Int = throw IllegalStateException("provider")
+        }
+        assertEquals(OpmlOutcome.Failed(DiscoverProblem.FileUnreadable), OpmlFile.read { broken })
         val notOpml = OpmlFile.read { ByteArrayInputStream(rss("x").toByteArray()) }
         assertTrue("$notOpml", (notOpml as OpmlOutcome.Failed).problem is DiscoverProblem.NotOpml)
     }

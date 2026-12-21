@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import us.dikarya.podplayer.core.model.Feed
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.EpisodeActions
 import us.dikarya.podplayer.ui.browse.EpisodeItem
@@ -26,6 +27,8 @@ data class StarredUiState(
     val query: String = "",
     val items: List<EpisodeItem> = emptyList(),
     val online: Boolean = true,
+    /** The listed episodes' shows, so "Share starred" can leave out links to a feed's own address (UI2-2). */
+    val feeds: Map<Long, Feed> = emptyMap(),
 ) {
     /** Nothing starred at all (as opposed to a search with no matches). */
     val nothingStarred: Boolean get() = !loading && items.isEmpty() && query.isBlank()
@@ -56,6 +59,7 @@ class StarredViewModel(private val deps: BrowseDeps) : ViewModel() {
                         query = q,
                         items = episodes.map { e -> EpisodeItem.of(e, feeds[e.feedId], records[e.id], downloads[e.id], e.id in queued, playback) },
                         online = online,
+                        feeds = feeds,
                     )
                 }
             }
@@ -71,7 +75,7 @@ class StarredViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     /** What "Share starred" sends: the episodes listed now (the search applies). */
     fun shareText(heading: String, untitled: String): String =
-        StarredShare.text(heading, untitled, state.value.items.map { it.episode to it.showTitle })
+        StarredShare.text(heading, untitled, state.value.let { s -> s.items.map { it.episode to s.feeds[it.episode.feedId] } })
 
     private companion object {
         const val STOP_AFTER_MS = 5_000L

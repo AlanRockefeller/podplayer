@@ -56,6 +56,7 @@ import us.dikarya.podplayer.ui.browse.CenteredMessage
 import us.dikarya.podplayer.ui.browse.MIN_TITLE_EMS
 import us.dikarya.podplayer.ui.browse.textRoom
 import us.dikarya.podplayer.ui.browse.EpisodeItem
+import us.dikarya.podplayer.ui.browse.LibraryClosed
 import us.dikarya.podplayer.ui.browse.Loading
 import us.dikarya.podplayer.ui.browse.OfflineBanner
 import us.dikarya.podplayer.ui.browse.StarButton
@@ -72,6 +73,7 @@ fun EpisodeScreen(viewModel: EpisodeViewModel, onOpenShow: (Long) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     StarUndoBar(viewModel.actions)
     if (state.loading) return Loading()
+    if (state.libraryClosed) return LibraryClosed()
     val item = state.item ?: return CenteredMessage(stringResource(R.string.episode_gone))
     var link by remember { mutableStateOf<RichStyle.Link?>(null) }
     val colors = PodplayerTheme.colors
@@ -163,7 +165,7 @@ private fun Actions(item: EpisodeItem, viewModel: EpisodeViewModel, downloadsWif
         Button(onClick = { actions.togglePlay(item) }) {
             Icon(painterResource(if (item.playing) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = null)
             Spacer(Modifier.width(4.dp))
-            Text(stringResource(if (item.playing) R.string.action_pause else if (item.positionMs > 0 && !item.played) R.string.action_resume else R.string.action_play))
+            Text(stringResource(item.playLabel))
         }
         OutlinedButton(onClick = { actions.toggleQueue(item) }) {
             Text(stringResource(if (item.queued) R.string.action_remove_from_queue else R.string.action_add_to_queue))

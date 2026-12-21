@@ -44,6 +44,13 @@ class RedirectChain(val start: HttpUrl, val hops: List<RedirectHop>) {
     override fun toString() = "RedirectChain(${redact(start)}, $hops)"
 }
 
+/**
+ * Same scheme, host and port: the only case where credentials sent to [a] may also go to [b]. The gate drops them on
+ * any other redirect, and FeedRefresher carries a feed's userinfo across a 301/308 only under this rule (NET-2), so
+ * an https feed's password is never stored in an http URL nor sent to another port.
+ */
+fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.scheme == b.scheme && a.host == b.host && a.port == b.port
+
 /** The chain a response came through; set by [RedirectInterceptor] on the final request. */
 val Response.redirectChain: RedirectChain
     get() = request.tag(RedirectChain::class) ?: RedirectChain(request.url, emptyList())
@@ -117,9 +124,7 @@ internal class RedirectInterceptor(private val maxRedirects: Int) : Interceptor 
         private fun nextRequest(previous: Request, target: HttpUrl, code: Int): Request {
             val builder = previous.newBuilder().url(target)
             if (code == 303 && previous.method != "HEAD") builder.get()
-            val sameOrigin = target.scheme == previous.url.scheme && target.host == previous.url.host &&
-                target.port == previous.url.port
-            if (!sameOrigin) CREDENTIAL_HEADERS.forEach { builder.removeHeader(it) }
+            if (!sameOrigin(target, previous.url)) CREDENTIAL_HEADERS.forEach { builder.removeHeader(it) }
             return builder.build()
         }
     }

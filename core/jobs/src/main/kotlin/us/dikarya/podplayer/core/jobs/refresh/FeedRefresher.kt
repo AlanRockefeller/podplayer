@@ -39,6 +39,7 @@ import us.dikarya.podplayer.core.net.RedirectChain
 import us.dikarya.podplayer.core.net.UrlCheck
 import us.dikarya.podplayer.core.net.UrlPolicy
 import us.dikarya.podplayer.core.net.redact
+import us.dikarya.podplayer.core.net.sameOrigin
 
 /**
  * Feed refresh (SPEC §8, LESSONS "Refresh").
@@ -130,16 +131,22 @@ class FeedRefresher(
 
     private class FeedOutcome(val kind: Kind, val newEpisodes: Int = 0)
 
-    private suspend fun refreshOne(repos: Repositories, feedId: Long): FeedOutcome {
-        val target = repos.feeds.refreshTarget(feedId) ?: return FeedOutcome(Kind.Skipped)
-        return try {
-            fetchAndApply(repos, target)
+    private suspend fun refreshOne(repos: Repositories, feedId: Long): FeedOutcome = try {
+        // Inside the try: a feed whose row can't be read (DATA-1) must fail alone, not cancel every other feed.
+        val target = repos.feeds.refreshTarget(feedId)
+        if (target == null) FeedOutcome(Kind.Skipped) else fetchAndApply(repos, target)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Our bug or a storage problem, not the feed's; still never crash the refresh of the others.
+        log.e(TAG, "Feed $feedId: refresh failed unexpectedly", e)
+        try {
+            fail(repos, feedId, "Something went wrong while saving the feed. The app log has details.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Our bug or a storage problem, not the feed's; still never crash the refresh of the others.
-            log.e(TAG, "Feed $feedId: refresh failed unexpectedly", e)
-            fail(repos, target, "Something went wrong while saving the feed. The app log has details.")
+            log.e(TAG, "Feed $feedId: the failure couldn't be recorded either", e)
+            FeedOutcome(Kind.Failed)
         }
     }
 
@@ -172,12 +179,17 @@ class FeedRefresher(
                                 if (applied.noLongerInFeed > 0) add("${applied.noLongerInFeed} no longer in the feed")
                                 if (applied.backInFeed > 0) add("${applied.backInFeed} back in the feed")
                                 if (applied.skippedWithoutEnclosure > 0) add("${applied.skippedWithoutEnclosure} items without audio skipped")
+                                if (applied.cutToFit > 0) add("${applied.cutToFit} too large to store whole, so extras and notes were cut")
+                                if (applied.tooLarge > 0) add("${applied.tooLarge} too large to store, so left as they were")
                                 addAll(Messages.warnings(parsed.warnings))
                             }
                             val summary = "${applied.inserted} new, ${applied.updated} updated" +
                                 details.joinToString("") { "; $it" } + "."
                             repos.logs.addRefresh(id, RefreshOutcome.Updated, sentence(summary, moved), applied.inserted, applied.updated)
                             log.i(TAG, "Feed $id: ${applied.inserted} new, ${applied.updated} updated")
+                            if (applied.cutToFit > 0 || applied.tooLarge > 0) {
+                                log.w(TAG, "Feed $id: ${applied.cutToFit} rows over the row size limit were cut, ${applied.tooLarge} not stored")
+                            }
                             FeedOutcome(Kind.Updated, applied.inserted)
                         }
                     }
@@ -186,27 +198,29 @@ class FeedRefresher(
         }
     }
 
-    private suspend fun fail(repos: Repositories, target: RefreshTarget, message: String): FeedOutcome {
+    private suspend fun fail(repos: Repositories, target: RefreshTarget, message: String): FeedOutcome = fail(repos, target.feedId, message)
+
+    private suspend fun fail(repos: Repositories, feedId: Long, message: String): FeedOutcome {
         val now = clock()
-        val failures = repos.feeds.recordRefreshFailure(target.feedId, message, now) { failures -> now + backoff.delayMs(failures) }
-        repos.logs.addRefresh(target.feedId, RefreshOutcome.Failed, message)
-        log.w(TAG, "Feed ${target.feedId}: failure $failures in a row: $message")
+        val failures = repos.feeds.recordRefreshFailure(feedId, message, now) { failures -> now + backoff.delayMs(failures) }
+        repos.logs.addRefresh(feedId, RefreshOutcome.Failed, message)
+        log.w(TAG, "Feed $feedId: failure $failures in a row: $message")
         return FeedOutcome(Kind.Failed)
     }
 
     /**
-     * SPEC §3: a 301/308 moves the stored URL. Credentials written into the URL stay with it while the feed
-     * stays on the same host (the gate dropped them for any other host anyway). Returns a sentence for the log.
+     * SPEC §3: a 301/308 moves the stored URL. Credentials written into the URL stay with it only on the same origin
+     * ([movedUrl]). Returns a sentence for the log.
      */
     private suspend fun applyMove(repos: Repositories, feedId: Long, requested: HttpUrl, chain: RedirectChain): String? {
-        var moved = chain.permanentUrl ?: return null
-        if (moved.host == requested.host && moved.username.isEmpty() && requested.username.isNotEmpty()) {
-            moved = moved.newBuilder().username(requested.username).password(requested.password).build()
-        }
+        val permanent = chain.permanentUrl ?: return null
+        val moved = movedUrl(requested, permanent)
+        val leftBehind = requested.username.isNotEmpty() && moved.username.isEmpty()
         return when (val result = repos.feeds.moveUrl(feedId, moved.toString())) {
             MoveResult.Moved -> {
                 log.i(TAG, "Feed $feedId moved permanently to ${redact(moved)}")
-                "The feed moved permanently to ${redact(moved)}; the subscription now uses that address."
+                val kept = if (leftBehind) " $CREDENTIALS_LEFT_BEHIND" else ""
+                "The feed moved permanently to ${redact(moved)}; the subscription now uses that address.$kept"
             }
             is MoveResult.AlreadySubscribed ->
                 "The feed says it moved to an address you're already subscribed to, so this subscription keeps its old address."
@@ -217,7 +231,21 @@ class FeedRefresher(
 
     private fun sentence(first: String, second: String?) = if (second == null) first else "$first $second"
 
-    private companion object {
-        const val TAG = "Refresh"
+    internal companion object {
+        private const val TAG = "Refresh"
+        private const val CREDENTIALS_LEFT_BEHIND =
+            "The user name and password stayed with the old address, which used another scheme, host or port."
+
+        /**
+         * Where a feed that moved permanently to [moved] is stored. The owner's userinfo is carried over only on the
+         * same scheme, host and port ([sameOrigin], the gate's own rule), so a move from https to http, or to another
+         * port, never stores the password in a URL that would send it in the clear or to another server (NET-2).
+         */
+        internal fun movedUrl(requested: HttpUrl, moved: HttpUrl): HttpUrl =
+            if (moved.username.isEmpty() && requested.username.isNotEmpty() && sameOrigin(requested, moved)) {
+                moved.newBuilder().username(requested.username).password(requested.password).build()
+            } else {
+                moved
+            }
     }
 }

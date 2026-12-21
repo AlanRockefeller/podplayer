@@ -73,6 +73,11 @@ class RoomPlaybackStore(
         )
     }
 
+    override fun episodeExists(id: Long): Flow<Boolean> = flow {
+        val repos = repos() ?: return@flow emit(false)
+        emitAll(repos.episodes.observe(id).map { it != null }.distinctUntilChanged())
+    }
+
     /**
      * The part of the episode a download has on the phone (waiting, running, paused or given up), if the stream can
      * carry on after it: some bytes, and a validator the server can confirm the file with (`If-Range`). Without
@@ -118,7 +123,15 @@ class RoomPlaybackStore(
         repos()?.queue?.remove(id)
     }
 
-    override suspend fun currentEpisodeId(): Long? = data.device.currentEpisodeId()
+    /**
+     * Read once the library has opened (or failed to): applying a restore clears this phone's loaded episode before
+     * the library is reported ready, because its id belongs to the replaced library (BAK-8). Read earlier, the old id
+     * would win over the restored Up Next.
+     */
+    override suspend fun currentEpisodeId(): Long? {
+        repos()
+        return data.device.currentEpisodeId()
+    }
 
     override suspend fun setCurrentEpisodeId(id: Long?) = data.device.setCurrentEpisodeId(id)
 

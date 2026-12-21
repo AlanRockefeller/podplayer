@@ -28,6 +28,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import us.dikarya.podplayer.core.data.logs.AppLog
 
 sealed interface ProbeResult {
     /** Audio Media3 can play, [durationMs] long. [mimeType] is the audio track's type as Media3 read it. */
@@ -65,12 +66,16 @@ internal data class ProbedTrack(val type: Int, val sampleMimeType: String?)
  * video, and its duration can be read; the MIME type and size the feed declared don't matter.
  *
  * The file is hostile input: every extractor failure is a [ProbeResult.Rejected], never an exception, and
- * the whole probe has a time limit. Reading normally stops at the headers; only when the container gives no
+ * the whole probe has a time limit. That includes [OutOfMemoryError]: Media3's MP4 extractors allocate a buffer
+ * as large as a leaf atom's declared size before reading it (up to 2 GB, never checked against the file's
+ * length), so a few hostile bytes can ask for more memory than the app has. The allocation fails before
+ * anything is held, so the error is caught here and the file refused (JOBS-2). Reading normally stops at the headers; only when the container gives no
  * duration does it read on (to the end at most) and use the last sample's time.
  */
 @OptIn(markerClass = [UnstableApi::class])
 class AudioProbe(
     private val timeLimit: Duration = 20.seconds,
+    private val log: AppLog? = null,
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     fun probe(file: File): ProbeResult {
@@ -83,6 +88,9 @@ class AudioProbe(
             ProbeResult.Rejected(ProbeProblem.Unreadable)
         } catch (_: RuntimeException) {
             // Extractors throw assorted runtime exceptions on hostile input; none of them is our bug.
+            ProbeResult.Rejected(ProbeProblem.Unrecognized)
+        } catch (_: OutOfMemoryError) {
+            log?.w(TAG, "A downloaded file declared a part too large for memory; it was refused (${file.length()} bytes on disk)")
             ProbeResult.Rejected(ProbeProblem.Unrecognized)
         }
     }
@@ -138,6 +146,10 @@ class AudioProbe(
                     false
                 } catch (_: RuntimeException) {
                     false
+                } catch (e: OutOfMemoryError) {
+                    // Release them all before handing the error up (see probe()).
+                    candidates.forEach { it.release() }
+                    throw e
                 }
                 if (recognised) {
                     chosen = candidate
@@ -216,6 +228,8 @@ class AudioProbe(
     }
 
     companion object {
+        private const val TAG = "Probe"
+
         /**
          * The verdict on what the extractor found. A video track whose samples are JPEG pictures is chapter
          * art (enhanced podcasts), not video.

@@ -16,6 +16,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -61,6 +62,8 @@ class Downloads(
      */
     suspend fun enqueue(episodeId: Long, auto: Boolean = false): Boolean {
         val episode = repositories()?.episodes?.get(episodeId) ?: return false
+        // Its show is being unsubscribed ([removeFeed]): nothing of it may be queued meanwhile (JOBS-8).
+        if (episode.feedId in removing) return false
         if (!runner.queue(episodeId)) return false
         return withContext(NonCancellable) { applying.withLock { submit(episode, auto) } }
     }
@@ -127,6 +130,27 @@ class Downloads(
         return updated + updatedAuto
     }
 
+    /**
+     * At start-up: a record left Downloading with no transfer behind it (the process died mid-transfer, or an older
+     * build left it so) would show a frozen ring (JOBS-1). Each one whose work isn't running is repaired: Paused with
+     * the bytes on disk, back to Queued when nothing is on disk and its work still waits, or cleared when neither.
+     * Only Downloading records: a Queued one may be a download whose work is about to be submitted ([enqueue]
+     * records it first). A transfer holding the episode's lock is left to its worker, without waiting for it.
+     * Returns how many were repaired.
+     */
+    suspend fun repairInterrupted(): Int = applying.withLock {
+        val repos = repositories() ?: return@withLock 0
+        val stuck = repos.media.observeAll().first().filter { it.state == DownloadState.Downloading }
+        var repaired = 0
+        for (file in stuck) {
+            val work = unfinishedWork(file.episodeId)
+            if (work?.state == WorkInfo.State.RUNNING) continue
+            if (runner.repairInterrupted(file.episodeId, workWaiting = work != null)) repaired++
+        }
+        if (repaired > 0) log.i(TAG, "$repaired downloads left as running by an earlier run were repaired")
+        repaired
+    }
+
     private fun request(episode: Episode, wifiOnly: Boolean, id: UUID?, auto: Boolean): OneTimeWorkRequest {
         val network = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
         return OneTimeWorkRequestBuilder<DownloadWorker>()
@@ -146,13 +170,13 @@ class Downloads(
             .build()
     }
 
-    /** Stops a download; the bytes so far are kept, and downloading again resumes. */
     /**
-     * Stops a download. A running one records the stop through its worker; one that hadn't started yet is
-     * cleared here, or its record would stay "Queued" with nothing to run it.
+     * Stops a download; the bytes so far are kept, and downloading again resumes. A running one records the stop
+     * through its worker; one that isn't running is cleared here, or its record would stay "Queued" or "Downloading"
+     * with nothing to run it (JOBS-1). The cancel is awaited first, so the work can't start once this has looked.
      */
     suspend fun cancel(episodeId: Long) {
-        workManager().cancelUniqueWork(workName(episodeId))
+        withContext(Dispatchers.IO) { workManager().cancelUniqueWork(workName(episodeId)).result.get() }
         runner.stoppedBeforeStart(episodeId)
     }
 
@@ -163,18 +187,37 @@ class Downloads(
     }
 
     /**
-     * Unsubscribes: stops the feed's downloads, deletes its media folder, then removes the feed, whose rows
-     * cascade (PROGRESS "Later", S5).
+     * Unsubscribes: stops the feed's downloads and deletes them, removes the feed, whose rows cascade (PROGRESS
+     * "Later", S5), and only then deletes its media folder. From the start, [enqueue] refuses the show's episodes, for
+     * the owner and for an auto-download pass that read the show before it went (JOBS-8). One that got past that check
+     * just before is still handled: its work is cancelled once more after the feed is gone, and a transfer already
+     * running deletes its own file when it finds its episode gone.
+     *
+     * The refusal is kept in memory, not in the database: `feeds.subscribed = 0` already means a show kept aside,
+     * whose episodes the owner may download, and an unsubscribe doesn't outlive the process.
      */
     suspend fun removeFeed(feedId: Long) {
         val repos = repositories() ?: return
-        workManager().cancelAllWorkByTag(feedTag(feedId))
-        for (file in repos.media.forFeed(feedId)) runner.delete(file.episodeId)
-        withContext(Dispatchers.IO) {
-            paths.resolve("${MediaPaths.MEDIA_DIR}/$feedId")?.deleteRecursively()
+        removing += feedId
+        try {
+            cancelFeedWork(feedId)
+            for (file in repos.media.forFeed(feedId)) runner.delete(file.episodeId)
+            repos.feeds.unsubscribe(feedId)
+            cancelFeedWork(feedId)
+            withContext(Dispatchers.IO) {
+                paths.resolve("${MediaPaths.MEDIA_DIR}/$feedId")?.deleteRecursively()
+            }
+        } finally {
+            removing -= feedId
         }
-        repos.feeds.unsubscribe(feedId)
         log.i(TAG, "Feed $feedId removed with its downloads")
+    }
+
+    /** Shows [removeFeed] is removing now. */
+    private val removing: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    private suspend fun cancelFeedWork(feedId: Long) {
+        withContext(Dispatchers.IO) { workManager().cancelAllWorkByTag(feedTag(feedId)).result.get() }
     }
 
     companion object {

@@ -10,6 +10,7 @@ import android.content.Context
 import androidx.work.ListenableWorker
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
+import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.jobs.cleanup.CleanUpWorker
 import us.dikarya.podplayer.core.jobs.cleanup.Housekeeping
 import us.dikarya.podplayer.core.jobs.download.DownloadTask
@@ -27,13 +28,15 @@ class PodplayerWorkerFactory(
     private val downloads: () -> DownloadTask,
     private val notifications: () -> DownloadNotifications,
     private val housekeeping: () -> Housekeeping = { Housekeeping {} },
+    /** Where the workers log unexpected failures (JOBS-5). */
+    private val log: AppLog? = null,
 ) : WorkerFactory() {
     override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker? =
         when (workerClassName) {
             BackupWorker::class.java.name -> BackupWorker(appContext, workerParameters, backups())
-            RefreshWorker::class.java.name -> RefreshWorker(appContext, workerParameters, refresher())
-            DownloadWorker::class.java.name -> DownloadWorker(appContext, workerParameters, downloads(), notifications())
-            CleanUpWorker::class.java.name -> CleanUpWorker(appContext, workerParameters, housekeeping())
+            RefreshWorker::class.java.name -> RefreshWorker(appContext, workerParameters, refresher(), log)
+            DownloadWorker::class.java.name -> DownloadWorker(appContext, workerParameters, downloads(), notifications(), log)
+            CleanUpWorker::class.java.name -> CleanUpWorker(appContext, workerParameters, housekeeping(), log)
             else -> null
         }
 }

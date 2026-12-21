@@ -59,6 +59,13 @@ class TimestampsTest {
     }
 
     @Test
+    fun `a duration of zero or less is unknown, not a limit`() {
+        // FEED-7: feeds write <itunes:duration>0</itunes:duration> as a placeholder.
+        assertEquals(listOf(0L, 754_000L), positions("Intro 00:00, topic 12:34", durationMs = 0))
+        assertEquals(listOf(0L, 754_000L), positions("Intro 00:00, topic 12:34", durationMs = -1))
+    }
+
+    @Test
     fun `many timestamps are capped`() {
         val text = (0 until 5_000).joinToString(" ") { "%d:%02d".format(it / 60, it % 60) }
         assertEquals(Timestamps.MAX_PER_TEXT, positions(text).size)

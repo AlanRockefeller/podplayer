@@ -12,6 +12,7 @@ import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ExecutorService
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -234,5 +235,37 @@ class AppLogTest {
         val texts = crashDir.listFiles()!!.map { it.readText() }
         assertEquals(4, texts.size)
         (1..4).forEach { n -> assertTrue(texts.any { "RuntimeException: thread$n\n" in it }) }
+    }
+
+    @Test
+    fun unicodeLineBreaksAndBidiControlsCannotForgeEntries() {
+        // Audit BAK-10: only C0 controls and DEL were replaced, so NEL, U+2028/U+2029 (line breaks in many editors)
+        // and bidi overrides from a feed title could forge or disguise an entry in an exported log.
+        val hostile = listOf('\u0085', '\u009b', '\u2028', '\u2029', '\u202a', '\u202e', '\u2066', '\u2069', '\u200e', '\u200f', '\u061c')
+        log.i("Feed", "Title" + hostile.joinToString("x") + " 2026-12-20T10:00:00.000Z E Crash: forged")
+        val text = allText()
+        for (c in hostile) assertFalse("U+%04X survived".format(c.code), c in text)
+        assertTrue(text, "forged" in text)
+    }
+
+    @Test
+    fun linesLoggedJustBeforeACrashAreWrittenBeforeTheCrashLine() {
+        // Audit BAK-11: the handler wrote its line at once and handed over to the platform, which ends the process,
+        // so lines still queued for the writer thread were lost.
+        val busyDir = File(tmp.root, "busy")
+        val busy = AppLog({ busyDir }, clock, echo = false)
+        try {
+            // The writer is still busy with earlier work, so the warning waits in its queue.
+            val writer = AppLog::class.java.getDeclaredField("writer").apply { isAccessible = true }.get(busy) as ExecutorService
+            writer.execute { Thread.sleep(300) }
+            busy.w("Download", "the last warning")
+            var onDiskAtDeath = ""
+            CrashHandler(busy, { File(busyDir, "crash") }, clock, "1.2.3") { _, _ -> onDiskAtDeath = File(busyDir, "app.log").readText() }
+                .uncaughtException(Thread.currentThread(), IllegalStateException("boom"))
+            assertTrue(onDiskAtDeath, "the last warning" in onDiskAtDeath)
+            assertTrue(onDiskAtDeath, onDiskAtDeath.indexOf("the last warning") < onDiskAtDeath.indexOf("Uncaught exception"))
+        } finally {
+            busy.close()
+        }
     }
 }

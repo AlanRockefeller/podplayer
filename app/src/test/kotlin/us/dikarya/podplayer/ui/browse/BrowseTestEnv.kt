@@ -103,16 +103,23 @@ class FakePlayback : PlaybackControls {
 class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadActions {
     val calls = mutableListOf<String>()
 
+    /** Thrown by every download, cancel and delete while set (WorkManager or the database failing). */
+    @Volatile
+    var failure: Exception? = null
+
     override suspend fun download(episodeId: Long) {
         calls += "download $episodeId"
+        failure?.let { throw it }
     }
 
     override suspend fun cancel(episodeId: Long) {
         calls += "cancel $episodeId"
+        failure?.let { throw it }
     }
 
     override suspend fun delete(episodeId: Long) {
         calls += "delete $episodeId"
+        failure?.let { throw it }
     }
 
     /** Thrown by the next unsubscribe, before the feed is removed (a delete that failed part way). */
@@ -126,6 +133,28 @@ class FakeDownloads(private val repos: suspend () -> Repositories?) : DownloadAc
             throw it
         }
         repos()?.feeds?.unsubscribe(feedId)
+    }
+}
+
+/** [Dispatchers.Default], counting what is sent to it: tests see that parsing left the main thread. */
+class CountingDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+    val dispatches = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Blocks run so far. */
+    val finished = java.util.concurrent.atomic.AtomicInteger()
+
+    /** When set, blocks dispatched now wait for it before running: a parse held part-way. */
+    @Volatile
+    var gate: java.util.concurrent.CountDownLatch? = null
+
+    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        dispatches.incrementAndGet()
+        val held = gate
+        Dispatchers.Default.dispatch(context) {
+            held?.await()
+            block.run()
+            finished.incrementAndGet()
+        }
     }
 }
 
@@ -170,6 +199,9 @@ class BrowseTestEnv(root: File) {
     /** Runs inside each subscribe before anything is written; a test can suspend here to hold it open. */
     var beforeSubscribe: suspend () -> Unit = {}
 
+    /** Where the screens parse large input; [CountingDispatcher.dispatches] says whether they did. */
+    val parsing = CountingDispatcher()
+
     val deps = BrowseDeps(
         repositories = { beforeRepositories(); data.awaitRepositories() },
         library = combine(data.repositories, libraryOpen) { repos, open -> repos.takeIf { open } },
@@ -178,11 +210,12 @@ class BrowseTestEnv(root: File) {
         downloads = downloads,
         refresh = { refreshes += it },
         online = online,
-        search = AppleSearch(gate),
+        search = AppleSearch(gate, parsing),
         previewer = FeedPreviewer(gate, androidFeedParser()),
         subscriptions = Subscriptions({ data.awaitRepositories() }, { beforeSubscribe(); data.settings.autoDownloadNewShows.first() }) { refreshes += it },
         log = log,
         importPacer = { Pacer(clock = { pacerNow }) { ms -> pacedWaits += ms; pacerNow += ms } },
+        parseDispatcher = parsing,
     )
 
     /** The list importer's pacing, on a clock of its own so tests don't wait: every wait is recorded. */
@@ -257,6 +290,30 @@ fun <T> awaitState(state: StateFlow<T>, timeoutMs: Long = 5_000, predicate: (T) 
         screen.cancel()
     }
 }
+
+/**
+ * Runs [block] with the test thread's uncaught-exception handler recording instead of passing on, and returns what
+ * it caught: what would have ended the app (a coroutine that threw in a view model's scope, which has no handler).
+ * The main looper runs a little longer afterwards, so writes that are still finishing get to throw.
+ */
+fun crashesDuring(block: () -> Unit): List<Throwable> {
+    val thread = Thread.currentThread()
+    val previous = thread.uncaughtExceptionHandler.takeIf { it !== thread.threadGroup }
+    val crashes = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+    thread.setUncaughtExceptionHandler { _, e -> crashes += e }
+    try {
+        block()
+        repeat(SETTLE_ROUNDS) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    } finally {
+        thread.setUncaughtExceptionHandler(previous)
+    }
+    return crashes.toList()
+}
+
+private const val SETTLE_ROUNDS = 50
 
 /** Runs the main looper until [condition] holds, for side effects that aren't in a state. */
 fun eventually(timeoutMs: Long = 5_000, condition: () -> Boolean) {

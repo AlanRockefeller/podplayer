@@ -163,7 +163,7 @@ private fun ContinueCard(item: EpisodeItem, onOpen: () -> Unit, onPlay: () -> Un
                 Button(onClick = onPlay, modifier = Modifier.padding(start = 8.dp, top = 4.dp)) {
                     Icon(painterResource(if (item.playing) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(if (item.playing) R.string.action_pause else if (item.positionMs > 0) R.string.action_resume else R.string.action_play))
+                    Text(stringResource(item.playLabel))
                 }
             },
         )

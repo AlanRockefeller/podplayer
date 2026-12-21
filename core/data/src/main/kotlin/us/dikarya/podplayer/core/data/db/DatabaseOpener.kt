@@ -6,6 +6,7 @@
 
 package us.dikarya.podplayer.core.data.db
 
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -13,6 +14,7 @@ import java.nio.file.StandardCopyOption
 import us.dikarya.podplayer.core.data.DataFiles
 import us.dikarya.podplayer.core.data.backup.Health
 import us.dikarya.podplayer.core.data.backup.IntegrityCheck
+import us.dikarya.podplayer.core.data.backup.RawDatabase
 
 /** What the start-up check decided about the database file. */
 sealed interface Prepared {
@@ -88,7 +90,10 @@ internal object DatabaseOpener {
             throw e
         }
         marker.delete()
-        dir.listFiles { f -> f.name.endsWith(".db") }
+        // Each kind ("replaced-", "damaged-") is pruned on its own: restores must never push out the damaged library
+        // Start fresh kept, which may hold data newer than any backup (audit BAK-9).
+        val kind = name.substringBefore('-', missingDelimiterValue = "").let { if (it.isEmpty()) "" else "$it-" }
+        dir.listFiles { f -> f.name.endsWith(".db") && f.name.startsWith(kind) }
             ?.sortedByDescending { it.lastModified() }
             ?.drop(keep)
             // Side files first, so an interrupted prune never leaves a database without its log.
@@ -131,7 +136,23 @@ internal object DatabaseOpener {
 internal object PendingRestore {
     class Applied(val settingsJson: String?)
 
-    fun apply(files: DataFiles, now: Long): Applied? {
+    /** What start-up makes of a staged database before it moves the library aside. */
+    private sealed interface Verdict {
+        data object Usable : Verdict
+
+        /** It can never become a library (empty, not a database, damaged, no schema): the restore is dropped. */
+        data class Rejected(val reason: String) : Verdict
+
+        /** It couldn't be checked now (no access, I/O error, locked): everything is kept for the next start. */
+        data class Unavailable(val reason: String) : Verdict
+    }
+
+    /**
+     * Applies a staged restore, or returns null when there is none. [onDropped] is told when a staged database
+     * isn't a usable library and was dropped, leaving the current library in place. Throws, keeping the staged
+     * restore for the next start, when it can't be checked or applied now. [delete] is for tests.
+     */
+    fun apply(files: DataFiles, now: Long, onDropped: (String) -> Unit = {}, delete: (File) -> Unit = { it.delete() }): Applied? {
         if (!files.pendingRestoreMarker.exists()) {
             // Leftovers of a staging that never finished.
             files.restoreDir.listFiles()?.forEach { it.delete() }
@@ -139,6 +160,19 @@ internal object PendingRestore {
         }
         val staged = files.stagedDatabase
         if (staged.exists()) {
+            // Staging validated this file completely, so a bad one means it didn't reach the disk whole, e.g. a power
+            // loss kept the marker's rename but not the data (audit BAK-2). A 0-byte file would otherwise open as a
+            // fresh, empty library in place of the owner's. Only a file that is definitely no library is dropped; one
+            // that merely can't be checked now is kept (CodeRabbit review, PR #28).
+            when (val verdict = inspect(staged)) {
+                Verdict.Usable -> Unit
+                is Verdict.Rejected -> {
+                    onDropped(verdict.reason)
+                    discard(files, delete)
+                    return null
+                }
+                is Verdict.Unavailable -> throw IOException("the staged restore can't be checked now: ${verdict.reason}")
+            }
             val db = files.databaseFile
             db.parentFile?.mkdirs()
             // The library being replaced is kept (a safety backup was also written when staging).
@@ -153,6 +187,37 @@ internal object PendingRestore {
             }
         }
         return Applied(files.stagedSettings.takeIf { it.isFile }?.readText()?.take(1024 * 1024))
+    }
+
+    private fun inspect(staged: File): Verdict {
+        if (staged.length() == 0L) return Verdict.Rejected("the staged file is empty")
+        return try {
+            RawDatabase.use(staged, wal = false) { db ->
+                val result = db.rawQuery("PRAGMA integrity_check(20)", null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0) ?: "") }
+                }
+                when {
+                    result != listOf("ok") -> Verdict.Rejected(result.joinToString("; ").take(500))
+                    db.version < 1 -> Verdict.Rejected("no library in the staged file")
+                    else -> Verdict.Usable
+                }
+            }
+        } catch (e: SQLiteDatabaseCorruptException) {
+            // Also "file is not a database". The message names no URLs.
+            Verdict.Rejected("${e.javaClass.simpleName}: ${e.message?.take(200)}")
+        } catch (e: RuntimeException) {
+            Verdict.Unavailable("${e.javaClass.simpleName}: ${e.message?.take(200)}")
+        }
+    }
+
+    /**
+     * Drops a rejected restore. The marker goes first: without it an interrupted discard leaves only leftovers, which
+     * the next start clears, never "marker but no staged database", which reads as a restore already installed.
+     */
+    private fun discard(files: DataFiles, delete: (File) -> Unit) {
+        delete(files.pendingRestoreMarker)
+        if (files.pendingRestoreMarker.exists()) throw IOException("can't drop the staged restore")
+        files.restoreDir.listFiles()?.forEach(delete)
     }
 
     fun finish(files: DataFiles) {

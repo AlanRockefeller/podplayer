@@ -78,6 +78,49 @@ class ShowNotesTest {
     }
 
     @Test
+    fun `a mailto link whose shown domain is not where the mail goes is dropped`() {
+        // FEED-3: the destination shown must be the one recipient's domain; anything that adds or hides a
+        // recipient (a fragment, a second address, recipient headers) makes the link plain text.
+        for (href in listOf(
+            "mailto:attacker@evil.example#@bank.example",
+            "mailto:attacker@evil.example,@bank.example",
+            "mailto:attacker@evil.example%2C@bank.example",
+            "mailto:attacker@evil.example%2c@bank.example",
+            "mailto:a@evil.example,b@bank.example",
+            "mailto:support@bank.example?bcc=spy@evil.example",
+            "mailto:support@bank.example?to=attacker@evil.example",
+            "mailto:support@bank.example?CC=attacker@evil.example",
+            "mailto:support@bank.example?subject=Hi&%62cc=spy@evil.example",
+            "mailto:?to=support@bank.example",
+            "mailto:support@bank.example%3Fbcc=spy@evil.example",
+            "mailto:support@bank.example%",
+            "mailto:support@bank.example/x",
+            "mailto:\"a@b\"@bank.example",
+            "mailto:@bank.example",
+            "mailto:support@",
+            "mailto:support@localhost",
+        )) {
+            val notes = rich("<p><a href='${href.replace("'", "&#39;")}'>Contact support</a></p>")
+            assertEquals(href, emptyList<String>(), notes.links())
+            assertTrue(href, notes.text.contains("Contact support"))
+        }
+    }
+
+    @Test
+    fun `an ordinary mailto link shows its recipient's domain`() {
+        for ((href, domain) in listOf(
+            "mailto:host@example.org" to "example.org",
+            "mailto:Host.Name+tag@Mail.Example.ORG" to "mail.example.org",
+            "mailto:host@example.org?subject=Hi%20there&body=Hello" to "example.org",
+            "mailto:host%40example.org" to "example.org",
+        )) {
+            val link = rich("<a href='$href'>Mail</a>").spans.single().style as RichStyle.Link
+            assertEquals(href, href, link.url)
+            assertEquals(href, domain, link.destination)
+        }
+    }
+
+    @Test
     fun `bold, italic, headings, quotes and list items`() {
         assertEquals(listOf("Episode notes", "Bold", "also bold"), hostile.styled { it == RichStyle.Bold })
         assertEquals(listOf("italic", "also italic"), hostile.styled { it == RichStyle.Italic })

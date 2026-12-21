@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.ui.show
 
 import android.app.Application
+import android.database.sqlite.SQLiteFullException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -25,6 +26,7 @@ import us.dikarya.podplayer.ui.discover.PreviewOutcome
 import us.dikarya.podplayer.ui.discover.rss
 import us.dikarya.podplayer.ui.discover.success
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.crashesDuring
 import us.dikarya.podplayer.ui.browse.eventually
 
 /** SPEC §12 show page: episodes, sort, per-show speed. */
@@ -38,6 +40,20 @@ class ShowViewModelTest {
 
     @After
     fun tearDown() = env.close()
+
+    /** UI2-1: a show setting whose write throws (storage full, say) is reported, never a crash. */
+    @Test
+    fun aFailedShowSettingSaysSoInsteadOfCrashing() {
+        val feed = env.show("Alpha", episodes = 1)
+        val vm = ShowViewModel(env.deps, feed)
+        awaitState(vm.state) { it.feed != null }
+        env.beforeRepositories = { throw SQLiteFullException("disk full") }
+        val crashes = crashesDuring {
+            vm.setAutoDownload(true)
+            vm.setShowSpeed(1.5f)
+        }
+        assertEquals(emptyList<Throwable>(), crashes)
+    }
 
     @Test
     fun episodesAreNewestFirstWithPlayedProgressAndDownloadsAndCanBeReversed() = runBlocking {

@@ -13,8 +13,11 @@ import us.dikarya.podplayer.core.data.db.EpisodeEntity
 import us.dikarya.podplayer.core.data.db.EpisodeFeedFields
 import us.dikarya.podplayer.core.data.db.FeedChannelFields
 import us.dikarya.podplayer.core.data.db.FeedEntity
+import us.dikarya.podplayer.core.data.db.FeedPreviousUrlEntity
 import us.dikarya.podplayer.core.data.db.FeedSettingsEntity
 import us.dikarya.podplayer.core.data.db.PodDatabase
+import us.dikarya.podplayer.core.data.db.RowLimits
+import us.dikarya.podplayer.core.data.db.RowLimits.repairingReads
 import us.dikarya.podplayer.core.feed.ParsedEpisode
 import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.core.feed.identity.EpisodeMerge
@@ -53,6 +56,14 @@ sealed interface RefreshApplied {
         val unchanged: Int,
         val skippedWithoutEnclosure: Int,
         val duplicatesDropped: Int,
+        /**
+         * Rows (the show's, and episodes written by this refresh) over [RowLimits.MAX_ROW_BYTES], stored with their
+         * extras dropped and their notes or description cut (DATA-1). Like a field over its parser cap, this is
+         * reported, not a refusal of the feed.
+         */
+        val cutToFit: Int = 0,
+        /** Episodes that couldn't fit even so (the parser's caps rule it out); a stored one keeps its last good copy. */
+        val tooLarge: Int = 0,
     ) : RefreshApplied
 
     /** The feed was unsubscribed while it was being fetched. */
@@ -92,18 +103,33 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
     internal var faultAfterInserts: (() -> Unit)? = null
 
     /** The library: subscribed shows. */
-    fun feeds(): Flow<List<Feed>> = db.feeds().observeSubscribed().map { rows -> rows.map { it.toModel() } }
+    fun feeds(): Flow<List<Feed>> =
+        db.feeds().observeSubscribed().map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     /** Every show, kept-aside ones too: for naming an episode's show in lists (queue, starred, downloads). */
-    fun allFeeds(): Flow<List<Feed>> = db.feeds().observeAll().map { rows -> rows.map { it.toModel() } }
+    fun allFeeds(): Flow<List<Feed>> =
+        db.feeds().observeAll().map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
-    fun feed(id: Long): Flow<Feed?> = db.feeds().observe(id).map { it?.toModel() }
+    fun feed(id: Long): Flow<Feed?> = db.feeds().observe(id).map { it?.toModel() }.repairingReads(db)
 
     suspend fun get(id: Long): Feed? = db.feeds().get(id)?.toModel()
 
+    /**
+     * Every address that names a subscribed show, by feed id: its current URL and the ones a 301/308 moved it from
+     * (UI1-4), so "already subscribed" checks find a show at the address Apple, an OPML file or a list still gives.
+     */
+    fun subscribedUrls(): Flow<Map<String, Long>> = db.feeds().observeSubscribedAddresses().map { rows ->
+        // A current address wins over another show's previous one (moveUrl drops those, but a restore might not).
+        rows.sortedBy { it.isCurrent }.associate { it.url to it.feedId }
+    }.repairingReads(db)
+
+    /** The stored show at [canonical]: its current address, or one it moved from (UI1-4). */
+    private suspend fun findByUrl(canonical: String): FeedEntity? =
+        db.feeds().getByUrl(canonical) ?: db.feeds().movedFrom(canonical)?.let { db.feeds().get(it) }
+
     /** Each feed's newest episode date, by feed id; feeds without episodes are absent. */
     fun newestEpisodeDates(): Flow<Map<Long, Long>> =
-        db.episodes().observeNewestPerFeed().map { rows -> rows.associate { it.feedId to it.newest } }
+        db.episodes().observeNewestPerFeed().map { rows -> rows.associate { it.feedId to it.newest } }.repairingReads(db)
 
     /**
      * Adds a subscription. The URL goes through the URL policy and is stored in canonical form.
@@ -119,7 +145,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         val canonical = allowed.toString()
         val host = allowed.host.takeIf { ownerTyped }
         return db.withTransaction {
-            val existing = db.feeds().getByUrl(canonical)
+            val existing = findByUrl(canonical)
             if (existing != null) {
                 if (host != null && existing.ownerApprovedHost == null) {
                     db.feeds().setOwnerApprovedHost(existing.id, host)
@@ -166,7 +192,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         }
         return db.withTransaction {
             val now = clock()
-            val existing = db.feeds().getByUrl(canonical)
+            val existing = findByUrl(canonical)
             val id = if (existing != null) {
                 db.feeds().touchKeptAside(existing.id, now)
                 existing.id
@@ -190,7 +216,8 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         ids.size
     }
 
-    suspend fun refreshTarget(id: Long): RefreshTarget? = db.feeds().get(id)?.let {
+    /** Reads only what a refresh needs, so a row too big to read in full (DATA-1) can still be refreshed. */
+    suspend fun refreshTarget(id: Long): RefreshTarget? = db.feeds().refreshRow(id)?.let {
         RefreshTarget(it.id, it.url, it.ownerApprovedHost, Validators.of(it.etag, it.lastModified), it.consecutiveFailures, it.nextRefreshAt)
     }
 
@@ -217,8 +244,8 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
      */
     suspend fun recordRefreshFailure(id: Long, message: String, at: Long, nextAttemptAt: (failures: Int) -> Long): Int =
         db.withTransaction {
-            val feed = db.feeds().get(id) ?: return@withTransaction 0
-            val failures = (feed.consecutiveFailures + 1).coerceAtMost(MAX_COUNTED_FAILURES)
+            val previous = db.feeds().consecutiveFailures(id) ?: return@withTransaction 0
+            val failures = (previous + 1).coerceAtMost(MAX_COUNTED_FAILURES)
             db.feeds().recordFailure(id, scrubUrls(message).take(MAX_ERROR), at, failures, nextAttemptAt(failures))
             failures
         }
@@ -233,7 +260,7 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
             is UrlCheck.Rejected -> return MoveResult.Refused
         }
         return db.withTransaction {
-            val feed = db.feeds().get(id) ?: return@withTransaction MoveResult.FeedGone
+            val feed = db.feeds().refreshRow(id) ?: return@withTransaction MoveResult.FeedGone
             if (feed.url == allowed) return@withTransaction MoveResult.Unchanged
             val other = db.feeds().getByUrl(allowed)
             if (other != null) {
@@ -246,6 +273,10 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
                 db.feeds().delete(other.id)
             }
             db.feeds().setUrl(id, allowed)
+            // UI1-4: the old address still names this show; the new one is nobody's previous address any more.
+            db.feeds().deletePreviousUrl(allowed)
+            db.feeds().upsertPreviousUrl(FeedPreviousUrlEntity(feed.url, id, clock()))
+            db.feeds().trimPreviousUrls(id, FeedPreviousUrlEntity.MAX_PER_FEED)
             MoveResult.Moved
         }
     }
@@ -263,20 +294,38 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         val stored = rows.map { StoredEpisode(it.id, it.guid, it.enclosureUrl, it.title, it.publishedAt, it.fingerprint, it.inFeed) }
         val changes = EpisodeMerge.merge(stored, parsed.episodes, now)
 
-        val inserts = changes.inserts.mapNotNull { new -> new.episode.toEntity(feedId, new.publishedAt, now, new.fingerprint) }
+        // DATA-1: every row written stays under RowLimits.MAX_ROW_BYTES. The fingerprint stays the parsed item's,
+        // so the same feed again is "unchanged" rather than a rewrite.
+        var cutToFit = 0
+        var tooLarge = 0
+        val inserts = changes.inserts.mapNotNull { new ->
+            val entity = new.episode.toEntity(feedId, new.publishedAt, now, new.fingerprint) ?: return@mapNotNull null
+            val fitted = RowLimits.fit(entity.smallBytes(), entity.notes, entity.extrasJson)
+            when {
+                fitted == null -> null.also { tooLarge++ }
+                fitted.cut -> entity.copy(notes = fitted.text, extrasJson = fitted.json).also { cutToFit++ }
+                else -> entity
+            }
+        }
         inserts.chunked(CHUNK).forEach { db.episodes().insertAll(it) }
         faultAfterInserts?.invoke()
 
         val byId = rows.associateBy { it.id }
         val updates = changes.updates.mapNotNull { update ->
             val row = byId[update.id] ?: return@mapNotNull null
-            update.episode.toFeedFields(
+            val fields = update.episode.toFeedFields(
                 id = update.id,
                 // SPEC §4 and EpisodeUpdate: a missing date keeps the stored one, a missing GUID keeps the old GUID.
                 publishedAt = update.episode.publishedAt ?: row.publishedAt,
                 guid = update.episode.guid ?: row.guid,
                 fingerprint = update.fingerprint,
-            )
+            ) ?: return@mapNotNull null
+            val fitted = RowLimits.fit(fields.smallBytes(), fields.notes, fields.extrasJson)
+            when {
+                fitted == null -> null.also { tooLarge++ }
+                fitted.cut -> fields.copy(notes = fitted.text, extrasJson = fitted.json).also { cutToFit++ }
+                else -> fields
+            }
         }
         updates.chunked(CHUNK).forEach { db.episodes().updateFromFeed(it) }
         changes.noLongerInFeed.chunked(CHUNK).forEach { db.episodes().markNotInFeed(it, now) }
@@ -284,19 +333,21 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
 
         // A field the feed left out keeps its last value rather than blanking the show.
         val extras = FeedExtras.of(parsed)
-        db.feeds().updateChannel(
-            FeedChannelFields(
-                id = feedId,
-                title = parsed.title ?: feed.title,
-                link = parsed.link ?: feed.link,
-                description = parsed.description ?: feed.description,
-                author = parsed.author ?: feed.author,
-                imageUrl = parsed.imageUrl ?: feed.imageUrl,
-                categoriesJson = encodeStrings(parsed.categories) ?: feed.categoriesJson,
-                podcastGuid = parsed.podcastGuid ?: feed.podcastGuid,
-                extrasJson = FeedExtras.encode(extras) ?: feed.extrasJson,
-            ),
+        val channel = FeedChannelFields(
+            id = feedId,
+            title = parsed.title ?: feed.title,
+            link = parsed.link ?: feed.link,
+            description = parsed.description ?: feed.description,
+            author = parsed.author ?: feed.author,
+            imageUrl = parsed.imageUrl ?: feed.imageUrl,
+            categoriesJson = encodeStrings(parsed.categories) ?: feed.categoriesJson,
+            podcastGuid = parsed.podcastGuid ?: feed.podcastGuid,
+            extrasJson = FeedExtras.encode(extras) ?: feed.extrasJson,
         )
+        val fittedChannel = fitChannel(channel, feed)
+        if (fittedChannel !== channel) cutToFit++
+        // Null only when the show's small columns alone are over the limit, which the caps rule out: keep the row.
+        if (fittedChannel != null) db.feeds().updateChannel(fittedChannel)
         RefreshApplied.Applied(
             inserted = inserts.size,
             updated = updates.size,
@@ -306,7 +357,35 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
             unchanged = changes.unchanged,
             skippedWithoutEnclosure = changes.skippedWithoutEnclosure,
             duplicatesDropped = changes.duplicatesDropped,
+            cutToFit = cutToFit,
+            tooLarge = tooLarge,
         )
+    }
+
+    /**
+     * The channel fields under [RowLimits.MAX_ROW_BYTES] together with the row's other columns: the extras (kept
+     * for later milestones) go first, then the categories, then the description is cut. Returns [fields] itself when
+     * nothing had to go. The URL, validators and last error are written after this (by the refresh, a later failure
+     * or a move), so they count at their largest, [LATER_WRITES_BYTES], not at what is stored now.
+     */
+    private fun fitChannel(fields: FeedChannelFields, stored: FeedEntity): FeedChannelFields? {
+        val small = LATER_WRITES_BYTES + listOf(
+            stored.ownerApprovedHost, fields.title, fields.link, fields.author, fields.imageUrl, fields.podcastGuid,
+        ).sumOf { RowLimits.utf8Bytes(it) }
+        val max = RowLimits.MAX_ROW_BYTES.toLong()
+        val description = RowLimits.utf8Bytes(fields.description)
+        val categories = RowLimits.utf8Bytes(fields.categoriesJson)
+        return when {
+            small + description + categories + RowLimits.utf8Bytes(fields.extrasJson) <= max -> fields
+            small + description + categories <= max -> fields.copy(extrasJson = null)
+            small + description <= max -> fields.copy(extrasJson = null, categoriesJson = null)
+            small <= max -> fields.copy(
+                extrasJson = null,
+                categoriesJson = null,
+                description = fields.description?.let { RowLimits.cutToBytes(it, max - small) },
+            )
+            else -> null
+        }
     }
 
     companion object {
@@ -316,6 +395,14 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
         /** Keeps every statement under SQLite's 999-variable limit on old Android versions. */
         private const val CHUNK = 500
         private const val MAX_ERROR = 2_000
+
+        /**
+         * DATA-1: the most bytes a show's url, etag, lastModified and lastRefreshError can take, all written after a
+         * refresh is stored: validators are printable ASCII up to [Validators.MAX_LENGTH], the error is [MAX_ERROR]
+         * characters of up to three bytes, and a moved URL is [UrlPolicy.MAX_URL_LENGTH] characters, each up to nine
+         * bytes once percent-encoded. About 78 KiB.
+         */
+        internal const val LATER_WRITES_BYTES = 2L * Validators.MAX_LENGTH + 3L * MAX_ERROR + 9L * UrlPolicy.MAX_URL_LENGTH
         private const val MAX_COUNTED_FAILURES = 1_000
     }
 }
@@ -368,3 +455,10 @@ private fun ParsedEpisode.toFeedFields(id: Long, publishedAt: Long, guid: String
         fingerprint = fingerprint,
     )
 }
+
+/** UTF-8 bytes of an episode row's text columns other than notes and extras (DATA-1). */
+private fun EpisodeEntity.smallBytes(): Long =
+    listOf(guid, title, enclosureUrl, enclosureType, imageUrl, link, chaptersUrl, chaptersType, fingerprint).sumOf { RowLimits.utf8Bytes(it) }
+
+private fun EpisodeFeedFields.smallBytes(): Long =
+    listOf(guid, title, enclosureUrl, enclosureType, imageUrl, link, chaptersUrl, chaptersType, fingerprint).sumOf { RowLimits.utf8Bytes(it) }

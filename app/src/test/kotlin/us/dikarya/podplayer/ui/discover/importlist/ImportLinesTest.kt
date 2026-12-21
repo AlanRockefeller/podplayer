@@ -71,6 +71,24 @@ class ImportLinesTest {
         assertEquals(4, list.refused)
     }
 
+    /** UI1-1: a line holding a feed address among other text is refused, never searched with its token. */
+    @Test
+    fun linesHoldingAnAddressAmongOtherTextAreRefused() {
+        val list = lines(
+            """
+            Your RSS link: https://www.example.com/rss/show?auth=SECRET
+            [Show](https://host.example.com/feed?token=SECRET)
+            <https://host.example.com/feed?token=SECRET>
+            <outline text="My Show" type="rss" xmlUrl="https://feeds.example.com/p/abc?token=SECRET"/>
+            Show feeds.example.com/private/SECRET.rss
+            Show alice:SECRET@feeds.example.com
+            OK Show
+            """.trimIndent(),
+        )
+        assertEquals(listOf(ImportLine.Name("OK Show")), list.lines)
+        assertEquals(6, list.refused)
+    }
+
     @Test
     fun overFiveHundredShowsIsRefusedAsAWhole() {
         val ok = (1..ImportLines.MAX_LINES).joinToString("\n") { "Show $it" }

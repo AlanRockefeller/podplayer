@@ -7,8 +7,13 @@
 package us.dikarya.podplayer.ui.queue
 
 import android.app.Application
+import android.database.sqlite.SQLiteFullException
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -20,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
+import us.dikarya.podplayer.ui.browse.crashesDuring
 
 /** SPEC §12 Queue: the database queue (CLAUDE.md: the source of truth), reordered, played next, removed. */
 @RunWith(AndroidJUnit4::class)
@@ -54,6 +60,25 @@ class QueueViewModelTest {
         env.playback.playEpisode(ids[0])
         val state = awaitState(vm.state) { s -> s.items.first().loaded }
         assertTrue(state.items.drop(1).none { it.loaded })
+    }
+
+    /** UI2-1: a queue change whose write throws (storage full, say) is reported, never a crash. */
+    @Test
+    fun aFailedQueueWriteSaysSoInsteadOfCrashing() {
+        val (ids, vm) = queued()
+        env.beforeRepositories = { throw SQLiteFullException("disk full") }
+        val reported = mutableListOf<Unit>()
+        val screen = CoroutineScope(Dispatchers.Main.immediate).launch { vm.actions.writeFailures.collect { reported += it } }
+        val crashes = crashesDuring {
+            vm.moveUp(ids[1])
+            vm.remove(ids[0])
+        }
+        screen.cancel()
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertTrue("the screen is told, to say so", reported.isNotEmpty())
+        env.beforeRepositories = {}
+        vm.moveDown(ids[0])
+        order(vm, listOf(ids[1], ids[0], ids[2], ids[3]))
     }
 
     @Test

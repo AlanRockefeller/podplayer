@@ -8,6 +8,7 @@
 
 package us.dikarya.podplayer.ui.discover
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -40,6 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -88,6 +92,7 @@ fun DiscoverScreen(
         viewModel.submit()
     }
     val isUrl = DiscoverInput.of(state.query) is DiscoverInput.FeedUrl
+    var noPicker by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item { OfflineBanner(state.online) }
@@ -108,9 +113,20 @@ fun DiscoverScreen(
                     Button(onClick = submit, enabled = state.query.isNotBlank()) {
                         Text(stringResource(if (isUrl) R.string.discover_preview else R.string.discover_search))
                     }
-                    OutlinedButton(onClick = { pickOpml.launch(OPML_TYPES) }) { Text(stringResource(R.string.discover_import_opml)) }
+                    OutlinedButton(
+                        onClick = {
+                            // No documents UI on the phone (UI1-8): say so rather than crash.
+                            noPicker = try {
+                                pickOpml.launch(OPML_TYPES)
+                                false
+                            } catch (_: ActivityNotFoundException) {
+                                true
+                            }
+                        },
+                    ) { Text(stringResource(R.string.discover_import_opml)) }
                     OutlinedButton(onClick = onImportList) { Text(stringResource(R.string.discover_import_list)) }
                 }
+                if (noPicker) Text(stringResource(R.string.no_file_picker), color = PodplayerTheme.colors.error)
                 state.message?.let { problem ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(resources.message(problem), color = PodplayerTheme.colors.error, modifier = Modifier.weight(1f))

@@ -25,6 +25,8 @@ dependencies {
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.kotlinx.coroutines.android)
 
+    // RoomPlaybackStoreTest fills a real library the way a refresh does, with parsed feeds.
+    testImplementation(project(":core:feed"))
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.media3.test.utils)
     testImplementation(libs.media3.test.utils.robolectric)

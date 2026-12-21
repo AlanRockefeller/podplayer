@@ -12,7 +12,7 @@ sealed interface DiscoverInput {
 
     data class Search(val term: String) : DiscoverInput
 
-    /** Still unchecked: the URL policy decides whether it can be used. */
+    /** Still unchecked: the URL policy decides whether it can be used. May hold other text ([AddressText]). */
     data class FeedUrl(val url: String) : DiscoverInput
 
     companion object {
@@ -29,6 +29,9 @@ sealed interface DiscoverInput {
                 text.isEmpty() -> Empty
                 text.none { it.isWhitespace() } && schemeAndSlashes.containsMatchIn(text) -> FeedUrl(text)
                 text.none { it.isWhitespace() } && bareHost.matches(text) -> FeedUrl("https://$text")
+                // Never searched: the address could carry a private feed's token (UI1-1). The URL policy, or the
+                // previewer for text around an address, refuses it with a reason, and nothing is sent.
+                AddressText.contains(text) -> FeedUrl(text)
                 else -> Search(text.take(MAX_TERM).trim())
             }
         }

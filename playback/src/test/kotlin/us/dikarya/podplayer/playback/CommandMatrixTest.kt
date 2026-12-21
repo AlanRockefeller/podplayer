@@ -6,6 +6,8 @@
 
 package us.dikarya.podplayer.playback
 
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,6 +35,19 @@ class CommandMatrixTest {
         "next" to { it.sessionPlayer.seekToNext() },
         "previous" to { it.sessionPlayer.seekToPrevious() },
         "nextItem" to { it.sessionPlayer.seekToNextMediaItem() },
+        // A controller's playlist commands (PLAY-1, PLAY-2, PLAY-6, PLAY-7, bug audit).
+        "clearItems" to { it.sessionPlayer.clearMediaItems() },
+        "setEmptyItems" to { it.sessionPlayer.setMediaItems(emptyList()) },
+        "removeLoadedItem" to { it.sessionPlayer.removeMediaItem(0) },
+        "removeNextItem" to { it.sessionPlayer.removeMediaItems(1, 2) },
+        "replaceLoadedItem" to { it.sessionPlayer.replaceMediaItem(0, MediaItem.Builder().setMediaId("404").build()) },
+        "moveItem" to { it.sessionPlayer.moveMediaItem(1, 0) },
+        "defaultPositionOfLoaded" to { it.sessionPlayer.seekToDefaultPosition(0) },
+        "defaultPositionOfNext" to { it.sessionPlayer.seekToDefaultPosition(1) },
+        "defaultPositionOutOfRange" to { it.sessionPlayer.seekToDefaultPosition(5) },
+        "nextItemNoPosition" to { it.sessionPlayer.seekTo(1, C.TIME_UNSET) },
+        "repeatOne" to { it.sessionPlayer.repeatMode = Player.REPEAT_MODE_ONE },
+        "shuffle" to { it.sessionPlayer.shuffleModeEnabled = true },
         "stop" to { it.sessionPlayer.stop() },
         "prepare" to { it.sessionPlayer.prepare() },
         "speed" to { it.setSpeed(1.7f, forShow = false) },
@@ -108,6 +123,8 @@ class CommandMatrixTest {
                     assertTrue(h.player.mediaItemCount <= 2)
                     val current = h.store.current
                     if (h.player.mediaItemCount > 0) assertEquals(current?.toString(), h.player.getMediaItemAt(0).mediaId)
+                    assertEquals(Player.REPEAT_MODE_OFF, h.player.repeatMode)
+                    assertTrue(!h.player.shuffleModeEnabled)
                 } catch (t: Throwable) {
                     failures += "$name in $state: $t"
                 } finally {

@@ -24,6 +24,7 @@ import us.dikarya.podplayer.core.data.db.PositionLogEntity
 import us.dikarya.podplayer.core.data.db.QueueEntryEntity
 import us.dikarya.podplayer.core.data.db.RefreshLogEntity
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
+import us.dikarya.podplayer.core.data.db.RowLimits.repairingReads
 import us.dikarya.podplayer.core.data.media.MediaPaths
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
@@ -56,17 +57,19 @@ class Repositories(
 }
 
 class EpisodeRepository internal constructor(private val db: PodDatabase) {
-    fun forFeed(feedId: Long): Flow<List<Episode>> = db.episodes().observeForFeed(feedId).map { rows -> rows.map { it.toModel() } }
+    fun forFeed(feedId: Long): Flow<List<Episode>> =
+        db.episodes().observeForFeed(feedId).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
-    fun latest(limit: Int): Flow<List<Episode>> = db.episodes().observeLatest(limit).map { rows -> rows.map { it.toModel() } }
+    fun latest(limit: Int): Flow<List<Episode>> =
+        db.episodes().observeLatest(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
-    fun observe(id: Long): Flow<Episode?> = db.episodes().observe(id).map { it?.toModel() }
+    fun observe(id: Long): Flow<Episode?> = db.episodes().observe(id).map { it?.toModel() }.repairingReads(db)
 
     suspend fun get(id: Long): Episode? = db.episodes().get(id)?.toModel()
 
     /** Library › Downloads: downloads on their way, then finished ones newest first; failed ones aren't listed. */
     fun downloaded(limit: Int = MAX_DOWNLOADED): Flow<List<Episode>> =
-        db.episodes().observeDownloaded(limit).map { rows -> rows.map { it.toModel() } }
+        db.episodes().observeDownloaded(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     companion object {
         /** Far more than a phone holds; the list screen shows this many at most. */
@@ -81,7 +84,8 @@ class EpisodeRepository internal constructor(private val db: PodDatabase) {
 class QueueRepository internal constructor(private val db: PodDatabase, private val clock: () -> Long) {
     fun entries(): Flow<List<QueueEntry>> = db.queue().observe().map { rows -> rows.map { it.toModel() } }
 
-    fun episodes(): Flow<List<Episode>> = db.queue().observeEpisodes().map { rows -> rows.map { it.toModel() } }
+    fun episodes(): Flow<List<Episode>> =
+        db.queue().observeEpisodes().map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     /** Adds at [index] (clamped), or at the end. An episode already queued moves instead. Unknown ids are ignored. */
     suspend fun add(episodeId: Long, index: Int? = null) = db.withTransaction {
@@ -237,7 +241,8 @@ class PlaybackRepository internal constructor(private val db: PodDatabase, priva
     }
 
     /** Started, not finished, most recently touched first. */
-    fun inProgress(limit: Int): Flow<List<Episode>> = db.playback().observeInProgress(limit).map { rows -> rows.map { it.toModel() } }
+    fun inProgress(limit: Int): Flow<List<Episode>> =
+        db.playback().observeInProgress(limit).map { rows -> rows.map { it.toModel() } }.repairingReads(db)
 
     companion object {
         /** Well under SQLite's 999-variable limit on old Android versions. */
@@ -365,19 +370,27 @@ class MediaFileRepository internal constructor(private val db: PodDatabase) {
 
     /**
      * After a restore (backups never include media): drops records whose file is gone, whose path is unsafe,
-     * or whose finished download isn't the size the record says (this phone's file under an id the restored
-     * library gave to another episode), and deletes media files that no remaining record owns, so they don't
-     * take space outside the storage cap.
+     * or whose file isn't the size the record says (this phone's file under an id the restored library gave to
+     * another episode), and deletes media files that no remaining record owns, so they don't take space outside
+     * the storage cap. The size check covers part-downloads too: a foreign prefix would otherwise be resumed onto
+     * and spliced in front of this episode's stream (DATA-4).
+     *
+     * Nothing runs a restored download (the WorkManager database isn't restored), so a record that was Queued or
+     * Downloading when the backup was written becomes Paused: kept bytes, resumable, and cancel or delete work on
+     * it. Left as it was, it would show "downloading" forever (DATA-3).
      */
     suspend fun reconcileWithDisk(paths: MediaPaths): Reconciliation {
         val owned = HashSet<String>()
         var dropped = 0
         for (row in db.mediaFiles().all()) {
             val file = paths.resolve(row.relativePath)?.takeIf { it.isFile }
-            val isTheRecordsFile = file != null &&
-                (row.state != DownloadState.Complete || file.length() == row.bytesDownloaded)
+            val isTheRecordsFile = file != null && file.length() == row.bytesDownloaded &&
+                (row.state == DownloadState.Complete || row.bytesDownloaded > 0)
             if (file != null && isTheRecordsFile) {
                 owned += file.path
+                if (row.state == DownloadState.Queued || row.state == DownloadState.Downloading) {
+                    db.mediaFiles().upsert(row.copy(state = DownloadState.Paused))
+                }
             } else {
                 db.mediaFiles().delete(row.episodeId)
                 dropped++
@@ -404,7 +417,7 @@ class MediaFileRepository internal constructor(private val db: PodDatabase) {
 class LogRepository internal constructor(private val db: PodDatabase, private val clock: () -> Long) {
     suspend fun addRefresh(feedId: Long, outcome: RefreshOutcome, message: String?, newEpisodes: Int = 0, updatedEpisodes: Int = 0) {
         db.withTransaction {
-            if (db.feeds().get(feedId) == null) return@withTransaction
+            if (!db.feeds().exists(feedId)) return@withTransaction
             db.logs().insertRefresh(RefreshLogEntity(0, feedId, clock(), outcome, clean(message), newEpisodes, updatedEpisodes))
             db.logs().trimRefresh(KEEP_ROWS)
         }

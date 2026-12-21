@@ -6,6 +6,7 @@
 
 package us.dikarya.podplayer.core.data.db
 
+import android.util.Log
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
@@ -23,6 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadLogEntity::class,
         RefreshLogEntity::class,
         PositionLogEntity::class,
+        FeedPreviousUrlEntity::class,
     ],
     version = PodDatabase.VERSION,
     exportSchema = true,
@@ -46,12 +48,19 @@ abstract class PodDatabase : RoomDatabase() {
 
     abstract fun downloadRules(): DownloadRulesDao
 
+    /**
+     * Where [RowLimits] reports the reads it repairs or retries (DATA-1): counts and exception types only, never row
+     * contents or addresses. Logcat until DataLayer points it at the app log, which the owner reads.
+     */
+    @Volatile
+    internal var rowLimitsLog: (String) -> Unit = { message -> Log.w("RowLimits", message) }
+
     companion object {
         /**
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 5
+        const val VERSION = 7
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -98,5 +107,27 @@ object Migrations {
         }
     }
 
-    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5)
+    /**
+     * DATA-1: no schema change. Cuts down feed and episode rows an older version stored over [RowLimits.MAX_ROW_BYTES]
+     * (a hostile feed could store rows too big for Android's CursorWindow, after which every read of them threw).
+     */
+    val V5_TO_V6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            RowLimits.repair(db)
+        }
+    }
+
+    /** UI1-4: the addresses a feed had before a 301/308 moved it. Moves made before v7 weren't recorded. */
+    val V6_TO_V7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `feed_previous_urls` (`url` TEXT NOT NULL, `feedId` INTEGER NOT NULL, " +
+                    "`movedAt` INTEGER NOT NULL, PRIMARY KEY(`url`), FOREIGN KEY(`feedId`) REFERENCES `feeds`(`id`) " +
+                    "ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_feed_previous_urls_feedId` ON `feed_previous_urls` (`feedId`)")
+        }
+    }
+
+    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7)
 }

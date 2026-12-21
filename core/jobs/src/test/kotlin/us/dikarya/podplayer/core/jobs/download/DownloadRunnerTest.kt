@@ -320,6 +320,101 @@ class DownloadRunnerTest {
     }
 
     @Test
+    fun aStopWhileTheFileIsCheckedLeavesItPausedNotDownloading() {
+        // JOBS-1: a stop that lands after the transfer, during the probe (up to 20 s) or before markComplete, left
+        // the record at Downloading with no work behind it: a frozen ring that Cancel couldn't clear.
+        val probing = CompletableDeferred<Unit>()
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val probe = AudioProbe(
+            nanoTime = {
+                if (first.getAndSet(false)) {
+                    probing.complete(Unit)
+                    Thread.sleep(500)
+                }
+                System.nanoTime()
+            },
+        )
+        val env = TestEnv(tmp.root, probe = probe).also { this.env = it }
+        env.routes.file("/ep1.mp3", audio)
+        val id = env.episodeAt("/ep1.mp3")
+        runBlocking {
+            env.runner.queue(id)
+            val job = async(Dispatchers.IO) { env.runner.run(id, { _, _ -> }, { StopCause.Owner }) }
+            withTimeout(10_000) { probing.await() }
+            job.cancel()
+            runCatching { job.await() }
+        }
+        val media = env.media(id)!!
+        assertEquals(DownloadState.Paused, media.state)
+        assertEquals(audio.size.toLong(), media.bytesDownloaded)
+        assertEquals(DownloadEvent.Cancelled, env.events(id).last())
+    }
+
+    @Test
+    fun onlyRealFailuresCountTowardsGivingUp() {
+        // JOBS-4: WorkManager's runAttemptCount also counts every restart after Android stopped the work, so the
+        // 13 attempts of "about a day" ran out after a couple of hours of ordinary interruptions.
+        val env = env()
+        var mode = "drop"
+        env.routes["/ep1.mp3"] = { request ->
+            when (mode) {
+                "drop" -> MockResponse.Builder().code(503).build()
+                else -> MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                    .throttleBody(16_384, 100, TimeUnit.MILLISECONDS).build()
+            }
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        assertEquals(1, (env.download(id) as DownloadOutcome.Retry).failures)
+
+        // Android stops the work twice; neither is a failure.
+        mode = "slow"
+        repeat(2) {
+            val started = CompletableDeferred<Unit>()
+            runBlocking {
+                val job = async(Dispatchers.IO) {
+                    env.runner.run(id, onProgress = { bytes, _ -> if (bytes > 0) started.complete(Unit) }, stopCause = { StopCause.System })
+                }
+                withTimeout(10_000) { started.await() }
+                job.cancel()
+                runCatching { job.await() }
+            }
+        }
+        mode = "drop"
+        assertEquals(2, (runBlocking { env.runner.run(id) } as DownloadOutcome.Retry).failures)
+
+        // Asked for again (after giving up, or by the owner): the count starts over.
+        assertEquals(1, (env.download(id) as DownloadOutcome.Retry).failures)
+    }
+
+    @Test
+    fun anEpisodeRemovedWhileItDownloadsLeavesNoFileBehind() {
+        // JOBS-8: an auto-download queued while the show was being unsubscribed kept writing after the cascade
+        // removed its episode and record. Its file stayed on disk with nothing pointing at it.
+        val env = env()
+        env.routes["/ep1.mp3"] = {
+            MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                .throttleBody(16_384, 100, TimeUnit.MILLISECONDS).build()
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        val feedId = runBlocking { env.repos().episodes.get(id)!!.feedId }
+        val started = CompletableDeferred<Unit>()
+        val outcome = runBlocking {
+            env.runner.queue(id)
+            val job = async(Dispatchers.IO) {
+                runCatching { env.runner.run(id, onProgress = { bytes, _ -> if (bytes > 0) started.complete(Unit) }, stopCause = { StopCause.System }) }
+            }
+            withTimeout(10_000) { started.await() }
+            // What unsubscribing did: the show's folder goes, then the show and its rows.
+            env.data.paths.resolve("media/$feedId")!!.deleteRecursively()
+            env.repos().feeds.unsubscribe(feedId)
+            withTimeout(30_000) { job.await() }
+        }
+        assertEquals(Result.success(DownloadOutcome.Gone), outcome)
+        val left = File(env.files.filesDir, "media").walk().filter { it.isFile }.toList()
+        assertTrue("orphan files: $left", left.isEmpty())
+    }
+
+    @Test
     fun deletingRemovesTheFileAndTheRecord() {
         val env = env()
         env.routes.file("/ep1.mp3", audio)
@@ -387,6 +482,71 @@ class DownloadRunnerTest {
         env.log.flush()
         val texts = env.messages(id) + File(tmp.root, "logs").walk().filter { it.isFile }.map { it.readText() }.toList()
         for (text in texts) assertFalse(text, "SECRETTOKEN" in text)
+    }
+
+    /**
+     * The first attempt's bytes of [audio] are on disk, Paused with the ETag "v1", and the record holds the size the
+     * server announced for them, as a progress report during that attempt saves it.
+     */
+    private fun TestEnv.partOfVersionOne(id: Long) {
+        assertTrue(download(id) is DownloadOutcome.Retry)
+        val part = media(id)!!
+        assertTrue(part.bytesDownloaded in 1 until audio.size.toLong())
+        runBlocking { repos().media.upsert(part.copy(totalBytes = audio.size.toLong())) }
+    }
+
+    @Test
+    fun aResumeAnsweredWithAnotherFilesSizeStartsOverInsteadOfSplicing() {
+        // NET-1: a server that honours Range but ignores If-Range answers a resume with 206 even after the file
+        // changed, and some servers keep the ETag when they replace a file. The size the earlier response announced
+        // is the one thing that still tells the two files apart, so the runner hands it to the engine.
+        val env = env()
+        // Longer, and different from its first byte on: the old start joined to it would not be the new file.
+        val changed = TestAudio.mp3(3_000).also { it[100] = (it[100].toInt() xor 0x55).toByte() }
+        var calls = 0
+        env.routes["/ep1.mp3"] = { request ->
+            if (calls++ == 0) {
+                MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                    .onResponseBody(SocketEffect.CloseSocket()).build()
+            } else {
+                Routes.fileResponse(request, changed, "\"v1\"", "audio/mpeg", rangeSupport = true)
+            }
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        env.partOfVersionOne(id)
+
+        assertEquals(DownloadOutcome.Completed, env.download(id))
+        assertArrayEquals("the new file, not the old one's start joined to its end", changed, env.fileOf(id)!!.readBytes())
+        val requests = env.routes.requestsTo("/ep1.mp3")
+        assertTrue("the resume asked for the rest", requests[1].headers["Range"] != null)
+        assertNull("then it started over", requests.last().headers["Range"])
+        assertTrue(DownloadEvent.Restarted in env.events(id))
+    }
+
+    @Test
+    fun aRestartAnsweredWithoutALengthForgetsTheOldFilesSize() {
+        // NET-1: once the download starts over, the size on record belongs to the bytes thrown away. A new file sent
+        // without a length must not keep it, or the next resume would refuse the new file's pieces as another file's.
+        val env = env()
+        var calls = 0
+        env.routes["/ep1.mp3"] = {
+            if (calls++ == 0) {
+                MockResponse.Builder().addHeader("ETag", "\"v1\"").body(Buffer().write(audio))
+                    .onResponseBody(SocketEffect.CloseSocket()).build()
+            } else {
+                // A changed file, sent whole and chunked (no length), and cut off part-way.
+                MockResponse.Builder().addHeader("ETag", "\"v2\"").chunkedBody(Buffer().write(audio), 1_024)
+                    .onResponseBody(SocketEffect.CloseSocket()).build()
+            }
+        }
+        val id = env.episodeAt("/ep1.mp3")
+        env.partOfVersionOne(id)
+
+        assertTrue(env.download(id) is DownloadOutcome.Retry)
+        val part = env.media(id)!!
+        assertEquals(DownloadState.Paused, part.state)
+        assertTrue(DownloadEvent.Restarted in env.events(id))
+        assertNull("the old file's size is gone", part.totalBytes)
     }
 
     /** Pretends the disk fills up after [failAfter] bytes. */

@@ -84,6 +84,60 @@ class FeedDatesTest {
     }
 
     @Test
+    fun `a 12-hour clock time is read with its AM or PM`() {
+        // FEED-4: "PM" is not an unknown zone (read as UTC), it moves the time 12 hours.
+        val cases = mapOf(
+            "Mon, 05 Oct 2026 10:30 PM GMT" to "2026-10-05T22:30:00Z",
+            "Mon, 05 Oct 2026 10:30 PM" to "2026-10-05T22:30:00Z",
+            "Mon, 05 Oct 2026 10:30:00 pm" to "2026-10-05T22:30:00Z",
+            "Mon, 05 Oct 2026 10:30PM -0500" to "2026-10-06T03:30:00Z",
+            "Mon, 05 Oct 2026 3:30 p.m. EDT" to "2026-10-05T19:30:00Z",
+            "Mon, 05 Oct 2026 10:30 AM" to "2026-10-05T10:30:00Z",
+            "Mon, 05 Oct 2026 12:15 AM" to "2026-10-05T00:15:00Z",
+            "Mon, 05 Oct 2026 12:15 PM" to "2026-10-05T12:15:00Z",
+            "Oct 05, 2026 10:30 PM GMT" to "2026-10-05T22:30:00Z",
+        )
+        for ((case, iso) in cases) assertEquals(case, millis(iso), FeedDates.parse(case))
+        // A zone that merely starts with AM or PM is still a zone.
+        assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 13:00:00 AMT"))
+    }
+
+    @Test
+    fun `a 24-hour time keeps its reading when AM or PM agrees, and is not believed when it contradicts`() {
+        assertEquals(millis("2026-10-05T13:30:00Z"), FeedDates.parse("Mon, 05 Oct 2026 13:30 PM GMT"))
+        assertEquals(millis("2026-10-05T13:30:00Z"), FeedDates.parse("Mon, 05 Oct 2026 13:30 PM"))
+        assertEquals(millis("2026-10-05T00:30:00Z"), FeedDates.parse("Mon, 05 Oct 2026 0:30 AM"))
+        for (case in listOf("Mon, 05 Oct 2026 13:30 AM GMT", "Mon, 05 Oct 2026 00:30 PM", "Mon, 05 Oct 2026 24:30 PM")) {
+            assertNull(case, FeedDates.parse(case))
+        }
+    }
+
+    @Test
+    fun `IST is India's UTC+5-30`() {
+        // FEED-5: a whole-hour table read IST as UTC+5.
+        assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 18:30:00 IST"))
+    }
+
+    @Test
+    fun `offsets with a one-digit hour keep the date`() {
+        // FEED-6: "GMT+5" or "UTC-4" threw the whole date away.
+        for (case in listOf(
+            "Mon, 05 Oct 2026 18:00:00 GMT+5",
+            "Mon, 05 Oct 2026 09:00:00 UTC-4",
+            "Mon, 05 Oct 2026 18:00:00 +5",
+            "Mon, 05 Oct 2026 18:30:00 GMT+5:30",
+            "Mon, 05 Oct 2026 18:30:00 +05:30",
+            "Mon, 05 Oct 2026 18:00:00 UTC+05",
+        )) {
+            assertEquals(case, expected, FeedDates.parse(case))
+        }
+        // Digits that can't be split into hours and minutes one way only are still not believed.
+        for (case in listOf("Mon, 05 Oct 2026 13:00:00 +053", "Mon, 05 Oct 2026 13:00:00 +530", "Mon, 05 Oct 2026 13:00:00 GMT+15")) {
+            assertNull(case, FeedDates.parse(case))
+        }
+    }
+
+    @Test
     fun `unknown alphabetic zones are read as UTC`() {
         assertEquals(expected, FeedDates.parse("Mon, 05 Oct 2026 13:00:00 XYZ"))
     }

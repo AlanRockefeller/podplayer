@@ -312,19 +312,32 @@ internal class ItemBuilder(private val ctx: FeedContext) {
             ?: enclosures.firstOrNull()
 }
 
-internal class RssReader(private val ctx: FeedContext) {
-    fun read(): ParsedFeed {
+/**
+ * RSS 2.0. Core elements are read in the root's own namespace as well as in none: the old UserLand RSS 2.0
+ * namespace (`<rss xmlns="http://backend.userland.com/rss2">`) puts channel and item in it (FEED-1). A root in
+ * a known extension namespace keeps only un-namespaced core elements, so its extension tags stay extensions.
+ */
+internal class RssReader(private val ctx: FeedContext, rootNamespace: String) {
+    private val rssNamespace = rootNamespace.takeIf { FeedParser.namespaceKind(it) == NamespaceKind.Other }.orEmpty()
+
+    private fun isCore(): Boolean {
+        val namespace = ctx.reader.parser.namespace.orEmpty()
+        return namespace.isEmpty() || namespace == rssNamespace
+    }
+
+    /** The first channel, or null when the document has none: that is not a feed with no episodes. */
+    fun read(): ParsedFeed? {
         var feed: ParsedFeed? = null
         ctx.reader.forEachChild {
-            if (feed == null && ctx.kind == NamespaceKind.None && ctx.name == "channel") feed = channel() else ctx.skip()
+            if (feed == null && isCore() && ctx.name == "channel") feed = channel() else ctx.skip()
         }
-        return feed ?: ParsedFeed(FeedFormat.Rss)
+        return feed
     }
 
     private fun channel(): ParsedFeed {
         val channel = ChannelBuilder(ctx, FeedFormat.Rss)
         ctx.reader.forEachChild {
-            if (ctx.kind == NamespaceKind.None) {
+            if (isCore()) {
                 when (ctx.name) {
                     "title" -> channel.title = first(channel.title, ctx.title())
                     "link" -> channel.link = first(channel.link, ctx.urlText())
@@ -347,7 +360,7 @@ internal class RssReader(private val ctx: FeedContext) {
     private fun image(): String? {
         var url: String? = null
         ctx.reader.forEachChild {
-            if (ctx.kind == NamespaceKind.None && ctx.name == "url") url = first(url, ctx.urlText()) else ctx.skip()
+            if (isCore() && ctx.name == "url") url = first(url, ctx.urlText()) else ctx.skip()
         }
         return url
     }
@@ -355,7 +368,7 @@ internal class RssReader(private val ctx: FeedContext) {
     private fun item(): ParsedEpisode {
         val item = ItemBuilder(ctx)
         ctx.reader.forEachChild {
-            if (ctx.kind == NamespaceKind.None) {
+            if (isCore()) {
                 when (ctx.name) {
                     "title" -> item.title = first(item.title, ctx.title())
                     "guid" -> item.guid = first(item.guid, ctx.plain(FieldLimits.GUID))

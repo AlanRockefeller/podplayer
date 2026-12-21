@@ -61,8 +61,9 @@ Inbox; Home's New episodes is where episodes are triaged.
    Then `./gradlew check`, PROGRESS, branch `m2-s4-home-triage`, PR.
 - Done: all four steps.
   - `:core:data`: schema v11 (`episodes.dismissedAt`, `V10_TO_V11`); `repos.newEpisodes` (`NewEpisodesRepository`:
-    `dismiss`, `dismissAll(through)`, `undo`, returning a `Dismissal` with its own time and count); `episodes.latest`
-    (Home's list) leaves dismissed episodes out. A dismissal travels with backups as part of the database.
+    `list`, `dismiss`, `dismissAll(cutoff)`, `undo`, returning a `Dismissal` with its own time and count); Home's
+    list (`EpisodeDao.observeLatest`, read through `repos.newEpisodes.list`; `episodes.latest` maps the same query and
+    now has only test callers) leaves dismissed episodes out. A dismissal travels with backups as part of the database.
   - `:app`: `HomeViewModel.dismiss` (completes false when nothing was dismissed, so a swiped row comes back),
     `dismissAll`, `undoDismiss`, `dismissals`; on Home, each New episodes row swipes left to dismiss and right to add
     to the queue (it springs back and stays, marked "In queue" with an icon in its date line; a queued row doesn't swipe
@@ -116,22 +117,26 @@ Inbox; Home's New episodes is where episodes are triaged.
   - TalkBack on: on a row, the actions menu (swipe up then right, or the TalkBack menu) offers "Add to queue" and
     "Dismiss"; the "More actions" button offers the same.
   - Titles on Home rows at your usual font size with the new button, and at 200%: still readable, nothing cut off.
-- Review fixes (CodeRabbit, PR #34; each test failed on the old code first):
+- Review fixes (CodeRabbit, PR #34). Failed on the old code first, for the finding's reason:
+  `dismissAllLeavesAnOlderEpisodeThatArrivedAfterTheListWasShown` (5 dismissed, not 4), the largest-time backup test
+  (both dismissals got the same time) and the newer-episode half of the view-model test (the newer episode was
+  dismissed). The other new tests (marked "added with the fix") first ran against the fixed code.
   - "Dismiss all" now uses the list the button was drawn with: `HomeUiState.dismissAllCutoff` is read while drawing
     and passed to `HomeViewModel.dismissAll(cutoff)`, not read from the live state at tap time. Test:
     `HomeViewModelTest.dismissAllTakesTheListTheButtonWasDrawnWithNotANewerOne` (a newer and an older episode
-    arrive after drawing; both stay). That the button reads the cutoff outside `onClick` is checked by eye only.
+    arrive after drawing; both stay; the older one added with the fix). That the button reads the cutoff outside
+    `onClick` is checked by eye only.
   - Its cutoff also holds the highest episode id stored when the list was read (ids only grow), taken in the same SQL
     statement as the list (`EpisodeDao.observeLatest`, `NewEpisodesRepository.list`), so an older episode stored
     after drawing isn't dismissed unseen; older pages that already existed are still covered. No schema change.
     Tests: `dismissAllLeavesAnOlderEpisodeThatArrivedAfterTheListWasShown`,
-    `dismissAllStillTakesOlderEpisodesStoredBeforeTheListWasDrawnBeyondTheLoadedRows`,
-    `anEmptyListHasNoDismissAllCutoff`. Not covered: an episode that existed but wasn't listed when drawn (it came
+    `dismissAllStillTakesOlderEpisodesStoredBeforeTheListWasDrawnBeyondTheLoadedRows` and
+    `anEmptyListHasNoDismissAllCutoff` (both added with the fix). Not covered: an episode that existed but wasn't listed when drawn (it came
     back to its feed, or its show was subscribed again, between drawing and the tap) can still be taken; Undo
     restores it.
   - A backup holding the largest dismissal time no longer makes dismissals share `now`: the next time is the first
     unused one from now on, found in the write's transaction. Tests: the largest-time backup test now dismisses twice
-    and undoes one; `aHandMadeBackupHoldingTheLargestTimeAndNowStillGetsAnUnusedTime`.
+    and undoes one; `aHandMadeBackupHoldingTheLargestTimeAndNowStillGetsAnUnusedTime` (added with the fix).
   - "Later" now says a dismissed episode can be found and played on its show page but not put back in New episodes
     there.
 - Questions for owner: none.
@@ -3068,6 +3073,11 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- Flaky CI tests seen on PR #34's review-fix commit, both outside M2-S4's code (green on the third attempt):
+  `SessionCallbackTest.onlyOurScreensCanUndoASkip` (position not below 30 s right after Undo; passes locally) and
+  `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
+  `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
+  the database). `main` has had `ShareIntoAppUiTest` fail the same way before.
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet
   to see what was dismissed or to put one back in New episodes once its Undo bar is gone. Its show page still lists
   it, and it can be played from there, but it can't be returned to New episodes from that page. Auto-download still

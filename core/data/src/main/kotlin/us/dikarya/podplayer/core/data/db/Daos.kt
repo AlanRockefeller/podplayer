@@ -560,3 +560,49 @@ interface ChapterDao {
     @Query("SELECT chaptersUrl, chaptersType FROM episodes WHERE id = :episodeId")
     suspend fun address(episodeId: Long): ChapterAddressRow?
 }
+
+/** A finished download still to be measured (M2-S2). */
+data class LoudnessJobRow(val episodeId: Long, val completedAt: Long, val relativePath: String?)
+
+/** A measurement with its episode's title, for the Developer screen. */
+data class LoudnessListRow(
+    @androidx.room.Embedded val loudness: LoudnessEntity,
+    val episodeTitle: String?,
+)
+
+@Dao
+interface LoudnessDao {
+    /** The measurement of the download on the phone now, or null (none, or of an earlier copy). */
+    @Query(
+        """SELECT l.* FROM loudness l JOIN media_files m ON m.episodeId = l.episodeId
+           WHERE l.episodeId = :episodeId AND m.state = 'Complete' AND m.completedAt = l.completedAt""",
+    )
+    suspend fun current(episodeId: Long): LoudnessEntity?
+
+    @Query(
+        """SELECT l.* FROM loudness l JOIN media_files m ON m.episodeId = l.episodeId
+           WHERE l.episodeId = :episodeId AND m.state = 'Complete' AND m.completedAt = l.completedAt""",
+    )
+    fun observeCurrent(episodeId: Long): Flow<LoudnessEntity?>
+
+    /** Finished downloads with no measurement of that very copy, oldest first. */
+    @Query(
+        """SELECT m.episodeId, m.completedAt, m.relativePath FROM media_files m
+           LEFT JOIN loudness l ON l.episodeId = m.episodeId AND l.completedAt = m.completedAt
+           WHERE m.state = 'Complete' AND m.completedAt IS NOT NULL AND l.episodeId IS NULL
+           ORDER BY m.completedAt LIMIT :limit""",
+    )
+    suspend fun pending(limit: Int): List<LoudnessJobRow>
+
+    @Query("SELECT COUNT(*) FROM media_files WHERE episodeId = :episodeId AND state = 'Complete' AND completedAt = :completedAt")
+    suspend fun isCurrentDownload(episodeId: Long, completedAt: Long): Int
+
+    @Upsert
+    suspend fun upsert(row: LoudnessEntity)
+
+    @Query(
+        """SELECT l.*, e.title AS episodeTitle FROM loudness l JOIN episodes e ON e.id = l.episodeId
+           ORDER BY l.measuredAt DESC LIMIT :limit""",
+    )
+    fun observeAll(limit: Int): Flow<List<LoudnessListRow>>
+}

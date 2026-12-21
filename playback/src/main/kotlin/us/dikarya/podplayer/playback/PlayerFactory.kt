@@ -21,6 +21,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 
 /** The one ExoPlayer configuration (SPEC §10). Tests build their player here too, with fakes injected. */
 object PlayerFactory {
@@ -58,16 +61,24 @@ object PlayerFactory {
     /**
      * Media3's renderers without the image renderer: an enclosure that is really a PNG has an image track, and
      * Media3's image renderer decodes it with the platform's bitmap decoder in the app process (CLAUDE.md: images are decoded in the
-     * sandbox only). Audio renderers are Media3's own, on platform codecs.
+     * sandbox only). Audio renderers are Media3's own, on platform codecs; [loudness] goes in their sink.
      */
-    class NoImageRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+    class NoImageRenderersFactory(context: Context, private val loudness: LoudnessProcessor? = null) : DefaultRenderersFactory(context) {
         override fun buildImageRenderers(out: ArrayList<Renderer>) = Unit
 
         override fun buildImageRenderers(context: Context, out: ArrayList<Renderer>) = Unit
+
+        /** Media3's own sink as [DefaultRenderersFactory] builds it, plus loudness levelling first in its chain (M2-S2). */
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
+            DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                .apply { loudness?.let { setAudioProcessors(arrayOf<AudioProcessor>(it)) } }
+                .build()
     }
 
     /**
-     * [renderers], [clock] and [forTests] are for tests; production uses [NoImageRenderersFactory]. The player
+     * [renderers], [clock] and [forTests] are for tests; production uses [NoImageRenderersFactory] with [loudness]. The player
      * pauses when audio becomes noisy (CLAUDE.md) and handles audio focus itself.
      */
     @SuppressLint("VisibleForTests") // setClock: production always passes Clock.DEFAULT.
@@ -77,8 +88,9 @@ object PlayerFactory {
         clock: Clock = Clock.DEFAULT,
         renderers: RenderersFactory? = null,
         forTests: ExoPlayer.Builder.() -> Unit = {},
+        loudness: LoudnessProcessor? = null,
     ): ExoPlayer {
-        return ExoPlayer.Builder(context, renderers ?: NoImageRenderersFactory(context))
+        return ExoPlayer.Builder(context, renderers ?: NoImageRenderersFactory(context, loudness))
             .setMediaSourceFactory(sources)
             .setLoadControl(loadControl())
             .setAudioAttributes(AUDIO_ATTRIBUTES, true)

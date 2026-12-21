@@ -1,0 +1,309 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+package us.dikarya.podplayer.core.jobs.audio
+
+import android.media.MediaFormat
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.random.Random
+import kotlin.time.Duration.Companion.seconds
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.shadows.MediaCodecInfoBuilder
+import org.robolectric.shadows.ShadowMediaCodec
+import org.robolectric.shadows.ShadowMediaCodecList
+import us.dikarya.podplayer.core.jobs.TestAudio
+import us.dikarya.podplayer.core.jobs.chapters.TestAdts
+import us.dikarya.podplayer.core.model.DecodeProblem
+
+/**
+ * M2-S2: `PcmReader` turns a downloaded file into float PCM with Media3's JVM extractors and the platform's codecs.
+ * WAV runs end to end here (no codec needed). Compressed formats run against Robolectric's stand-in codec, which
+ * tests the plumbing (formats, end of stream, limits, failures), not real decoding: that is the owner's phone check.
+ */
+@OptIn(markerClass = [UnstableApi::class])
+@RunWith(AndroidJUnit4::class)
+class PcmReaderTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private class Collect : PcmSink {
+        val formats = mutableListOf<Pair<Int, Int>>()
+        val samples = ArrayList<Float>()
+        var ended = false
+
+        override fun format(sampleRate: Int, channels: Int) {
+            formats += sampleRate to channels
+        }
+
+        override fun pcm(samples: FloatArray, frames: Int) {
+            val channels = formats.last().second
+            for (i in 0 until frames * channels) this.samples += samples[i]
+        }
+
+        override fun end() {
+            ended = true
+        }
+    }
+
+    private fun fileOf(bytes: ByteArray): File = tmp.newFile().apply { writeBytes(bytes) }
+
+    private fun done(result: PcmResult): PcmResult.Done = result as? PcmResult.Done ?: throw AssertionError("expected PCM, got $result")
+
+    private fun problem(result: PcmResult): DecodeProblem = (result as? PcmResult.Failed)?.problem ?: throw AssertionError("expected a failure, got $result")
+
+    @Before
+    fun clearCodecs() {
+        ShadowMediaCodecList.reset()
+        ShadowMediaCodec.clearCodecs()
+        MediaCodecUtil.clearDecoderInfoCache()
+    }
+
+    @After
+    fun clearCodecsAfter() = clearCodecs()
+
+    /** A stand-in MP3 decoder: every frame in becomes 1,152 stereo frames of 16-bit PCM at [value]. */
+    private fun fakeMp3Decoder(value: Short = 8192, fail: Boolean = false) {
+        val name = "test.mp3.decoder"
+        val caps = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(MediaFormat().apply { setString(MediaFormat.KEY_MIME, "audio/mpeg") })
+            .build()
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder().setName(name).setIsEncoder(false).setCapabilities(caps).build())
+        ShadowMediaCodec.addDecoder(
+            name,
+            ShadowMediaCodec.CodecConfig(64 * 1024, 64 * 1024) { input, output ->
+                if (fail) throw IllegalStateException("decoder broke")
+                if (input.remaining() > 0) {
+                    input.position(input.limit())
+                    output.order(ByteOrder.LITTLE_ENDIAN)
+                    repeat(1152 * 2) { output.putShort(value) }
+                }
+            },
+        )
+    }
+
+    @Test
+    fun aWavFileComesOutAsTheSameSamples() {
+        val signal = TestSignals.sine(44_100, 2, 1.0, -6.0, invert = setOf(1))
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(TestWav.build(44_100, 2, signal)), sink))
+        assertEquals(listOf(44_100 to 2), sink.formats)
+        assertEquals(44_100L, result.frames)
+        assertEquals(1000L, result.durationMs)
+        assertEquals(signal.size, sink.samples.size)
+        for (i in signal.indices) assertEquals(signal[i], sink.samples[i], 1f / 16_000)
+        assertTrue(sink.ended)
+    }
+
+    @Test
+    fun everyPcmEncodingIsRead() {
+        val signal = TestSignals.sine(48_000, 1, 1.0, -6.0)
+        for (encoding in TestWav.Encoding.entries) {
+            val sink = Collect()
+            val result = done(PcmReader().read(fileOf(TestWav.build(48_000, 1, signal, encoding)), sink))
+            assertEquals("$encoding", 48_000L, result.frames)
+            val tolerance = if (encoding == TestWav.Encoding.U8) 1f / 64 else 1f / 16_000
+            for (i in signal.indices step 97) assertEquals("$encoding sample $i", signal[i], sink.samples[i], tolerance)
+        }
+    }
+
+    @Test
+    fun surroundKeepsItsChannels() {
+        val tone = TestSignals.sine(48_000, 1, 1.0, -6.0)
+        val six = FloatArray(tone.size * 6)
+        for (i in tone.indices) six[i * 6 + 4] = tone[i]
+        val sink = Collect()
+        done(PcmReader().read(fileOf(TestWav.build(48_000, 6, six)), sink))
+        assertEquals(listOf(48_000 to 6), sink.formats)
+        for (i in 0 until tone.size step 101) {
+            assertEquals(tone[i], sink.samples[i * 6 + 4], 1f / 16_000)
+            assertEquals(0f, sink.samples[i * 6], 0f)
+        }
+    }
+
+    @Test
+    fun aWavIntoTheMeterMeasuresTheReferenceLevel() {
+        // End to end: extractor, PCM conversion, BS.1770 meter. Tech 3341 case 1 at 44.1 kHz, as a 16-bit file.
+        val file = fileOf(TestWav.build(44_100, 2, TestSignals.sine(44_100, 2, 20.0, -23.0)))
+        var meter: LoudnessMeter? = null
+        val sink = object : PcmSink {
+            override fun format(sampleRate: Int, channels: Int) {
+                meter = meter?.apply { reconfigure(sampleRate, channels) } ?: LoudnessMeter(sampleRate, channels)
+            }
+
+            override fun pcm(samples: FloatArray, frames: Int) = meter!!.add(samples, frames)
+        }
+        done(PcmReader().read(file, sink))
+        assertEquals(-23.0, meter!!.integratedLufs()!!, 0.1)
+    }
+
+    @Test
+    fun theSixteenKilohertzMonoTapFollowsTheSamePcm() {
+        val file = fileOf(TestWav.build(44_100, 2, TestSignals.sine(44_100, 2, 2.0, -6.0)))
+        var count = 0
+        val both = Collect()
+        val tap = MonoTap(both) { _, n -> count += n }
+        done(PcmReader().read(file, tap))
+        assertEquals(32_000.0, count.toDouble(), 2.0)
+        assertEquals(88_200 * 2, both.samples.size)
+    }
+
+    @Test
+    fun aCompressedFileGoesThroughThePlatformDecoder() {
+        fakeMp3Decoder()
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(TestAudio.mp3(400)), sink))
+        assertEquals("test.mp3.decoder", result.decoder)
+        assertEquals(listOf(44_100 to 2), sink.formats)
+        assertEquals(400L * 1152, result.frames)
+        assertTrue(sink.samples.all { abs(it - 0.25f) < 1e-4f })
+        assertTrue(sink.ended)
+    }
+
+    @Test
+    fun aFormatWithNoDecoderIsTyped() {
+        assertEquals(DecodeProblem.NoDecoder, problem(PcmReader().read(fileOf(TestAdts.aac(200)), Collect())))
+    }
+
+    @Test
+    fun aDecoderThatFailsIsTyped() {
+        fakeMp3Decoder(fail = true)
+        assertEquals(DecodeProblem.DecoderFailed, problem(PcmReader().read(fileOf(TestAudio.mp3(50)), Collect())))
+    }
+
+    @Test
+    fun junkIsTyped() {
+        val reader = PcmReader()
+        assertEquals(DecodeProblem.Unrecognized, problem(reader.read(fileOf(Random(7).nextBytes(64 * 1024)), Collect())))
+        assertEquals(DecodeProblem.Unrecognized, problem(reader.read(fileOf(ByteArray(0)), Collect())))
+        assertEquals(DecodeProblem.Unreadable, problem(reader.read(File(tmp.root, "missing.mp3"), Collect())))
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(64)
+        val pngProblem = problem(reader.read(fileOf(png), Collect()))
+        assertTrue("$pngProblem", pngProblem == DecodeProblem.NotAudio || pngProblem == DecodeProblem.Unrecognized)
+    }
+
+    @Test
+    fun aWavWithAnAbsurdHeaderIsTyped() {
+        val b = ByteBuffer.wrap(TestWav.build(44_100, 2, FloatArray(2_000))).order(ByteOrder.LITTLE_ENDIAN)
+        b.putShort(22, 300.toShort())
+        assertTrue(PcmReader().read(fileOf(b.array()), Collect()) is PcmResult.Failed)
+        val c = ByteBuffer.wrap(TestWav.build(44_100, 2, FloatArray(2_000))).order(ByteOrder.LITTLE_ENDIAN)
+        c.putInt(24, 0)
+        assertTrue(PcmReader().read(fileOf(c.array()), Collect()) is PcmResult.Failed)
+    }
+
+    @Test
+    fun aTruncatedFileGivesWhatItHas() {
+        val signal = TestSignals.sine(8_000, 1, 1.0, -6.0)
+        val wav = TestWav.build(8_000, 1, signal, declaredDataBytes = signal.size * 2 * 10)
+        assertEquals(8_000L, done(PcmReader().read(fileOf(wav), Collect())).frames)
+        fakeMp3Decoder()
+        val mp3 = TestAudio.mp3(100)
+        val cut = mp3.copyOf(mp3.size - 200)
+        val frames = done(PcmReader().read(fileOf(cut), Collect())).frames
+        assertTrue("$frames", frames in 98L * 1152..100L * 1152)
+    }
+
+    @Test
+    fun theByteLimitHolds() {
+        val file = fileOf(TestWav.build(8_000, 1, FloatArray(80_000)))
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(PcmLimits(maxBytes = 10_000)).read(file, Collect())))
+    }
+
+    @Test
+    fun oneSampleLargerThanTheLimitIsRefused() {
+        fakeMp3Decoder()
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(PcmLimits(maxSampleBytes = 100)).read(fileOf(TestAudio.mp3(20)), Collect())))
+    }
+
+    @Test
+    fun theDecodedDurationLimitHolds() {
+        val sink = Collect()
+        val file = fileOf(TestWav.build(8_000, 1, FloatArray(80_000)))
+        assertEquals(DecodeProblem.TooLong, problem(PcmReader(PcmLimits(maxDurationUs = 2_000_000)).read(file, sink)))
+        val got = sink.samples.size
+        assertTrue("stopped near the limit: ${got}", got <= 16_000 + PcmReader.BLOCK_FRAMES)
+        assertTrue(!sink.ended)
+    }
+
+    @Test
+    fun theTimeLimitHolds() {
+        var now = 0L
+        val reader = PcmReader(PcmLimits(timeLimit = 5.seconds), nanoTime = { now.also { now += 1_000_000_000L } })
+        assertEquals(DecodeProblem.TooSlow, problem(reader.read(fileOf(TestWav.build(8_000, 1, FloatArray(80_000))), Collect())))
+    }
+
+    @Test
+    fun cancellingStopsIt() {
+        val file = fileOf(TestWav.build(8_000, 1, FloatArray(80_000)))
+        assertEquals(DecodeProblem.Cancelled, problem(PcmReader().read(file, Collect(), cancelled = { true })))
+    }
+
+    @Test
+    fun aLacedMatroskaBlockIsReadWhole() {
+        // Media3 commits every frame of a laced block in one extractor read; a small one is ordinary input.
+        val sink = Collect()
+        val result = done(PcmReader(PcmLimits(maxQueuedBytes = 16 * 1024)).read(fileOf(TestMkv.lacedPcm(frames = 4, frameBytes = 1000)), sink))
+        assertEquals("raw", result.decoder)
+        assertEquals(2_000L, result.frames)
+        for (i in 0 until 2_000) assertEquals("sample $i", i / 32768f, sink.samples[i], 0f)
+        // So is a big one within the default limits: 200 frames of 1,000 bytes.
+        assertEquals(100_000L, done(PcmReader().read(fileOf(TestMkv.lacedPcm(frames = 200, frameBytes = 1000)), Collect())).frames)
+    }
+
+    @Test
+    fun oneExtractorReadCantQueueMoreThanTheLimit() {
+        // Hostile: one laced block of 200 frames, each well under the per-sample limit, adds 200 KB in a single read
+        // (scaled down from 256 frames of 1 MiB). The queue's byte limit holds inside that read.
+        val bytes = TestMkv.lacedPcm(frames = 200, frameBytes = 1000)
+        val reader = PcmReader(PcmLimits(maxQueuedBytes = 16 * 1024))
+        assertEquals(DecodeProblem.TooLarge, problem(reader.read(fileOf(bytes), Collect())))
+        // And its sample-count limit: 200 tiny frames against a limit of 16.
+        val tiny = TestMkv.lacedPcm(frames = 200, frameBytes = 2)
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(PcmLimits(maxQueuedSamples = 16)).read(fileOf(tiny), Collect())))
+    }
+
+    @Test
+    fun theDurationLimitHoldsForCompressedAudioToo() {
+        // The limit is hit inside the codec's output callback: it must come out as TooLong, not as a codec failure.
+        fakeMp3Decoder()
+        val sink = Collect()
+        val result = PcmReader(PcmLimits(maxDurationUs = 2_000_000)).read(fileOf(TestAudio.mp3(400)), sink)
+        assertEquals(DecodeProblem.TooLong, problem(result))
+        assertTrue(!sink.ended)
+    }
+
+    @Test
+    fun theByteLimitHoldsWhileSniffing() {
+        // Each extractor sniffs from the start, and every byte read counts: the limit is reached before any
+        // extractor recognises this junk, and that is TooLarge, not Unrecognized.
+        val junk = Random(3).nextBytes(1024)
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(PcmLimits(maxBytes = 1024)).read(fileOf(junk), Collect())))
+    }
+
+    @Test
+    fun theStatsAreFilledIn() {
+        val result = done(PcmReader().read(fileOf(TestWav.build(8_000, 1, FloatArray(8_000))), Collect()))
+        assertEquals(8_000, result.sampleRate)
+        assertEquals(1, result.channels)
+        assertTrue(result.bytesRead >= 16_000)
+        assertTrue(result.wallMs >= 0 && result.peakHeapBytes >= 0)
+        assertEquals("raw", result.decoder)
+    }
+}

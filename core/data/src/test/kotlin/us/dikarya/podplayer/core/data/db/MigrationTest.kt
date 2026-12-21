@@ -37,6 +37,7 @@ import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
+import us.dikarya.podplayer.core.model.ShowLoudness
 
 /**
  * Migration scaffolding (SPEC §7, LESSONS "Storage": subscriptions lost on an upgrade).
@@ -306,6 +307,26 @@ internal object MigrationSeeds {
                 assertEquals("\"v1\"", feed.validators.etag)
                 assertTrue(feed.chosen)
                 assertEquals(7L, repos.chapters.state(10, ChapterSource.File)!!.fileCompletedAt)
+                // Version 9 added loudness: a migrated show is levelled with no offset, and nothing is measured yet.
+                assertEquals(ShowLoudness(), repos.feedSettings.loudnessNow(1))
+                assertNull(repos.loudness.measurement(10))
+            },
+        ),
+        9 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, fingerprint, inFeed, starred) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', 'fp', 1, 0)",
+                "INSERT INTO media_files (episodeId, relativePath, state, bytesDownloaded, totalBytes, probedDurationMs, mimeType, completedAt, updatedAt) " +
+                    "VALUES (10, 'media/1/10.mp3', 'Complete', 1000, 1000, 60000, 'audio/mpeg', 50, 50)",
+                "INSERT INTO feed_settings (feedId, playbackSpeed, autoDownloadSince, loudnessOff, loudnessOffsetDb) VALUES (1, NULL, NULL, 1, -3.0)",
+                "INSERT INTO loudness (episodeId, completedAt, integratedLufs, samplePeak, channels, sampleRate, durationMs, decodeMs, " +
+                    "peakHeapBytes, decoder, problem, measuredAt) VALUES (10, 50, -19.5, 0.8, 2, 44100, 60000, 900, 1000, 'c2.android.mp3.decoder', NULL, 60)",
+            ),
+            check = { repos ->
+                assertEquals(-19.5, repos.loudness.measurement(10)!!.integratedLufs!!, 0.0)
+                assertEquals("c2.android.mp3.decoder", repos.loudness.measurement(10)!!.decoder)
+                assertEquals(ShowLoudness(off = true, offsetDb = -3f), repos.feedSettings.loudnessNow(1))
             },
         ),
     )

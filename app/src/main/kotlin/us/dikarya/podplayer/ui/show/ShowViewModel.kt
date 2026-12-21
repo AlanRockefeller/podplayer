@@ -33,6 +33,7 @@ import us.dikarya.podplayer.core.model.Feed
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
+import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.EpisodeActions
@@ -57,6 +58,8 @@ data class ShowUiState(
     /** SPEC §9 "Download new episodes" for this show. */
     val autoDownload: Boolean = false,
     val online: Boolean = true,
+    /** M2-S2: the show's Loudness setting (Off, or an offset from the common level). */
+    val loudness: ShowLoudness = ShowLoudness(),
 )
 
 /** A show's page (SPEC §12): its episodes, sort, per-show speed, refresh and unsubscribe. */
@@ -67,7 +70,14 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
     private val starredOnly = MutableStateFlow(false)
     private val unsubscribed = MutableStateFlow(false)
 
-    private class Header(val feed: Feed?, val description: RichText?, val showSpeed: Float?, val global: PlaybackSettings, val autoDownload: Boolean)
+    private class Header(
+        val feed: Feed?,
+        val description: RichText?,
+        val showSpeed: Float?,
+        val global: PlaybackSettings,
+        val autoDownload: Boolean,
+        val loudness: ShowLoudness,
+    )
 
     private fun header(repos: Repositories) = combine(
         repos.feeds.feed(feedId),
@@ -76,8 +86,8 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
             .flowOn(Dispatchers.Default),
         repos.feedSettings.speed(feedId),
         deps.settings.playback,
-        repos.feedSettings.autoDownload(feedId),
-    ) { feed, description, speed, global, auto -> Header(feed, description, speed, global, auto) }
+        combine(repos.feedSettings.autoDownload(feedId), repos.feedSettings.loudness(feedId)) { auto, loudness -> auto to loudness },
+    ) { feed, description, speed, global, (auto, loudness) -> Header(feed, description, speed, global, auto, loudness) }
 
     val state: StateFlow<ShowUiState> = deps.withRepositories(ShowUiState(loading = false, gone = true)) { repos ->
         val rows = combine(
@@ -107,6 +117,7 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
                 globalSpeed = header.global.speed,
                 autoDownload = header.autoDownload,
                 online = online,
+                loudness = header.loudness,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), ShowUiState())
@@ -134,6 +145,14 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
         } else {
             actions.writes.launch(viewModelScope, "Show speed") { deps.repositories()?.feedSettings?.setSpeed(feedId, speed) }
         }
+    }
+
+    /**
+     * M2-S2: Off, or an offset in dB from the common level, for this show's downloaded episodes. Playback follows the
+     * stored setting by itself (a playing episode ramps to its new gain).
+     */
+    fun setLoudness(setting: ShowLoudness) {
+        actions.writes.launch(viewModelScope, "Show loudness") { deps.repositories()?.feedSettings?.setLoudness(feedId, setting) }
     }
 
     /** On: episodes published from now on are downloaded after each refresh (SPEC §9); the back catalogue isn't. */

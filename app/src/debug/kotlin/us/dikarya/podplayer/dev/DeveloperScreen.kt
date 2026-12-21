@@ -54,8 +54,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.R
@@ -66,6 +69,7 @@ import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.imagesandbox.ArtworkResult
 import us.dikarya.podplayer.core.imagesandbox.CacheUsage
+import us.dikarya.podplayer.core.jobs.audio.LoudnessTask
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.Feed
@@ -103,6 +107,7 @@ private fun DeveloperContent(repos: Repositories) {
     val refreshLog by repos.logs.refreshLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val downloadLog by repos.logs.downloadLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val positionLog by repos.logs.positionLog(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
+    val loudness by repos.loudness.all(LOG_ROWS).collectAsStateWithLifecycle(emptyList())
     val queue by repos.queue.episodes().collectAsStateWithLifecycle(emptyList())
     val keyboard = LocalSoftwareKeyboardController.current
     val wifiOnly by graph.settings.downloadsWifiOnly.collectAsStateWithLifecycle(true)
@@ -258,6 +263,14 @@ private fun DeveloperContent(repos: Repositories) {
             }
         }
 
+        item {
+            Heading(R.string.dev_loudness)
+            OutlinedButton(onClick = { measureLoudnessNow(scope, graph.jobs.loudness) }) {
+                Text(stringResource(R.string.dev_loudness_measure_now))
+            }
+        }
+        if (loudness.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
+        items(loudness, key = { "l-${it.measurement.episodeId}" }) { LoudnessStatsRow(it) }
         logSection(R.string.dev_position_log, positionLog, key = { "p-${it.id}" }) { PositionLogRow(it) }
         logSection(R.string.dev_refresh_log, refreshLog, key = { "r-${it.id}" }) { RefreshLogRow(it, feeds) }
         logSection(R.string.dev_download_log, downloadLog, key = { "d-${it.id}" }) { DownloadLogRow(it) }
@@ -408,3 +421,10 @@ private fun time(at: Long): String =
 private fun durationText(ms: Long?): String = ms?.let { DateUtils.formatElapsedTime(it / 1000) } ?: "?"
 
 private const val LOG_ROWS = 50
+
+/**
+ * The "Measure waiting downloads now" button (M2-S2). Runs in [scope], the screen's: leaving the screen cancels it,
+ * and the measurer is told to stop, so the decode ends and the measurer's lock is free for the scheduled worker.
+ */
+internal fun measureLoudnessNow(scope: CoroutineScope, task: LoudnessTask): Job =
+    scope.launch(Dispatchers.IO) { task.measurePending { !isActive } }

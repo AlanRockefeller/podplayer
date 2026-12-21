@@ -158,4 +158,10 @@ interface PlaybackStore {
      * loaded episode only, never for the one waiting next (no bulk fetches).
      */
     suspend fun loadChapters(id: Long) = Unit
+
+    /**
+     * M2-S2: the loudness gain in dB for episode [id] when it plays from its download, from its measurement, its
+     * show's Loudness setting and the global switch; null when none applies. Changes as any of those change.
+     */
+    fun loudnessGainDb(id: Long): Flow<Float?> = flowOf(null)
 }

@@ -60,8 +60,9 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         val deps = (application as PlaybackHost).playbackDependencies()
         val meter = LoadMeter()
-        val player = PlayerFactory.create(this, GatedMediaSourceFactory(meter, deps.callFactoryFor))
-        val engine = PlaybackEngine(player, deps.store, scope, Clock.DEFAULT, deps.processScope, handoff = deps.saveHandoff)
+        val gains = LoudnessGains()
+        val player = PlayerFactory.create(this, GatedMediaSourceFactory(meter, deps.callFactoryFor), loudness = LoudnessProcessor(gains))
+        val engine = PlaybackEngine(player, deps.store, scope, Clock.DEFAULT, deps.processScope, handoff = deps.saveHandoff, loudness = gains)
         engine.playGate = deps.playGate
         engine.onStreamReconnecting = {
             Toast.makeText(this, R.string.playback_stream_reconnecting, Toast.LENGTH_SHORT).show()

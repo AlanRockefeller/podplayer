@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.Clock
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -25,13 +26,16 @@ import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterList
 import us.dikarya.podplayer.core.model.EpisodeActionKind
@@ -105,6 +109,8 @@ class PlaybackEngine(
     private val renderedAudioBuffers: () -> Int? = { player.audioDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount },
     /** Shared by the engines of one process, so a new one reads positions after the last one's final write. */
     private val handoff: SaveHandoff = SaveHandoff(),
+    /** M2-S2: the gains the player's loudness stage reads, kept here for every episode in the player. */
+    private val loudness: LoudnessGains? = null,
 ) {
     /** The player the session exposes: commands from controllers go through here. */
     val sessionPlayer: PodPlayer = PodPlayer(player, this)
@@ -159,6 +165,9 @@ class PlaybackEngine(
 
     /** The episode loaded in the player, as a Flow, so the engine notices it leaving the library (DATA-5). */
     private val loaded = MutableStateFlow<Long?>(null)
+
+    /** The episodes in the player (the loaded one and the next), for their loudness gains. */
+    private val inPlayer = MutableStateFlow<Set<Long>>(emptySet())
 
     private var currentId: Long? = null
         set(value) {
@@ -245,6 +254,29 @@ class PlaybackEngine(
                 if (id != null) {
                     store.episodeExists(id).first { !it }
                     scope.launch { reconcile() }
+                }
+            }
+        }
+        // M2-S2: the gain of each episode in the player, kept up to date as it changes. The sink picks the gain per
+        // episode itself (LoudnessProcessor), so nothing here waits for the transition; load() waits (briefly) for
+        // the loaded episode's first value, so its first sample already has it.
+        loudness?.let { gains ->
+            scope.launch {
+                inPlayer.collectLatest { ids ->
+                    gains.retainOnly(ids)
+                    coroutineScope {
+                        for (id in ids) {
+                            launch {
+                                store.loudnessGainDb(id)
+                                    .catch { e ->
+                                        if (e is CancellationException) throw e
+                                        store.log("Episode $id: no loudness gain (${e.javaClass.simpleName})")
+                                        emit(null)
+                                    }
+                                    .collect { gains.set(id, it) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -426,6 +458,7 @@ class PlaybackEngine(
         val id = startingEpisodeId(queue) ?: return null
         val episode = store.episode(id) ?: return null
         val next = queue.firstOrNull { it != id }?.let { store.episode(it) }
+        awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(
             listOfNotNull(itemFor(episode), next?.let(::itemFor)),
             0,
@@ -442,6 +475,7 @@ class PlaybackEngine(
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         val start = store.startPosition(episode.id)
         if (start > 0) logPosition(episode.id, 0, start, PositionCause.Restore)
+        awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
     }
 
@@ -544,6 +578,9 @@ class PlaybackEngine(
         val start = startAtMs?.let { if (known != null) it.coerceAtMost(known) else it } ?: saved
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         nextSaved = next?.let { it.id to store.startPosition(it.id) }
+        // A measured download plays at its gain from its first sample (M2-S2): the last suspension before the player
+        // gets the item, so nothing between here and setMediaItems can drop the value again.
+        awaitGain(episode)
         if (released) return false
         if (currentId != null && currentId != id) persist()
         // The new id and the new item together, with no suspension between: a Pause in between would save the old
@@ -576,6 +613,30 @@ class PlaybackEngine(
         updateWakeMode()
         fetchMissingArtwork(episode)
         return true
+    }
+
+    /**
+     * Puts [episode]'s gain in [loudness] before its file is prepared, by us ([load]) or by a controller (the items
+     * from [resumptionItems] and [itemsStartingWith]). The collector in [start] keeps gains current, but
+     * asynchronously, and may not have answered for an episode loaded just now. Waits at most [LOUDNESS_WAIT_MS]: a
+     * store that doesn't answer delays playback that long and no longer (the collector sets the gain when it comes).
+     */
+    private suspend fun awaitGain(episode: PlayableEpisode) {
+        val gains = loudness ?: return
+        // Only a downloaded file gets a gain (itemFor plays one unless it failed this session).
+        if (episode.localFile == null || episode.id in brokenFiles) return
+        val id = episode.id
+        try {
+            val answered = withTimeoutOrNull(LOUDNESS_WAIT_MS) {
+                gains.set(id, store.loudnessGainDb(id).first())
+                true
+            }
+            if (answered == null) store.log("Episode $id: no loudness gain within $LOUDNESS_WAIT_MS ms; playing, it follows when ready")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            store.log("Episode $id: no loudness gain (${e.javaClass.simpleName})")
+        }
     }
 
     /**
@@ -1021,6 +1082,10 @@ class PlaybackEngine(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = onTransition(mediaItem, reason)
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            inPlayer.value = (0 until player.mediaItemCount).mapNotNull { ItemSource.of(player.getMediaItemAt(it))?.episodeId }.toSet()
+        }
+
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             // A jump moves the position without audio: the silence watch starts again from here.
             silence.reset()
@@ -1139,6 +1204,9 @@ class PlaybackEngine(
 
         /** A silence this close to where the last reload started counts as the same spot. */
         const val SILENT_SAME_SPOT_MS = 2_000L
+
+        /** The longest a load waits for the episode's loudness gain before playing without it (M2-S2). */
+        const val LOUDNESS_WAIT_MS = 500L
 
         /**
          * Failures of the audio output or the decoder rather than of the bytes read (Media3's 4xxx and 5xxx codes):

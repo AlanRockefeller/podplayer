@@ -19,6 +19,9 @@ import kotlinx.coroutines.launch
 import us.dikarya.podplayer.core.data.DataLayer
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.settings.CleanUpSettings
+import us.dikarya.podplayer.core.jobs.audio.LoudnessMeasurer
+import us.dikarya.podplayer.core.jobs.audio.LoudnessWorker
+import us.dikarya.podplayer.core.jobs.audio.PcmReader
 import us.dikarya.podplayer.core.jobs.chapters.ChapterLoader
 import us.dikarya.podplayer.core.jobs.chapters.FileChapterReader
 import us.dikarya.podplayer.core.jobs.cleanup.CleanUp
@@ -68,7 +71,10 @@ class Jobs(
             probe = AudioProbe(log = log),
             log = log,
             locks = locks,
-            onComplete = { chapters.afterDownload(it) },
+            onComplete = {
+                chapters.afterDownload(it)
+                LoudnessWorker.enqueue(workManager)
+            },
         )
     }
 
@@ -81,6 +87,11 @@ class Jobs(
             reader = FileChapterReader(log = log),
             log = log,
         )
+    }
+
+    /** M2-S2: loudness of finished downloads, measured one at a time by [LoudnessWorker]. */
+    val loudness: LoudnessMeasurer by lazy {
+        LoudnessMeasurer({ data.awaitRepositories() }, data.paths, PcmReader(log = log), log)
     }
 
     val downloads: Downloads by lazy {
@@ -142,8 +153,11 @@ class Jobs(
                 // After the downloads' clean-up, which may have freed a kept-aside show's last download.
                 removeUnusedKeptAside()
                 autoDownloader.run()
+                // Catch-up: anything finished but not measured (a run stopped part-way, or the app was updated).
+                LoudnessWorker.enqueue(workManager)
             }
         },
+        loudness = { loudness },
         log = log,
     )
 
@@ -153,6 +167,8 @@ class Jobs(
      */
     fun schedule() {
         BackupWorker.schedule(workManager)
+        // Downloads finished before loudness levelling existed, or while a measurement was stopped (M2-S2).
+        LoudnessWorker.enqueue(workManager)
         CleanUpWorker.schedulePeriodic(workManager)
         scope.launch { data.settings.refreshSchedule.collect { RefreshWorker.schedulePeriodic(workManager, it) } }
     }

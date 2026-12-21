@@ -70,6 +70,8 @@ import us.dikarya.podplayer.ui.browse.textRoom
 import us.dikarya.podplayer.ui.player.speedText
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.feed.notes.RichStyle
+import us.dikarya.podplayer.core.model.ShowLoudness
+import kotlin.math.roundToInt
 import us.dikarya.podplayer.ui.artwork.Artwork
 import us.dikarya.podplayer.ui.browse.CenteredMessage
 import us.dikarya.podplayer.ui.browse.EpisodeRow
@@ -135,6 +137,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     SpeedPicker(state.showSpeed, state.globalSpeed, viewModel::setShowSpeed)
+                    LoudnessPicker(state.loudness, viewModel::setLoudness)
                     IconButton(onClick = viewModel::refresh) {
                         Icon(painterResource(R.drawable.ic_refresh), contentDescription = stringResource(R.string.action_refresh_show))
                     }
@@ -257,6 +260,40 @@ private fun SpeedPicker(showSpeed: Float?, globalSpeed: Float, onChange: (Float?
                     onClick = {
                         open = false
                         onChange(speed)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** M2-S2: the show's offsets from the common loudness, in dB; 0 is Normal. */
+private val LOUDNESS_OFFSETS = listOf(-6f, -3f, 0f, 3f, 6f)
+
+@Composable
+private fun loudnessText(setting: ShowLoudness): String = when {
+    setting.off -> stringResource(R.string.loudness_off)
+    setting.offsetDb == 0f -> stringResource(R.string.loudness_normal)
+    else -> stringResource(R.string.loudness_offset, setting.offsetDb.roundToInt())
+}
+
+/** M2-S2: a show's Loudness (Off, or louder or quieter than the common level). Downloaded episodes only. */
+@Composable
+private fun LoudnessPicker(setting: ShowLoudness, onChange: (ShowLoudness) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }) {
+            Text(stringResource(R.string.loudness_label, loudnessText(setting)))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val choices = listOf(ShowLoudness(off = true)) + LOUDNESS_OFFSETS.map { ShowLoudness(offsetDb = it) }
+            choices.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(loudnessText(choice)) },
+                    leadingIcon = { RadioButton(selected = choice == setting, onClick = null) },
+                    onClick = {
+                        open = false
+                        onChange(choice)
                     },
                 )
             }

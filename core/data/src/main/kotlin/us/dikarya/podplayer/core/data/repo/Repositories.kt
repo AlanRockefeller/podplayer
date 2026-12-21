@@ -30,10 +30,12 @@ import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.EpisodeAction
 import us.dikarya.podplayer.core.model.EpisodeActionKind
+import us.dikarya.podplayer.core.model.LoudnessGain
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PositionChange
 import us.dikarya.podplayer.core.model.QueueEntry
+import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.assertInvariant
 import us.dikarya.podplayer.core.net.Validators
 import us.dikarya.podplayer.core.net.scrubUrls
@@ -55,6 +57,7 @@ class Repositories(
     val starred = StarredRepository(db, clock, deviceId)
     val downloadRules = DownloadRulesRepository(db, clock)
     val chapters = ChapterRepository(db, clock)
+    val loudness = LoudnessRepository(db)
 }
 
 class EpisodeRepository internal constructor(private val db: PodDatabase) {
@@ -271,6 +274,22 @@ class FeedSettingsRepository internal constructor(private val db: PodDatabase, p
         val since = if (on) old.autoDownloadSince ?: clock() else null
         if (since != old.autoDownloadSince) db.feedSettings().upsert(old.copy(autoDownloadSince = since))
     }
+
+    /** The show's loudness setting (M2-S2): levelled with no offset until the owner changes it. */
+    fun loudness(feedId: Long): Flow<ShowLoudness> =
+        db.feedSettings().observe(feedId).map { it.loudness() }.distinctUntilChanged()
+
+    suspend fun loudnessNow(feedId: Long): ShowLoudness = db.feedSettings().get(feedId).loudness()
+
+    /** The offset is held to LoudnessGain's range (NaN is no offset). Does nothing for a show that's gone. */
+    suspend fun setLoudness(feedId: Long, setting: ShowLoudness) = db.withTransaction {
+        if (db.feeds().get(feedId) == null) return@withTransaction
+        val old = db.feedSettings().get(feedId) ?: FeedSettingsEntity(feedId)
+        db.feedSettings().upsert(old.copy(loudnessOff = setting.off, loudnessOffsetDb = LoudnessGain.clampOffset(setting.offsetDb)))
+    }
+
+    private fun FeedSettingsEntity?.loudness() =
+        if (this == null) ShowLoudness() else ShowLoudness(loudnessOff, LoudnessGain.clampOffset(loudnessOffsetDb))
 
     /** Out-of-range speeds are clamped; NaN or null clears the override. */
     suspend fun setSpeed(feedId: Long, speed: Float?) = db.withTransaction {

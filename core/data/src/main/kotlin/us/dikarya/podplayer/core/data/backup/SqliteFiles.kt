@@ -16,6 +16,7 @@ import us.dikarya.podplayer.core.data.db.DownloadEvent
 import us.dikarya.podplayer.core.data.db.RefreshOutcome
 import us.dikarya.podplayer.core.model.ChapterProblem
 import us.dikarya.podplayer.core.model.ChapterSource
+import us.dikarya.podplayer.core.model.DecodeProblem
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
@@ -134,6 +135,7 @@ internal object SchemaCheck {
         Triple("chapters", "source", ChapterSource.entries.map { it.name }),
         Triple("chapter_sources", "source", ChapterSource.entries.map { it.name }),
         Triple("chapter_sources", "problem", ChapterProblem.entries.map { it.name }),
+        Triple("loudness", "problem", DecodeProblem.entries.map { it.name }),
     )
 
     /**

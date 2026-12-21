@@ -21,6 +21,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.data.repo.KeepAsideResult
+import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.discover.PreviewOutcome
 import us.dikarya.podplayer.ui.discover.rss
@@ -85,6 +86,20 @@ class ShowViewModelTest {
         vm.setShowSpeed(null)
         awaitState(vm.state) { it.showSpeed == null }
         assertTrue("nothing was sent to the session", env.playback.commands.isEmpty())
+    }
+
+    /** M2-S2: a show's Loudness is Normal until set, then stored for the show; the session needs no command. */
+    @Test
+    fun theShowsLoudnessIsNormalUntilSetAndIsStored() = runBlocking {
+        val feed = env.show("Alpha")
+        val vm = ShowViewModel(env.deps, feed)
+        assertEquals(ShowLoudness(), awaitState(vm.state) { it.feed != null }.loudness)
+        vm.setLoudness(ShowLoudness(offsetDb = -3f))
+        awaitState(vm.state) { it.loudness.offsetDb == -3f }
+        assertEquals(ShowLoudness(offsetDb = -3f), env.repos.feedSettings.loudnessNow(feed))
+        vm.setLoudness(ShowLoudness(off = true))
+        awaitState(vm.state) { it.loudness.off }
+        assertTrue("playback follows the stored setting", env.playback.commands.isEmpty())
     }
 
     @Test

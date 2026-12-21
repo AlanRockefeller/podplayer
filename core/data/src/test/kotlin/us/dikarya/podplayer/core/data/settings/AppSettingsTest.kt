@@ -104,6 +104,20 @@ class AppSettingsTest {
     }
 
     @Test
+    fun loudnessLevellingIsOnByDefaultPersistsAndTravelsWithABackup() {
+        // M2-S2: "a global switch in Settings › Playback, on by default once measured".
+        assertEquals(true, withSettings { it.levelLoudness.first() })
+        val snapshot = withSettings {
+            it.setLevelLoudness(false)
+            it.snapshot()
+        }
+        assertEquals(false, withSettings { it.levelLoudness.first() })
+        withSettings { it.setLevelLoudness(true) }
+        assertTrue(withSettings { it.restore(snapshot) })
+        assertEquals(false, withSettings { it.levelLoudness.first() })
+    }
+
+    @Test
     fun downloadSettingsDefaultToWifiOnlyAndTenGb() {
         assertEquals(true, withSettings { it.downloadsWifiOnly.first() })
         // SPEC §9 "default 10 GB": decimal, as Android shows sizes (it read "11 GB" as binary 10 GiB).

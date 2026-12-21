@@ -249,7 +249,7 @@ class HomeViewModelTest {
         val vm = HomeViewModel(env.deps)
         val first = awaitState(vm.state) { it.newEpisodes.size == HomeViewModel.PAGE }
         val dismissals = collected(vm.dismissals)
-        vm.dismissAll()
+        vm.dismissAll(first.dismissAllCutoff!!)
         val empty = awaitState(vm.state) { it.newEpisodes.isEmpty() }
         assertFalse("nothing older is waiting either", empty.canLoadMore)
         eventually { dismissals.size == 1 }
@@ -258,6 +258,25 @@ class HomeViewModelTest {
         val back = awaitState(vm.state) { it.newEpisodes.size == HomeViewModel.PAGE }
         assertEquals(first.newEpisodes.map { it.id }, back.newEpisodes.map { it.id })
         assertTrue(back.canLoadMore)
+    }
+
+    @Test
+    fun dismissAllTakesTheListTheButtonWasDrawnWithNotANewerOne(): Unit = runBlocking {
+        env.show("Alpha", episodes = 3)
+        val vm = HomeViewModel(env.deps)
+        val drawn = awaitState(vm.state) { it.newEpisodes.size == 3 }
+        // CodeRabbit, PR #34: a refresh publishes a newer episode after the list was drawn, before the tap is handled.
+        val beta = env.show("Beta", episodes = 1, publishedBase = 1_790_000_000_000L + 10 * 86_400_000L)
+        val newer = env.episodeIds(beta).single()
+        // And an older one: its date sorts it below the top row, but it wasn't stored when the list was drawn.
+        val gamma = env.show("Gamma", episodes = 1, publishedBase = 1_790_000_000_000L - 100 * 86_400_000L)
+        val older = env.episodeIds(gamma).single()
+        awaitState(vm.state) { s -> s.newEpisodes.firstOrNull()?.id == newer && s.newEpisodes.lastOrNull()?.id == older }
+        val dismissals = collected(vm.dismissals)
+        vm.dismissAll(drawn.dismissAllCutoff!!)
+        awaitState(vm.state) { s -> s.newEpisodes.map { it.id } == listOf(newer, older) }
+        eventually { dismissals.size == 1 }
+        assertEquals(drawn.newEpisodes.size, dismissals.single().count)
     }
 
     @Test

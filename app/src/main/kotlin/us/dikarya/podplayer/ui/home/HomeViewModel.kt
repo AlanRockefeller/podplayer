@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import us.dikarya.podplayer.core.data.repo.DismissAllCutoff
 import us.dikarya.podplayer.core.data.repo.Dismissal
+import us.dikarya.podplayer.core.data.repo.NewEpisodesList
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.Feed
@@ -44,6 +46,8 @@ data class HomeUiState(
     val online: Boolean = true,
     /** Older episodes exist beyond [newEpisodes]; Home asks for them as the list nears its end. */
     val canLoadMore: Boolean = false,
+    /** What "Dismiss all" takes when tapped over this [newEpisodes] (read with it); null when the list is empty. */
+    val dismissAllCutoff: DismissAllCutoff? = null,
 ) {
     val noShows: Boolean get() = !loading && shows.isEmpty()
 
@@ -58,7 +62,7 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     private class Library(
         val feeds: List<Feed>,
-        val latest: List<Episode>,
+        val latest: NewEpisodesList,
         val inProgress: Episode?,
         val loaded: Episode?,
         val starred: List<Episode>,
@@ -82,7 +86,7 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
         // Every show, kept-aside ones too: the Continue card and Starred can hold their episodes.
         repos.feeds.allFeeds(),
         // One more than listed tells whether older episodes exist.
-        repos.episodes.latest(shown + 1),
+        repos.newEpisodes.list(shown + 1),
         repos.playback.inProgress(1).map { it.firstOrNull() },
         deps.playback.state.map { it.episodeId }.distinctUntilChanged()
             .flatMapLatest { id -> if (id == null) flowOf(null) else repos.episodes.observe(id) },
@@ -92,7 +96,7 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
     val state: StateFlow<HomeUiState> = deps.withRepositories(HomeUiState(loading = false, libraryClosed = true)) { repos ->
         shown.flatMapLatest { count -> library(repos, count).map { count to it } }.flatMapLatest { (count, lib) ->
             val continueEpisode = lib.loaded ?: lib.inProgress
-            val ids = (lib.latest.map { it.id } + listOfNotNull(continueEpisode?.id) + lib.starred.map { it.id }).distinct()
+            val ids = (lib.latest.episodes.map { it.id } + listOfNotNull(continueEpisode?.id) + lib.starred.map { it.id }).distinct()
             combine(
                 repos.playback.records(ids),
                 repos.media.observeAll(),
@@ -108,9 +112,10 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
                     loading = false,
                     continueItem = continueEpisode?.let(::item),
                     // Started and played episodes stay in their place, shown dimmed (owner, 2026-11-18).
-                    newEpisodes = lib.latest.take(count).map(::item),
+                    newEpisodes = lib.latest.episodes.take(count).map(::item),
                     // More candidates than listed: the database holds older ones.
-                    canLoadMore = lib.latest.size > count,
+                    canLoadMore = lib.latest.episodes.size > count,
+                    dismissAllCutoff = lib.latest.dismissAllCutoff,
                     shows = lib.feeds.filter { it.subscribed },
                     starred = lib.starred.map(::item),
                     online = online,
@@ -141,12 +146,12 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
 
     /**
      * "Dismiss all": every episode in New episodes from the top row on screen down, older pages not yet loaded
-     * included. An episode that arrives meanwhile is newer than that row, so it isn't dismissed unseen.
+     * included. [cutoff] is the [HomeUiState.dismissAllCutoff] the button was drawn with, not the state at tap time:
+     * an episode stored after that list was read (a refresh between drawing and the tap) isn't dismissed unseen.
      */
-    fun dismissAll() {
-        val newest = state.value.newEpisodes.firstOrNull()?.episode ?: return
+    fun dismissAll(cutoff: DismissAllCutoff) {
         actions.writes.launch(viewModelScope, "Dismiss all") {
-            deps.repositories()?.newEpisodes?.dismissAll(through = newest)?.let { dismissed.emit(it) }
+            deps.repositories()?.newEpisodes?.dismissAll(cutoff)?.let { dismissed.emit(it) }
         }
     }
 

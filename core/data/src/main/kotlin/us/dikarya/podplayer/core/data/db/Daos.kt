@@ -7,6 +7,7 @@
 package us.dikarya.podplayer.core.data.db
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -82,6 +83,12 @@ data class FeedAddress(val url: String, val feedId: Long, val isCurrent: Boolean
 
 /** A feed's newest episode date (Library's sort). */
 data class FeedNewest(val feedId: Long, val newest: Long)
+
+/**
+ * A row of Home's New episodes, with the highest episode id stored when the list was read (the same for every row).
+ * Ids only grow (AUTOINCREMENT), so it marks which episodes existed when the list was drawn (M2-S4 review, PR #34).
+ */
+data class LatestEpisodeRow(@Embedded val episode: EpisodeEntity, val newestStoredId: Long)
 
 /** The columns a refresh may change on a feed. */
 data class FeedChannelFields(
@@ -254,31 +261,49 @@ interface EpisodeDao {
     @Query("SELECT $EPISODE_LIST_COLUMNS FROM episodes e WHERE e.feedId = :feedId ORDER BY e.publishedAt DESC, e.id DESC")
     fun observeForFeed(feedId: Long): Flow<List<EpisodeEntity>>
 
-    /** Home's New episodes (M2-S4): subscribed shows' episodes still in their feed and not dismissed, newest first. */
+    /**
+     * Home's New episodes (M2-S4): subscribed shows' episodes still in their feed and not dismissed, newest first.
+     * Each row carries the highest episode id stored, read in the same statement so it matches the list exactly.
+     */
     @Query(
-        """SELECT $EPISODE_LIST_COLUMNS FROM episodes e JOIN feeds f ON f.id = e.feedId
+        """SELECT $EPISODE_LIST_COLUMNS, (SELECT MAX(id) FROM episodes) AS newestStoredId
+           FROM episodes e JOIN feeds f ON f.id = e.feedId
            WHERE e.inFeed = 1 AND f.subscribed = 1 AND e.dismissedAt IS NULL
            ORDER BY e.publishedAt DESC, e.id DESC LIMIT :limit""",
     )
-    fun observeLatest(limit: Int): Flow<List<EpisodeEntity>>
+    fun observeLatest(limit: Int): Flow<List<LatestEpisodeRow>>
 
     /** The latest dismissal time stored, or null when nothing is dismissed. */
     @Query("SELECT MAX(dismissedAt) FROM episodes")
     suspend fun newestDismissal(): Long?
+
+    /**
+     * The first time at or after [now] that no stored dismissal has: [now] itself, or just after a stored one.
+     * Null only when every time from [now] to the largest is taken.
+     */
+    @Query(
+        """SELECT MIN(t) FROM (
+             SELECT :now AS t
+             UNION ALL SELECT dismissedAt + 1 FROM episodes WHERE dismissedAt >= :now AND dismissedAt < 9223372036854775807
+           ) WHERE t NOT IN (SELECT dismissedAt FROM episodes WHERE dismissedAt IS NOT NULL)""",
+    )
+    suspend fun firstUnusedDismissalTime(now: Long): Long?
 
     @Query("UPDATE episodes SET dismissedAt = :at WHERE id = :id AND dismissedAt IS NULL")
     suspend fun dismiss(id: Long, at: Long): Int
 
     /**
      * Dismisses every episode in New episodes listed at or below the row ([publishedAt], [id]) in its order
-     * (newest first, then the higher id): what "Dismiss all" covers.
+     * (newest first, then the higher id) that was stored when the list was drawn ([newestStoredId] or lower):
+     * what "Dismiss all" covers. One stored later was never on screen, whatever its date.
      */
     @Query(
         """UPDATE episodes SET dismissedAt = :at WHERE dismissedAt IS NULL AND inFeed = 1
              AND feedId IN (SELECT id FROM feeds WHERE subscribed = 1)
+             AND id <= :newestStoredId
              AND (publishedAt < :publishedAt OR (publishedAt = :publishedAt AND id <= :id))""",
     )
-    suspend fun dismissThrough(publishedAt: Long, id: Long, at: Long): Int
+    suspend fun dismissThrough(publishedAt: Long, id: Long, newestStoredId: Long, at: Long): Int
 
     /** Undoes the dismissal made at [at]: those episodes, and only those, are back in New episodes. */
     @Query("UPDATE episodes SET dismissedAt = NULL WHERE dismissedAt = :at")

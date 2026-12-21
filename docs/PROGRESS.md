@@ -94,8 +94,8 @@ Inbox; Home's New episodes is where episodes are triaged.
   - The plan had swipe right toggle the queue; it only adds (M2.md: "the other to queue"), so no swipe takes an episode
     out of the queue without an Undo. A queued row doesn't swipe right; its menu and TalkBack action remove it.
   - "Dismiss all" takes every episode in New episodes from the top row on screen down, older pages not yet loaded
-    included (the whole back catalogue of every subscribed show), so the list is empty afterwards. An episode that
-    arrives while the owner taps is newer than that row and stays.
+    included (the whole back catalogue of every subscribed show), so the list is empty afterwards. An episode stored
+    after the list was drawn stays, whether newer or older than that row (review fix, below).
   - Dismissing doesn't take an episode out of the queue, delete its download or stop auto-download from fetching a
     new one; it only leaves New episodes (M2.md: "stays in its show, unplayed, with its position").
   - A new dismissal replaces the snackbar, so Undo is offered for the latest one only (as for stars).
@@ -116,6 +116,24 @@ Inbox; Home's New episodes is where episodes are triaged.
   - TalkBack on: on a row, the actions menu (swipe up then right, or the TalkBack menu) offers "Add to queue" and
     "Dismiss"; the "More actions" button offers the same.
   - Titles on Home rows at your usual font size with the new button, and at 200%: still readable, nothing cut off.
+- Review fixes (CodeRabbit, PR #34; each test failed on the old code first):
+  - "Dismiss all" now uses the list the button was drawn with: `HomeUiState.dismissAllCutoff` is read while drawing
+    and passed to `HomeViewModel.dismissAll(cutoff)`, not read from the live state at tap time. Test:
+    `HomeViewModelTest.dismissAllTakesTheListTheButtonWasDrawnWithNotANewerOne` (a newer and an older episode
+    arrive after drawing; both stay). That the button reads the cutoff outside `onClick` is checked by eye only.
+  - Its cutoff also holds the highest episode id stored when the list was read (ids only grow), taken in the same SQL
+    statement as the list (`EpisodeDao.observeLatest`, `NewEpisodesRepository.list`), so an older episode stored
+    after drawing isn't dismissed unseen; older pages that already existed are still covered. No schema change.
+    Tests: `dismissAllLeavesAnOlderEpisodeThatArrivedAfterTheListWasShown`,
+    `dismissAllStillTakesOlderEpisodesStoredBeforeTheListWasDrawnBeyondTheLoadedRows`,
+    `anEmptyListHasNoDismissAllCutoff`. Not covered: an episode that existed but wasn't listed when drawn (it came
+    back to its feed, or its show was subscribed again, between drawing and the tap) can still be taken; Undo
+    restores it.
+  - A backup holding the largest dismissal time no longer makes dismissals share `now`: the next time is the first
+    unused one from now on, found in the write's transaction. Tests: the largest-time backup test now dismisses twice
+    and undoes one; `aHandMadeBackupHoldingTheLargestTimeAndNowStillGetsAnUnusedTime`.
+  - "Later" now says a dismissed episode can be found and played on its show page but not put back in New episodes
+    there.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #34.
@@ -2981,7 +2999,8 @@ Result:
 - Home triage (M2-S4): dismissals change only through `repos.newEpisodes` (`NewEpisodesRepository`), which gives each
   one a time no other has, so Undo puts back exactly what it took. `episodes.dismissedAt` is never written by a
   refresh (`EpisodeFeedFields` leaves it out). `episodes.latest` is Home's New episodes and leaves dismissed episodes
-  out; nothing else filters on it. A Home row's swipe state is plain `remember`, not saveable, so a row that comes
+  out; nothing else filters on it. "Dismiss all" takes the cutoff read with the drawn list (`NewEpisodesRepository.list`:
+  top row plus the highest stored episode id, in one SQL statement), never the state at tap time. A Home row's swipe state is plain `remember`, not saveable, so a row that comes
   back after Undo is in place.
 
 ## Questions for owner
@@ -3050,8 +3069,9 @@ Result:
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet
-  to see what was dismissed or bring back one after its Undo bar is gone, except from its show (where it plays as
-  usual); auto-download still fetches a new episode the owner dismissed before it finished downloading.
+  to see what was dismissed or to put one back in New episodes once its Undo bar is gone. Its show page still lists
+  it, and it can be played from there, but it can't be returned to New episodes from that page. Auto-download still
+  fetches a new episode the owner dismissed before it finished downloading.
 - Skip intro and outro (M2-S3): Undo is offered only in the app; a notification, widget or Android Auto Undo button
   could come later (a custom session command those controllers would need to be allowed).
 - Chapter images (M2-S1): not decoded; a chapter with an image shows the episode artwork. When added, through the

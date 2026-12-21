@@ -144,11 +144,14 @@ fun HomeScreen(
             return@LazyColumn
         }
         item(key = "new-heading") {
+            // Read while drawing, not in onClick (state is a delegate, so a read there is the state at tap time): a
+            // refresh landing between drawing and the tap must not widen what is dismissed (CodeRabbit, PR #34).
+            val cutoff = state.dismissAllCutoff
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 SectionHeading(R.string.home_new_episodes, Modifier.weight(1f))
                 // M2-S4: triage everything listed at once; the snackbar offers Undo.
-                if (state.newEpisodes.isNotEmpty()) {
-                    TextButton(onClick = viewModel::dismissAll) { Text(stringResource(R.string.home_dismiss_all)) }
+                if (state.newEpisodes.isNotEmpty() && cutoff != null) {
+                    TextButton(onClick = { viewModel.dismissAll(cutoff) }) { Text(stringResource(R.string.home_dismiss_all)) }
                 }
             }
         }

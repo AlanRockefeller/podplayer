@@ -125,13 +125,14 @@ class NewEpisodesRepositoryTest {
         val other = (repos.feeds.subscribe("https://other.example.com/rss", false) as SubscribeResult.Subscribed).feedId
         repos.feeds.applyRefresh(other, parsedFeed(listOf(episode(2, guid = "o2", url = "https://cdn.example.com/o2.mp3")), title = "Other"))
         val shown = repos.episodes.latest(1_000).first()
+        val cutoff = repos.newEpisodes.list(1_000).first().dismissAllCutoff!!
         val earlier = repos.newEpisodes.dismiss(ids[3])!!
 
         // A new episode arrives after the list was shown: it is not dismissed unseen.
         repos.feeds.applyRefresh(feedId, parsedFeed((1..5).map { episode(it) }))
         val arrived = repos.episodes.forFeed(feedId).first().first().id
 
-        val all = repos.newEpisodes.dismissAll(through = shown.first())!!
+        val all = repos.newEpisodes.dismissAll(cutoff)!!
         assertEquals("both shows' episodes but the one already dismissed", shown.size - 1, all.count)
         assertEquals(listOf(arrived), listed())
 
@@ -143,10 +144,45 @@ class NewEpisodesRepositoryTest {
     }
 
     @Test
+    fun dismissAllLeavesAnOlderEpisodeThatArrivedAfterTheListWasShown() = runBlocking {
+        // CodeRabbit, PR #34: the top row is "Episode 4"; a refresh then brings a distinct, older "Episode 0". Its date
+        // puts it below the top row, but it wasn't stored when the list was drawn, so the owner never saw it.
+        val cutoff = repos.newEpisodes.list(1_000).first().dismissAllCutoff!!
+        repos.feeds.applyRefresh(feedId, parsedFeed((0..4).map { episode(it) }))
+        val late = repos.episodes.forFeed(feedId).first().last().id
+        assertTrue(late !in ids)
+
+        val all = repos.newEpisodes.dismissAll(cutoff)!!
+        assertEquals(4, all.count)
+        assertEquals(listOf(late), listed())
+    }
+
+    @Test
+    fun dismissAllStillTakesOlderEpisodesStoredBeforeTheListWasDrawnBeyondTheLoadedRows() = runBlocking {
+        // Another show's back catalogue, stored after the first show (higher ids) but older: not loaded, still taken.
+        val other = (repos.feeds.subscribe("https://other.example.com/rss", false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(other, parsedFeed((1..3).map { episode(it - 10, guid = "o$it", url = "https://cdn.example.com/o$it.mp3") }, title = "Other"))
+        val drawn = repos.newEpisodes.list(1).first()
+        assertEquals(listOf(ids[0]), drawn.episodes.map { it.id })
+        assertTrue(repos.episodes.forFeed(other).first().all { it.id > ids[0] })
+
+        assertEquals(7, repos.newEpisodes.dismissAll(drawn.dismissAllCutoff!!)!!.count)
+        assertTrue(listed().isEmpty())
+    }
+
+    @Test
+    fun anEmptyListHasNoDismissAllCutoff() = runBlocking {
+        repos.newEpisodes.dismissAll(repos.newEpisodes.list(10).first().dismissAllCutoff!!)!!
+        val empty = repos.newEpisodes.list(10).first()
+        assertTrue(empty.episodes.isEmpty())
+        assertNull(empty.dismissAllCutoff)
+    }
+
+    @Test
     fun dismissAllReachesEpisodesBeyondTheLoadedPagesAndUndoBringsThemAllBack() = runBlocking {
         repos.feeds.applyRefresh(feedId, parsedFeed((1..70).map { episode(it) }))
-        val newest = repos.episodes.latest(30).first().first()
-        val all = repos.newEpisodes.dismissAll(through = newest)!!
+        val cutoff = repos.newEpisodes.list(30).first().dismissAllCutoff!!
+        val all = repos.newEpisodes.dismissAll(cutoff)!!
         assertEquals(70, all.count)
         assertTrue(listed().isEmpty())
         repos.newEpisodes.undo(all)
@@ -156,25 +192,44 @@ class NewEpisodesRepositoryTest {
     @Test
     fun dismissAllLeavesAShowKeptAsideAlone() = runBlocking {
         repos.feeds.keepAside("https://aside.example.com/rss", parsedFeed(listOf(episode(9, guid = "a9", url = "https://cdn.example.com/a9.mp3"))))
-        val newest = repos.episodes.latest(10).first().first()
-        assertEquals(4, repos.newEpisodes.dismissAll(newest)!!.count)
+        val cutoff = repos.newEpisodes.list(10).first().dismissAllCutoff!!
+        assertEquals(4, repos.newEpisodes.dismissAll(cutoff)!!.count)
     }
 
     @Test
     fun nothingToDismissIsNothingToUndo() = runBlocking {
-        val newest = repos.episodes.latest(10).first().first()
-        assertNotNull(repos.newEpisodes.dismissAll(newest))
-        assertNull(repos.newEpisodes.dismissAll(newest))
+        val cutoff = repos.newEpisodes.list(10).first().dismissAllCutoff!!
+        assertNotNull(repos.newEpisodes.dismissAll(cutoff))
+        assertNull(repos.newEpisodes.dismissAll(cutoff))
     }
 
     @Test
     fun aDismissalTimeFromAHandMadeBackupDoesNotStopDismissing() = runBlocking {
         // A restored backup can hold anything; the next dismissal must still work and be undoable.
         db.openHelper.writableDatabase.execSQL("UPDATE episodes SET dismissedAt = ${Long.MAX_VALUE} WHERE id = ${ids[3]}")
-        val dismissal = repos.newEpisodes.dismiss(ids[0])!!
+        val first = repos.newEpisodes.dismiss(ids[0])!!
         assertEquals(listOf(ids[1], ids[2]), listed())
-        repos.newEpisodes.undo(dismissal)
-        assertTrue(ids[0] in listed())
+        // A second dismissal at the same clock reading (CodeRabbit, PR #34): it still gets a time of its own.
+        val second = repos.newEpisodes.dismiss(ids[1])!!
+        assertNotEquals(first.at, second.at)
+        assertNotEquals(Long.MAX_VALUE, second.at)
+        assertEquals(listOf(ids[2]), listed())
+        assertEquals(1, repos.newEpisodes.undo(second))
+        assertEquals("Undo of the second leaves the first dismissed", listOf(ids[1], ids[2]), listed())
+        assertEquals(1, repos.newEpisodes.undo(first))
+        assertEquals(listOf(ids[0], ids[1], ids[2]), listed())
+    }
+
+    @Test
+    fun aHandMadeBackupHoldingTheLargestTimeAndNowStillGetsAnUnusedTime() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("UPDATE episodes SET dismissedAt = ${Long.MAX_VALUE} WHERE id = ${ids[3]}")
+        sql.execSQL("UPDATE episodes SET dismissedAt = ${Long.MAX_VALUE - 1} WHERE id = ${ids[2]}")
+        sql.execSQL("UPDATE episodes SET dismissedAt = ${clock.now} WHERE id = ${ids[1]}")
+        val dismissal = repos.newEpisodes.dismiss(ids[0])!!
+        assertTrue(dismissal.at !in setOf(clock.now, Long.MAX_VALUE - 1, Long.MAX_VALUE))
+        assertEquals(1, repos.newEpisodes.undo(dismissal))
+        assertEquals(listOf(ids[0]), listed())
     }
 
     @Test

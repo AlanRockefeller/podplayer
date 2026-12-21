@@ -22,6 +22,9 @@ import us.dikarya.podplayer.core.data.settings.CleanUpSettings
 import us.dikarya.podplayer.core.jobs.audio.LoudnessMeasurer
 import us.dikarya.podplayer.core.jobs.audio.LoudnessWorker
 import us.dikarya.podplayer.core.jobs.audio.PcmReader
+import us.dikarya.podplayer.core.jobs.audio.SoundCapture
+import us.dikarya.podplayer.core.jobs.audio.SoundScanWorker
+import us.dikarya.podplayer.core.jobs.audio.SoundScanner
 import us.dikarya.podplayer.core.jobs.chapters.ChapterLoader
 import us.dikarya.podplayer.core.jobs.chapters.FileChapterReader
 import us.dikarya.podplayer.core.jobs.cleanup.CleanUp
@@ -74,6 +77,7 @@ class Jobs(
             onComplete = {
                 chapters.afterDownload(it)
                 LoudnessWorker.enqueue(workManager)
+                SoundScanWorker.enqueue(workManager)
             },
         )
     }
@@ -93,6 +97,19 @@ class Jobs(
     val loudness: LoudnessMeasurer by lazy {
         LoudnessMeasurer({ data.awaitRepositories() }, data.paths, PcmReader(log = log), log)
     }
+
+    /** M2-S6: finished downloads searched for their show's sounds, one at a time, by [SoundScanWorker]. */
+    val soundScanner: SoundScanner by lazy {
+        SoundScanner({ data.awaitRepositories() }, data.paths, PcmReader(log = log), log)
+    }
+
+    /** M2-S6: "Mark ad sound" decodes the 10 s around the position of a downloaded episode. */
+    val soundCapture: SoundCapture by lazy {
+        SoundCapture({ data.awaitRepositories() }, data.paths, PcmReader(log = log))
+    }
+
+    /** A sound was saved: search the show's downloads for it. */
+    fun soundSaved() = SoundScanWorker.enqueue(workManager)
 
     val downloads: Downloads by lazy {
         Downloads(
@@ -155,9 +172,11 @@ class Jobs(
                 autoDownloader.run()
                 // Catch-up: anything finished but not measured (a run stopped part-way, or the app was updated).
                 LoudnessWorker.enqueue(workManager)
+                SoundScanWorker.enqueue(workManager)
             }
         },
         loudness = { loudness },
+        soundScans = { soundScanner },
         log = log,
     )
 
@@ -169,6 +188,8 @@ class Jobs(
         BackupWorker.schedule(workManager)
         // Downloads finished before loudness levelling existed, or while a measurement was stopped (M2-S2).
         LoudnessWorker.enqueue(workManager)
+        // Downloads not yet searched for their show's sounds (M2-S6).
+        SoundScanWorker.enqueue(workManager)
         CleanUpWorker.schedulePeriodic(workManager)
         scope.launch { data.settings.refreshSchedule.collect { RefreshWorker.schedulePeriodic(workManager, it) } }
     }

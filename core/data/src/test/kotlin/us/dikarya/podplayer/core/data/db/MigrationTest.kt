@@ -34,6 +34,7 @@ import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.appContext
 import us.dikarya.podplayer.core.data.repo.Dismissal
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.data.repo.SoundScanJob
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.AdSkipTrigger
@@ -44,6 +45,8 @@ import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
 import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.SoundMatch
+import us.dikarya.podplayer.core.model.SoundTemplate
 
 /**
  * Migration scaffolding (SPEC §7, LESSONS "Storage": subscriptions lost on an upgrade).
@@ -387,6 +390,31 @@ internal object MigrationSeeds {
                 assertEquals(9L, skips.last().undoneAt)
                 assertEquals(BreakCategory.CrossPromo, skips.first().category)
                 assertEquals(PositionCause.AdSkip, repos.logs.positionLog(10).first().single().cause)
+                // Version 13 added sound templates: a migrated show has none, and nothing is matched.
+                assertEquals(emptyList<SoundTemplate>(), repos.soundTemplates.forShow(1).first())
+                assertEquals(emptyList<SoundScanJob>(), repos.soundTemplates.pendingScans())
+            },
+        ),
+        13 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, fingerprint, inFeed, starred) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', 'fp', 1, 0)",
+                "INSERT INTO media_files (episodeId, relativePath, state, bytesDownloaded, totalBytes, probedDurationMs, mimeType, completedAt, updatedAt) " +
+                    "VALUES (10, 'media/1/10.mp3', 'Complete', 1000, 1000, 60000, 'audio/mpeg', 50, 50)",
+                // 1 s of 16-bit silence: 32,000 zero bytes.
+                "INSERT INTO sound_templates (id, feedId, category, name, pcm, lengthMs, createdAt, sourceEpisodeId, sourceStartMs) " +
+                    "VALUES (5, 1, 'CrossPromo', 'Promo sting', zeroblob(32000), 1000, 70, 10, 12000)",
+                "INSERT INTO sound_scans (episodeId, templateId, completedAt, scannedAt, audioMs, cpuMs, matches, problem) VALUES (10, 5, 50, 80, 60000, 700, 1, NULL)",
+                "INSERT INTO sound_matches (episodeId, templateId, completedAt, startMs, endMs, score) VALUES (10, 5, 50, 30000, 31000, 0.91)",
+            ),
+            check = { repos ->
+                val sound = repos.soundTemplates.forShow(1).first().single()
+                assertEquals(SoundTemplate(5, 1, BreakCategory.CrossPromo, "Promo sting", 1_000, 70, 10, 12_000), sound)
+                assertEquals(16_000, repos.soundTemplates.pcm(5)!!.size)
+                assertEquals(listOf(SoundMatch(10, 5, 30_000, 31_000, 0.91f)), repos.soundTemplates.matches(10).first())
+                assertEquals(700L, repos.soundTemplates.scans().first().single().scan.cpuMs)
+                assertEquals(emptyList<SoundScanJob>(), repos.soundTemplates.pendingScans())
             },
         ),
     )

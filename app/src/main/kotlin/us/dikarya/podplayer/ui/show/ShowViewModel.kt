@@ -36,6 +36,7 @@ import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundTemplate
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.EpisodeActions
@@ -200,6 +201,15 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
     /** On: episodes published from now on are downloaded after each refresh (SPEC §9); the back catalogue isn't. */
     fun setAutoDownload(on: Boolean) {
         actions.writes.launch(viewModelScope, "Download new episodes") { deps.repositories()?.feedSettings?.setAutoDownload(feedId, on) }
+    }
+
+    /** M2-S6: the sounds taught for this show ("Mark ad sound" on the player), oldest first. */
+    val sounds: StateFlow<List<SoundTemplate>> = deps.withRepositories(emptyList()) { it.soundTemplates.forShow(feedId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), emptyList())
+
+    /** M2-S6: forgets a sound and what was found with it. */
+    fun deleteSound(id: Long) {
+        actions.writes.launch(viewModelScope, "Delete sound") { deps.repositories()?.soundTemplates?.delete(id) }
     }
 
     fun refresh() = deps.refresh(feedId)

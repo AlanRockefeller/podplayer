@@ -46,7 +46,7 @@ class PcmSpikeTest {
                     return true
                 }
 
-                override fun drain(out: (java.nio.ByteBuffer, PcmFormat) -> Unit) = if (end) PcmDecoder.DRAINED_END else 0
+                override fun drain(out: (java.nio.ByteBuffer, PcmFormat, Long) -> Unit) = if (end) PcmDecoder.DRAINED_END else 0
 
                 override fun release() = Unit
             }

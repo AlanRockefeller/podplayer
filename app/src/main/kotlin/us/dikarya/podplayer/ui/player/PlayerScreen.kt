@@ -97,7 +97,12 @@ import us.dikarya.podplayer.ui.theme.PodplayerTheme
  * speed, sleep timer, queue and download. It only shows the session's state and sends it commands.
  */
 @Composable
-fun PlayerScreen(viewModel: PlayerViewModel, onOpenEpisode: (Long) -> Unit, onOpenQueue: () -> Unit) {
+fun PlayerScreen(
+    viewModel: PlayerViewModel,
+    onOpenEpisode: (Long) -> Unit,
+    onOpenQueue: () -> Unit,
+    onMarkSound: (episodeId: Long, positionMs: Long) -> Unit = { _, _ -> },
+) {
     LaunchedEffect(viewModel) { viewModel.connect() }
     val state by viewModel.state.collectAsStateWithLifecycle()
     StarUndoBar(viewModel.actions)
@@ -105,7 +110,7 @@ fun PlayerScreen(viewModel: PlayerViewModel, onOpenEpisode: (Long) -> Unit, onOp
     when {
         state.loading -> Loading()
         state.episodeId == null -> CenteredMessage(stringResource(R.string.player_nothing))
-        else -> Player(state, viewModel, onOpenEpisode, onOpenQueue, onSheet = { sheet = it })
+        else -> Player(state, viewModel, onOpenEpisode, onOpenQueue, onMarkSound, onSheet = { sheet = it })
     }
     when (sheet) {
         Sheet.Speed -> SpeedSheet(state, viewModel, onDismiss = { sheet = Sheet.None })
@@ -118,7 +123,14 @@ fun PlayerScreen(viewModel: PlayerViewModel, onOpenEpisode: (Long) -> Unit, onOp
 private enum class Sheet { None, Speed, Sleep, Chapters }
 
 @Composable
-private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpisode: (Long) -> Unit, onOpenQueue: () -> Unit, onSheet: (Sheet) -> Unit) {
+private fun Player(
+    state: PlayerUiState,
+    viewModel: PlayerViewModel,
+    onOpenEpisode: (Long) -> Unit,
+    onOpenQueue: () -> Unit,
+    onMarkSound: (episodeId: Long, positionMs: Long) -> Unit,
+    onSheet: (Sheet) -> Unit,
+) {
     val colors = PodplayerTheme.colors
     val item = state.item
     Column(
@@ -226,6 +238,10 @@ private fun Player(state: PlayerUiState, viewModel: PlayerViewModel, onOpenEpiso
         state.episodeId?.let { id ->
             OutlinedButton(onClick = { onOpenEpisode(id) }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.player_open_episode))
+            }
+            // M2-S6: teach the sound just heard (a downloaded episode; the next screen says so for a stream).
+            TextButton(onClick = { onMarkSound(id, state.positionMs) }, modifier = Modifier.heightIn(min = 48.dp).testTag(TAG_MARK_SOUND)) {
+                Text(stringResource(R.string.player_mark_sound))
             }
         }
     }
@@ -581,6 +597,7 @@ private fun chapterTitle(chapter: Chapter, listed: List<Chapter>): String =
 internal const val TAG_CURRENT_CHAPTER = "current_chapter"
 
 internal const val TAG_SKIP_AD = "skip_ad"
+internal const val TAG_MARK_SOUND = "mark_sound"
 
 /** M2-S5: the distance between the stripes of an ad break's band on the seek bar. */
 private val AD_STRIPE_GAP = 6.dp

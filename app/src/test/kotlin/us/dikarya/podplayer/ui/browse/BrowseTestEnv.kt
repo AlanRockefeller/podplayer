@@ -239,6 +239,14 @@ class BrowseTestEnv(root: File) {
     /** Where the screens parse large input; [CountingDispatcher.dispatches] says whether they did. */
     val parsing = CountingDispatcher()
 
+    /** M2-S6: what "Mark ad sound" decodes; each request is recorded as (episode, position). */
+    var capture: suspend (episodeId: Long, positionMs: Long) -> us.dikarya.podplayer.core.model.SoundCaptureResult =
+        { _, _ -> us.dikarya.podplayer.core.model.SoundCaptureResult.NotDownloaded }
+    val captures: MutableList<Pair<Long, Long>> = java.util.Collections.synchronizedList(mutableListOf())
+
+    /** M2-S6: how many times a saved sound asked for a search of the downloads. */
+    val soundSaves = java.util.concurrent.atomic.AtomicInteger()
+
     val deps = BrowseDeps(
         repositories = { beforeRepositories(); data.awaitRepositories() },
         library = combine(data.repositories, libraryOpen) { repos, open -> repos.takeIf { open } },
@@ -254,6 +262,8 @@ class BrowseTestEnv(root: File) {
         importPacer = { Pacer(clock = { pacerNow }) { ms -> pacedWaits += ms; pacerNow += ms } },
         parseDispatcher = parsing,
         loadChapters = { chapterLoads += it },
+        captureSound = { id, position -> captures += id to position; capture(id, position) },
+        soundSaved = { soundSaves.incrementAndGet() },
     )
 
     /** The list importer's pacing, on a clock of its own so tests don't wait: every wait is recorded. */

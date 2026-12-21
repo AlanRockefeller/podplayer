@@ -63,6 +63,7 @@ class Repositories(
     val chapters = ChapterRepository(db, clock)
     val loudness = LoudnessRepository(db)
     val newEpisodes = NewEpisodesRepository(db, clock)
+    val soundTemplates = SoundTemplateRepository(db, clock)
 }
 
 class EpisodeRepository internal constructor(private val db: PodDatabase) {

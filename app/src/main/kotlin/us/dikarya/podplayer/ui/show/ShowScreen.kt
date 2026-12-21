@@ -43,6 +43,7 @@ import us.dikarya.podplayer.ui.browse.LocalSnackbars
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.TextButton
@@ -74,6 +75,11 @@ import us.dikarya.podplayer.core.feed.notes.RichStyle
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundTemplate
+import us.dikarya.podplayer.ui.player.breakCategoryLabel
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
 import us.dikarya.podplayer.ui.artwork.Artwork
 import us.dikarya.podplayer.ui.browse.CenteredMessage
@@ -90,6 +96,7 @@ import us.dikarya.podplayer.ui.theme.PodplayerTheme
 @Composable
 fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val sounds by viewModel.sounds.collectAsStateWithLifecycle()
     val download = rememberDownloadStarter(viewModel.actions)
     StarUndoBar(viewModel.actions)
     UnsubscribeFailureBar(viewModel)
@@ -178,6 +185,9 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                         Text(stringResource(R.string.action_subscribe))
                     }
                 }
+                // A kept-aside show's episodes can be downloaded and marked too, so its sounds (and their Delete) show
+                // either way (Codex, PR 36).
+                if (sounds.isNotEmpty()) ShowSounds(sounds, viewModel::deleteSound)
             }
             HorizontalDivider()
         }
@@ -233,6 +243,33 @@ private fun AutoDownloadRow(checked: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+/** M2-S6: the show's taught sounds, each with Delete. */
+@Composable
+private fun ShowSounds(sounds: List<SoundTemplate>, onDelete: (Long) -> Unit) {
+    Column(Modifier.fillMaxWidth().testTag(TAG_SHOW_SOUNDS)) {
+        Text(stringResource(R.string.show_sounds), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        sounds.forEachIndexed { index, sound ->
+            val name = sound.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.show_sound_unnamed, index + 1)
+            val seconds = String.format(LocalConfiguration.current.locales[0], "%.1f", sound.lengthMs / 1000.0)
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        stringResource(R.string.show_sound_details, stringResource(breakCategoryLabel(sound.category)), seconds),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PodplayerTheme.colors.textSecondary,
+                    )
+                }
+                val description = stringResource(R.string.show_sound_delete_description, name)
+                TextButton(onClick = { onDelete(sound.id) }, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description }) {
+                    Text(stringResource(R.string.show_sound_delete), maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+const val TAG_SHOW_SOUNDS = "show-sounds"
 const val TAG_SHOW_AUTO_DOWNLOAD = "show-auto-download"
 const val TAG_SHOW_SUBSCRIBE = "show-subscribe"
 

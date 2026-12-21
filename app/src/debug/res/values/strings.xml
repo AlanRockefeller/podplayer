@@ -95,4 +95,12 @@
     <string name="dev_loudness_failed">Not measured: %1$s</string>
     <string name="dev_loudness_decode">Decoded %1$s in %2$s (%3$s× real time) · %4$s</string>
     <string name="dev_loudness_format">%1$d ch · %2$s kHz · heap peak about %3$s</string>
+    <string name="dev_sound_scans">Sound searches</string>
+    <string name="dev_sound_scan_now">Search waiting downloads now</string>
+    <string name="dev_sound_matches">Sound matches</string>
+    <string name="dev_sound_name">Sound #%1$d · %2$s</string>
+    <string name="dev_sound_found">Matches: %1$d</string>
+    <string name="dev_sound_failed">Not searched: %1$s</string>
+    <string name="dev_sound_cpu">CPU %1$s for %2$s of audio (%3$s per hour of audio)</string>
+    <string name="dev_sound_match">%1$s to %2$s · score %3$s · %4$s (%5$s)</string>
 </resources>

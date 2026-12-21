@@ -6,12 +6,9 @@
 
 package us.dikarya.podplayer.core.jobs.audio
 
-import android.os.Process
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,8 +26,8 @@ fun interface LoudnessTask {
 
 /**
  * Measures finished downloads (M2-S2): decodes each with [PcmReader] into a BS.1770 [LoudnessMeter] and stores the
- * result with that download. One file at a time (the whole app), on one thread at background priority, so playback
- * and the screens keep the CPU. No per-episode lock is held while decoding: the result is stored only if the same
+ * result with that download. One file at a time (the whole app), on [AudioThread] at background priority, so playback
+ * and the screens keep the CPU, and never beside a sound scan. No per-episode lock is held while decoding: the result is stored only if the same
  * download is still on the phone (the repository checks), so a deletion or a new download simply wins.
  *
  * Every outcome is stored except a stop on purpose, so a file that can't be decoded isn't tried again (the
@@ -42,7 +39,7 @@ class LoudnessMeasurer(
     private val reader: PcmReader,
     private val log: AppLog,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val dispatcher: CoroutineDispatcher = backgroundThread,
+    private val dispatcher: CoroutineDispatcher = AudioThread.dispatcher,
 ) : LoudnessTask {
     private val mutex = Mutex()
 
@@ -123,15 +120,5 @@ class LoudnessMeasurer(
 
     companion object {
         private const val TAG = "Loudness"
-
-        /** One thread for every measurement, at background priority (low-priority work, M2.md). */
-        private val backgroundThread: CoroutineDispatcher by lazy {
-            Executors.newSingleThreadExecutor { runnable ->
-                Thread({
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                    runnable.run()
-                }, "loudness").apply { isDaemon = true }
-            }.asCoroutineDispatcher()
-        }
     }
 }

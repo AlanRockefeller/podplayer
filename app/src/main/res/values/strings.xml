@@ -273,6 +273,7 @@
         <item quantity="other">Forward %1$d seconds</item>
     </plurals>
     <string name="player_open_episode">Episode details</string>
+    <string name="player_mark_sound">Mark ad sound</string>
     <string name="player_open_queue">Open the queue</string>
     <string name="player_speed">Playback speed, %1$s</string>
     <string name="player_sleep">Sleep timer</string>
@@ -425,6 +426,25 @@
     <string name="ad_category_promo">Promo</string>
     <string name="ad_category_appeal">Request for support</string>
     <string name="ad_category_intro_outro">Intro or outro</string>
+    <!-- M2-S6: sound templates -->
+    <string name="mark_sound_title">Mark ad sound</string>
+    <string name="mark_sound_body">Pick the chime or jingle this show plays around its ads, 1 to 4 seconds. Downloaded episodes of this show are then searched for it.</string>
+    <string name="mark_sound_waveform">Sound from %1$s to %2$s, %3$s seconds selected</string>
+    <string name="mark_sound_selection">From %1$s to %2$s (%3$s s)</string>
+    <string name="mark_sound_category">What it marks</string>
+    <string name="mark_sound_name">Name (optional)</string>
+    <string name="mark_sound_save">Save sound</string>
+    <string name="mark_sound_back">Go back</string>
+    <string name="mark_sound_not_downloaded">Only a downloaded episode can be used to mark a sound. Download this episode, then try again.</string>
+    <string name="mark_sound_failed">This episode\'s audio couldn\'t be read.</string>
+    <string name="mark_sound_too_many">This show already has the most sounds it can keep (%1$d). Delete one on the show\'s page first.</string>
+    <string name="mark_sound_show_gone">This show is no longer in your library.</string>
+    <string name="mark_sound_save_failed">The sound couldn\'t be saved. Try again.</string>
+    <string name="show_sounds">Ad sounds</string>
+    <string name="show_sound_unnamed">Sound %1$d</string>
+    <string name="show_sound_details">%1$s · %2$s s</string>
+    <string name="show_sound_delete">Delete</string>
+    <string name="show_sound_delete_description">Delete %1$s</string>
     <string name="logs_event_queued">Queued</string>
     <string name="logs_event_started">Started</string>
     <string name="logs_event_resumed">Resumed</string>

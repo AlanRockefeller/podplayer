@@ -313,6 +313,17 @@ class HostileBackupTest {
                 tamperedDatabase("INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy) VALUES (1, 0, 0, 20000, 'PaidAd', 'Chapter', 'Telepathy')"),
             ),
         )
+        // M2-S6: a sound's category and a scan's problem.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO sound_templates (feedId, category, name, pcm, lengthMs, createdAt) SELECT id, 'Jingle', NULL, zeroblob(32000), 1000, 0 FROM feeds LIMIT 1"),
+            ),
+        )
+        // CodeRabbit review (PR 36): over a finished download and a sound that exist, so the unknown problem is the only
+        // thing wrong; without those rows the foreign-key check refused it whatever the problem said.
+        refused(RestoreProblem.UnexpectedContent, with(BackupArchive.DATABASE, soundScanDatabase("'Gremlins'")))
         // Codex review (PR 3): an unknown position-log cause passed, and reading the log back then failed.
         refused(
             RestoreProblem.UnexpectedContent,
@@ -321,6 +332,22 @@ class HostileBackupTest {
                 tamperedDatabase("INSERT INTO position_log (episodeId, at, fromMs, toMs, cause, streaming) VALUES (1, 0, 0, 1000, 'Teleport', 0)"),
             ),
         )
+    }
+
+    /** The good database plus a finished download, a sound of its show and a scan of the one for the other with [problem] (SQL). */
+    private fun soundScanDatabase(problem: String): ByteArray = tamperedDatabase(
+        "INSERT OR IGNORE INTO media_files (episodeId, relativePath, state, bytesDownloaded, updatedAt, completedAt) SELECT id, NULL, 'Complete', 0, 0, 5 FROM episodes LIMIT 1",
+        "INSERT INTO sound_templates (feedId, category, name, pcm, lengthMs, createdAt) SELECT id, 'PaidAd', NULL, zeroblob(32000), 1000, 0 FROM feeds LIMIT 1",
+        "INSERT INTO sound_scans (episodeId, templateId, completedAt, scannedAt, audioMs, cpuMs, matches, problem) " +
+            "SELECT m.episodeId, t.id, 5, 0, 0, 0, 0, $problem FROM media_files m, sound_templates t LIMIT 1",
+    )
+
+    @Test
+    fun aSoundScanOverRowsThatExistIsAcceptedWithAProblemThisVersionKnows() {
+        // The other half of the 'Gremlins' case above: the same rows with a problem this version knows restore, so the
+        // unknown name is the only thing that refuses them. (One restore per test: a staged one waits for a restart.)
+        val result = stage(with(BackupArchive.DATABASE, soundScanDatabase("'NoDecoder'")))
+        assertTrue("$result", result is StageResult.Staged)
     }
 
     @Test

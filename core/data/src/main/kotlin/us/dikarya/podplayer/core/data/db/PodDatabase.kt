@@ -29,6 +29,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChapterSourceEntity::class,
         LoudnessEntity::class,
         AdSkipEntity::class,
+        SoundTemplateEntity::class,
+        SoundScanEntity::class,
+        SoundMatchEntity::class,
     ],
     version = PodDatabase.VERSION,
     exportSchema = true,
@@ -56,6 +59,8 @@ abstract class PodDatabase : RoomDatabase() {
 
     abstract fun loudness(): LoudnessDao
 
+    abstract fun soundTemplates(): SoundTemplateDao
+
     /**
      * Where [RowLimits] reports the reads it repairs or retries (DATA-1): counts and exception types only, never row
      * contents or addresses. Logcat until DataLayer points it at the app log, which the owner reads.
@@ -68,7 +73,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 12
+        const val VERSION = 13
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -202,6 +207,35 @@ object Migrations {
         }
     }
 
+    /** M2-S6: sounds the owner teaches per show, and where each was found in finished downloads. None yet. */
+    val V12_TO_V13 = object : Migration(12, 13) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sound_templates` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `feedId` INTEGER NOT NULL, " +
+                    "`category` TEXT NOT NULL, `name` TEXT, `pcm` BLOB NOT NULL, `lengthMs` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                    "`sourceEpisodeId` INTEGER, `sourceStartMs` INTEGER, FOREIGN KEY(`feedId`) REFERENCES `feeds`(`id`) " +
+                    "ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_sound_templates_feedId` ON `sound_templates` (`feedId`)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sound_scans` (`episodeId` INTEGER NOT NULL, `templateId` INTEGER NOT NULL, " +
+                    "`completedAt` INTEGER NOT NULL, `scannedAt` INTEGER NOT NULL, `audioMs` INTEGER NOT NULL, `cpuMs` INTEGER NOT NULL, " +
+                    "`matches` INTEGER NOT NULL, `problem` TEXT, PRIMARY KEY(`episodeId`, `templateId`), FOREIGN KEY(`episodeId`) " +
+                    "REFERENCES `media_files`(`episodeId`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`templateId`) " +
+                    "REFERENCES `sound_templates`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_sound_scans_templateId` ON `sound_scans` (`templateId`)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sound_matches` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `episodeId` INTEGER NOT NULL, " +
+                    "`templateId` INTEGER NOT NULL, `completedAt` INTEGER NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, " +
+                    "`score` REAL NOT NULL, FOREIGN KEY(`episodeId`) REFERENCES `media_files`(`episodeId`) ON UPDATE NO ACTION " +
+                    "ON DELETE CASCADE , FOREIGN KEY(`templateId`) REFERENCES `sound_templates`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_sound_matches_episodeId_templateId` ON `sound_matches` (`episodeId`, `templateId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_sound_matches_templateId` ON `sound_matches` (`templateId`)")
+        }
+    }
+
     val ALL: List<Migration> =
-        listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11, V11_TO_V12)
+        listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11, V11_TO_V12, V12_TO_V13)
 }

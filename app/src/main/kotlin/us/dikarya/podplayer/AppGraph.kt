@@ -180,6 +180,8 @@ class AppGraph(context: Context) {
             log = log,
             // M2-S1: in the process scope, so leaving the page doesn't cut a fetch short; one episode at a time.
             loadChapters = { id -> appScope.launch(Dispatchers.IO) { jobs.chapters.ensure(id) } },
+            captureSound = jobs.soundCapture,
+            soundSaved = jobs::soundSaved,
         )
     }
 

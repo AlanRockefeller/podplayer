@@ -306,4 +306,174 @@ class PcmReaderTest {
         assertTrue(result.wallMs >= 0 && result.peakHeapBytes >= 0)
         assertEquals("raw", result.decoder)
     }
+
+    /** M2-S6: 8 kHz mono 16-bit whose sample n holds n % 30,000, so a sample tells where in the file it came from. */
+    private fun countingWav(seconds: Int): ByteArray =
+        TestWav.build(8_000, 1, FloatArray(8_000 * seconds) { (it % 30_000) / 32_767f })
+
+    private fun sampleIndex(value: Float): Int = Math.round(value * 32_768f)
+
+    @Test
+    fun aWindowGivesOnlyThatPartFromItsStart() {
+        val bytes = countingWav(20)
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(bytes), sink, startUs = 12_500_000, endUs = 14_500_000))
+        assertEquals(16_000.0, sink.samples.size.toDouble(), 1.0)
+        assertEquals(100_000 % 30_000, sampleIndex(sink.samples.first()))
+        assertEquals(((116_000 - 1) % 30_000).toDouble(), sampleIndex(sink.samples.last()).toDouble(), 1.0)
+        assertEquals(12_500_000.0, result.startUs.toDouble(), 125.0)
+        assertTrue(sink.ended)
+        // It seeked: most of the file before the window was never read.
+        assertTrue("read ${result.bytesRead} of ${bytes.size}", result.bytesRead < bytes.size * 0.4)
+    }
+
+    @Test
+    fun aWindowOverTheEndGivesWhatThereIs() {
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(countingWav(5)), sink, startUs = 4_000_000, endUs = 9_000_000))
+        assertEquals(8_000, sink.samples.size)
+        assertEquals(32_000 % 30_000, sampleIndex(sink.samples.first()))
+        assertEquals(4_000_000.0, result.startUs.toDouble(), 125.0)
+        val none = Collect()
+        done(PcmReader().read(fileOf(countingWav(5)), none, startUs = 6_000_000, endUs = 9_000_000))
+        assertEquals(0, none.samples.size)
+    }
+
+    @Test
+    fun aFileWithoutASeekMapIsDecodedFromTheStartAndCut() {
+        // One Matroska cluster and no cues: not seekable. Sample n of the file is n % 32,000, at 8 kHz.
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(TestMkv.lacedPcm(200, 800)), sink, startUs = 3_000_000, endUs = 5_000_000))
+        assertEquals(16_000, sink.samples.size)
+        assertEquals(24_000, sampleIndex(sink.samples.first()))
+        assertEquals(3_000_000.0, result.startUs.toDouble(), 125.0)
+    }
+
+    /**
+     * M2-S6 review (CodeRabbit, PR 36): 8 kHz mono in two 2 s clusters, at 0 s and at 10 s, nothing between them. Sample
+     * values count up across both (the first cluster holds 0 to 15,999, the second 16,000 to 31,999).
+     */
+    private fun gappedMkv(): ByteArray = TestMkv.clusteredPcm(
+        8_000,
+        listOf(
+            TestMkv.Cluster(0, FloatArray(16_000) { it / 32_767f }),
+            TestMkv.Cluster(10_000, FloatArray(16_000) { (16_000 + it) / 32_767f }),
+        ),
+    )
+
+    @Test
+    fun aGapBetweenTimestampsMovesTheWindowWithIt() {
+        // The window's times are the file's times, as the player shows them: decoded audio has no gap, the file does.
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(gappedMkv()), sink, startUs = 2_000_000, endUs = 12_000_000))
+        assertEquals(16_000, sink.samples.size)
+        assertEquals(16_000, sampleIndex(sink.samples.first()))
+        assertEquals("the audio found starts where the second cluster does", 10_000_000.0, result.startUs.toDouble(), 125.0)
+        // A window starting inside the gap gets the second cluster from its start, and only as far as the window goes.
+        val inGap = Collect()
+        val second = done(PcmReader().read(fileOf(gappedMkv()), inGap, startUs = 9_500_000, endUs = 11_000_000))
+        assertEquals(8_000, inGap.samples.size)
+        assertEquals(16_000, sampleIndex(inGap.samples.first()))
+        assertEquals(10_000_000.0, second.startUs.toDouble(), 125.0)
+        // Nothing in the gap itself.
+        val none = Collect()
+        done(PcmReader().read(fileOf(gappedMkv()), none, startUs = 3_000_000, endUs = 9_000_000))
+        assertEquals(0, none.samples.size)
+    }
+
+    /** Every block's file time and length, as the reader hands them over. */
+    private class Times : PcmSink {
+        var rate = 0
+        val blocks = ArrayList<Pair<Long, Int>>()
+
+        override fun format(sampleRate: Int, channels: Int) {
+            rate = sampleRate
+        }
+
+        override fun pcm(samples: FloatArray, frames: Int) = throw AssertionError("the reader gives every block its time")
+
+        override fun pcm(samples: FloatArray, frames: Int, startUs: Long) {
+            blocks += startUs to frames
+        }
+
+        /** The file time of decoded frame [k]. */
+        fun timeOf(k: Long): Double {
+            var first = 0L
+            for ((start, n) in blocks) {
+                if (k < first + n) return start + (k - first) * 1_000_000.0 / rate
+                first += n
+            }
+            throw AssertionError("frame $k is past the end")
+        }
+
+        /** Each block starts at or after the end of the one before (a microsecond of rounding allowed). */
+        fun assertForwardOnly() {
+            for (i in 1 until blocks.size) {
+                val (start, n) = blocks[i - 1]
+                assertTrue("block $i at ${blocks[i].first} starts before block ${i - 1} ends", blocks[i].first >= start + n * 1_000_000.0 / rate - 1)
+            }
+        }
+    }
+
+    @Test
+    fun everyBlockCarriesItsTimeInTheFile() {
+        val times = Times()
+        assertEquals(32_000L, done(PcmReader().read(fileOf(gappedMkv()), times)).frames)
+        times.assertForwardOnly()
+        assertEquals(0.0, times.timeOf(0), 0.0)
+        assertEquals(1_999_875.0, times.timeOf(15_999), 1.0)
+        assertEquals("the second cluster's first sample", 10_000_000.0, times.timeOf(16_000), 1.0)
+        assertEquals(11_999_875.0, times.timeOf(31_999), 1.0)
+        // Contiguous audio is as it was: blocks back to back from 0.
+        val wav = Times()
+        done(PcmReader().read(fileOf(countingWav(5)), wav))
+        wav.assertForwardOnly()
+        assertEquals(4_999_875.0, wav.timeOf(39_999), 1.0)
+        assertEquals(listOf(PcmReader.BLOCK_FRAMES), wav.blocks.dropLast(1).map { it.second }.distinct())
+    }
+
+    @Test
+    fun hostileTimestampsOnlyMoveForwardAndStayBounded() {
+        // Half a second of each cluster's audio sits before time 0, one cluster goes back in time, one jumps 35 years
+        // ahead and the last goes back again. Every sample still comes out, in order, at times that never go back and
+        // never pass the longest file the reader accepts (plus the audio itself).
+        val mkv = TestMkv.clusteredPcm(
+            8_000,
+            listOf(
+                TestMkv.Cluster(0, FloatArray(8_000), firstBlockMs = -1_000),
+                TestMkv.Cluster(10_000, FloatArray(8_000)),
+                TestMkv.Cluster(4_000, FloatArray(8_000)),
+                TestMkv.Cluster(1L shl 40, FloatArray(8_000)),
+                TestMkv.Cluster(20_000, FloatArray(8_000)),
+            ),
+        )
+        val limits = PcmLimits()
+        val times = Times()
+        assertEquals(40_000L, done(PcmReader(limits).read(fileOf(mkv), times)).frames)
+        times.assertForwardOnly()
+        assertEquals("before the start is the start", 0.0, times.timeOf(0), 0.0)
+        assertEquals(10_000_000.0, times.timeOf(8_000), 1.0)
+        assertEquals("going back carries straight on", 11_000_000.0, times.timeOf(16_000), 1.0)
+        assertEquals("a jump past the limit stops at it", limits.maxDurationUs.toDouble(), times.timeOf(24_000), 1.0)
+        assertEquals(limits.maxDurationUs + 1_000_000.0, times.timeOf(32_000), 1.0)
+        assertEquals(limits.maxDurationUs + 1_999_875.0, times.timeOf(39_999), 1.0)
+        // A window after the jump ends the read there instead of decoding on.
+        val sink = Collect()
+        val result = done(PcmReader(limits).read(fileOf(mkv), sink, startUs = 10_500_000, endUs = 11_500_000))
+        assertEquals(8_000, sink.samples.size)
+        assertEquals(10_500_000.0, result.startUs.toDouble(), 125.0)
+    }
+
+    @Test
+    fun anMp3WithoutASeekTableSeeksByItsConstantBitrate() {
+        fakeMp3Decoder()
+        val bytes = TestAudio.mp3(400)
+        val sink = Collect()
+        val whole = done(PcmReader().read(fileOf(bytes), Collect()))
+        val start = whole.durationMs * 1000 * 3 / 4
+        val result = done(PcmReader().read(fileOf(bytes), sink, startUs = start, endUs = start + 1_000_000))
+        assertEquals(start.toDouble(), result.startUs.toDouble(), 30_000.0)
+        assertEquals(44_100.0, sink.samples.size / 2.0, 1_152.0)
+        assertTrue("read ${result.bytesRead} of ${bytes.size}", result.bytesRead < bytes.size / 2)
+    }
 }

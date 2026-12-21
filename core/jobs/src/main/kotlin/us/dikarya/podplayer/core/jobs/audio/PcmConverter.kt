@@ -14,12 +14,21 @@ import java.nio.ByteBuffer
 /**
  * Turns PCM bytes in any of Media3's PCM encodings into interleaved floats in -1..1, in blocks of [blockFrames]
  * frames. A sample split across two buffers is carried over. A new format flushes the part block first.
+ *
+ * Each block comes with the file time of its first frame, in microseconds (M2-S6 review, CodeRabbit PR 36): from the
+ * buffers' presentation timestamps, since decoded audio has no gaps but a file's timestamps can (a Matroska file whose
+ * clusters jump, audio cut out of a recording). Within a block the frames are contiguous: when a buffer's timestamp is
+ * more than [GAP_US] past where the audio so far ends, the part block is handed over and a new one starts at that
+ * timestamp. A timestamp at or before the end of the audio so far (jitter, or a hostile file going backwards) changes
+ * nothing, so block times only move forward, and timestamps are held to 0..[maxTimeUs], so a hostile one can't place
+ * audio past the longest file the reader accepts.
  */
 @OptIn(markerClass = [UnstableApi::class])
 internal class PcmConverter(
     private val blockFrames: Int,
     private val onFormat: (PcmFormat) -> Unit,
-    private val onBlock: (FloatArray, Int) -> Unit,
+    private val onBlock: (FloatArray, Int, Long) -> Unit,
+    private val maxTimeUs: Long = Long.MAX_VALUE / 4,
 ) {
     private var format: PcmFormat? = null
     private var block = FloatArray(0)
@@ -28,7 +37,11 @@ internal class PcmConverter(
     private var carried = 0
     private var bytesPerSample = 2
 
-    fun accept(buffer: ByteBuffer, newFormat: PcmFormat) {
+    /** The file time of the current block's first frame; null until the first buffer's timestamp is seen. */
+    private var blockStartUs: Double? = null
+
+    /** Converts [buffer], whose first byte is the audio at [timeUs] (its presentation timestamp). */
+    fun accept(buffer: ByteBuffer, newFormat: PcmFormat, timeUs: Long) {
         if (newFormat != format) {
             flush()
             format = newFormat
@@ -37,6 +50,7 @@ internal class PcmConverter(
             carried = 0
             onFormat(newFormat)
         }
+        place(timeUs)
         val encoding = newFormat.encoding
         while (carried > 0 && buffer.hasRemaining()) {
             carry[carried++] = buffer.get()
@@ -59,19 +73,54 @@ internal class PcmConverter(
     fun flush() {
         val channels = format?.channels ?: return
         val frames = filled / channels
-        if (frames > 0) onBlock(block, frames)
+        if (frames > 0) handOver(frames)
         filled = 0
+    }
+
+    /**
+     * Where the audio of a buffer stamped [timeUs] goes: straight after the audio so far, unless the stamp is more than
+     * [GAP_US] later (a gap). Only at a frame boundary; a buffer that starts inside a frame can't be placed apart from it.
+     */
+    private fun place(timeUs: Long) {
+        val f = format ?: return
+        if (carried != 0 || filled % f.channels != 0) return
+        val t = timeUs.coerceIn(0, maxTimeUs).toDouble()
+        val start = blockStartUs
+        if (start == null) {
+            blockStartUs = t
+            return
+        }
+        val end = start + framesToUs(filled / f.channels)
+        if (t - end > GAP_US) {
+            flush()
+            blockStartUs = t
+        }
+    }
+
+    private fun framesToUs(frames: Int): Double {
+        val rate = format?.sampleRate ?: 0
+        return if (rate > 0) frames * 1_000_000.0 / rate else 0.0
+    }
+
+    /** Hands over the block's first [frames] frames with their time; the next block starts right after them. */
+    private fun handOver(frames: Int) {
+        val start = blockStartUs ?: 0.0
+        blockStartUs = start + framesToUs(frames)
+        onBlock(block, frames, Math.round(start))
     }
 
     private fun put(value: Float) {
         block[filled++] = value
         if (filled == block.size) {
-            onBlock(block, blockFrames)
             filled = 0
+            handOver(blockFrames)
         }
     }
 
     companion object {
+        /** Timestamps this far past the end of the audio so far are a gap; less is jitter (Matroska's are whole ms). */
+        const val GAP_US = 10_000.0
+
         val SUPPORTED = setOf(
             C.ENCODING_PCM_8BIT,
             C.ENCODING_PCM_16BIT,

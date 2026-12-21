@@ -26,6 +26,7 @@ import us.dikarya.podplayer.core.feed.notes.NotesProblem
 import us.dikarya.podplayer.core.feed.notes.NotesResult
 import us.dikarya.podplayer.core.feed.notes.RichText
 import us.dikarya.podplayer.core.feed.notes.ShowNotes
+import us.dikarya.podplayer.core.model.FundingLink
 import us.dikarya.podplayer.ui.browse.BrowseDeps
 import us.dikarya.podplayer.ui.browse.EpisodeActions
 import us.dikarya.podplayer.ui.browse.EpisodeItem
@@ -53,6 +54,8 @@ data class EpisodeUiState(
     val downloadsWifiOnly: Boolean = true,
     /** What Copy link and Share use; null when the feed names no web page (`ShareLinks`). */
     val share: ShareLink? = null,
+    /** M2-S7: the show's `podcast:funding` links, cleaned (http/https only, titles capped). */
+    val funding: List<FundingLink> = emptyList(),
 )
 
 /** An episode's page (SPEC §12). Notes are sanitized off the main thread, with the episode's length for timestamps. */
@@ -89,14 +92,15 @@ class EpisodeViewModel(private val deps: BrowseDeps, private val episodeId: Long
                 deps.playback.state,
             ) { feed, record, media, queued, playback ->
                 EpisodeItem.of(e, feed, record, media, queued, playback) to ShareLinks.episode(e, feed)
-            }
+            }.combine(repos.feeds.funding(e.feedId)) { (i, share), funding -> Shown(i, share, funding) }
         }
         combine(item, notes, deps.online, deps.settings.downloadsWifiOnly) { shown, n, online, wifiOnly ->
             if (shown == null) return@combine EpisodeUiState(loading = false, gone = true)
-            val (i, share) = shown
-            EpisodeUiState(loading = false, item = i, notes = n, online = online, downloadsWifiOnly = wifiOnly, share = share)
+            EpisodeUiState(loading = false, item = shown.item, notes = n, online = online, downloadsWifiOnly = wifiOnly, share = shown.share, funding = shown.funding)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), EpisodeUiState())
+
+    private data class Shown(val item: EpisodeItem, val share: ShareLink?, val funding: List<FundingLink>)
 
     /** A timestamp in the notes (SPEC §5): this episode from there, through the session. */
     fun playAt(positionMs: Long) = actions.playAt(episodeId, positionMs)

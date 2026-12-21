@@ -20,9 +20,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdBreaks
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSpan
+import us.dikarya.podplayer.core.model.BreakOffer
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterList
 import us.dikarya.podplayer.core.model.PlaybackRecord
@@ -73,7 +75,8 @@ data class PlayerUiState(
     val chapterMarks: List<Long> = emptyList(),
     /**
      * M2-S5: the ad breaks the session would skip (or offer to), drawn on the seek bar: the same rule over the same
-     * chapters, length and settings as the session's. Empty while ad skipping is off for this show.
+     * chapters, length and settings as the session's. Empty while ad skipping is off for this show. M2-S7: sound breaks
+     * too, but not an unpaired sound's "Skip to next chime".
      */
     val adBands: List<AdSpan> = emptyList(),
     /** M2-S5: the break playing now that "Skip ad" skips, from the session. */
@@ -105,6 +108,7 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
         val showSpeed: Float?,
         val chapters: List<Chapter> = emptyList(),
         val adSkip: AdSkipConfig = AdSkipConfig(),
+        val soundBreaks: List<AdBreak> = emptyList(),
     )
 
     private fun library(repos: Repositories, id: Long?): Flow<Library> {
@@ -123,6 +127,10 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             }.combine(repos.chapters.chosen(id)) { library, chapters -> Library(library.item, library.showSpeed, chapters) }
                 .combine(combine(repos.feedSettings.adSkipMode(episode.feedId), deps.settings.adSkip) { show, global -> global.configFor(show) }) { library, adSkip ->
                     Library(library.item, library.showSpeed, library.chapters, adSkip)
+                }
+                // M2-S7: the breaks the owner's sounds mark in the download, as the session reads them.
+                .combine(repos.soundTemplates.breaks(id)) { library, sounds ->
+                    Library(library.item, library.showSpeed, library.chapters, library.adSkip, sounds)
                 }
         }
     }
@@ -182,7 +190,9 @@ class PlayerViewModel(private val deps: BrowseDeps) : ViewModel() {
             chapters = ChapterList.listed(chapters, rulesMs),
             currentChapter = ChapterList.current(chapters, playback.positionMs, rulesMs),
             chapterMarks = ChapterList.marks(chapters, rulesMs),
-            adBands = AdBreaks.plan(chapters, rulesMs, library.adSkip),
+            // M2-S7: an unpaired sound's "Skip to next chime" is a guess, not a marked break: no band.
+            adBands = AdBreaks.plan(chapters, library.soundBreaks.takeIf { item != null }.orEmpty(), rulesMs, library.adSkip)
+                .filter { it.offer != BreakOffer.NextChime },
             adBreak = ad?.takeIf { it.episodeId == id },
         )
     }

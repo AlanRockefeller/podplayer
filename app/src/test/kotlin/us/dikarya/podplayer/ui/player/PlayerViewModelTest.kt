@@ -20,12 +20,19 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.data.repo.AddSoundResult
+import us.dikarya.podplayer.core.data.repo.SoundScanOutcome
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.MediaFile
+import us.dikarya.podplayer.core.model.NewSoundTemplate
+import us.dikarya.podplayer.core.model.SoundBreakRule
+import us.dikarya.podplayer.core.model.SoundMatch
+import us.dikarya.podplayer.core.model.SoundRuleKind
 import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
@@ -348,5 +355,34 @@ class PlayerViewModelTest {
         assertEquals(listOf(episode), env.repos.queue.entries().first().map { it.episodeId })
         vm.actions.download(episode)
         eventually { "download $episode" in env.downloads.calls }
+    }
+
+    /**
+     * M2-S7: the seek bar bands sound breaks too (from the download's matches and the show's rules, by the same plan as
+     * the session's); an unpaired sound's "Skip to next chime" is a guess, so it gets no band.
+     */
+    @Test
+    fun soundBreaksAreBandedButNextChimeOffersAreNot() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 10_000, durationMs = 1_800_000)
+        val feed = env.repos.episodes.get(episode)!!.feedId
+        env.repos.media.upsert(MediaFile(episode, "media/$episode/a.mp3", DownloadState.Downloading, 0, null, null, null))
+        env.repos.media.markComplete(episode, 1_000, 1_800_000, "audio/mpeg", 10)
+        val pcm = FloatArray(24_000) { (it % 30) / 30f }
+        val bell = (env.repos.soundTemplates.add(NewSoundTemplate(feed, BreakCategory.PaidAd, "Bell", pcm, null, null)) as AddSoundResult.Added).id
+        val gong = (env.repos.soundTemplates.add(NewSoundTemplate(feed, BreakCategory.PaidAd, "Gong", pcm, null, null)) as AddSoundResult.Added).id
+        env.repos.soundTemplates.setRule(bell, SoundBreakRule(SoundRuleKind.StartAndEnd))
+        val job = env.repos.soundTemplates.pendingScans().single()
+        env.repos.soundTemplates.storeScan(
+            job,
+            listOf(
+                SoundScanOutcome(bell, listOf(SoundMatch(episode, bell, 300_000, 301_500, 0.9f), SoundMatch(episode, bell, 390_000, 391_500, 0.9f)), 1_800_000, 1, null),
+                SoundScanOutcome(gong, listOf(SoundMatch(episode, gong, 900_000, 901_500, 0.9f), SoundMatch(episode, gong, 1_000_000, 1_001_500, 0.9f)), 1_800_000, 1, null),
+            ),
+        )
+        env.deps.settings.setAdSkipDefaultMode(AdSkipMode.AutoSkip)
+        val banded = awaitState(vm.state) { it.adBands.isNotEmpty() }
+        assertEquals(listOf(300_000L to 391_500L), banded.adBands.map { it.startMs to it.endMs })
+        assertEquals(listOf(BreakOffer.Skip), banded.adBands.map { it.offer })
     }
 }

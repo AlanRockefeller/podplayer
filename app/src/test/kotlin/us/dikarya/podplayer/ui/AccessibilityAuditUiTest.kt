@@ -212,6 +212,51 @@ class AccessibilityAuditUiTest {
 
     @Test fun episode() = audit { ids -> EpisodeScreen(remember { EpisodeViewModel(browse, ids.second) }, onOpenShow = {}) }
 
+    /** M2-S7: a sound's break rule picker, a stricter match, and the note (with its button) once it was switched to Skip ad. */
+    @Test fun showWithSoundRules() = audit(seed = { ids ->
+        runBlocking {
+            val sounds = env.browse.repos.soundTemplates
+            val ids2 = listOf("The long sponsor chime they play before every single advertisement", "Gong").map { name ->
+                val added = sounds.add(us.dikarya.podplayer.core.model.NewSoundTemplate(ids.first, BreakCategory.PaidAd, name, FloatArray(40_000) { (it % 30) / 30f }, null, null))
+                (added as us.dikarya.podplayer.core.data.repo.AddSoundResult.Added).id
+            }
+            sounds.setRule(ids2[0], us.dikarya.podplayer.core.model.SoundBreakRule(us.dikarya.podplayer.core.model.SoundRuleKind.UntilSound, endTemplateId = ids2[1]))
+            repeat(3) {
+                val skip = env.browse.repos.logs.addAdSkip(
+                    us.dikarya.podplayer.core.model.AdSkipRecord(
+                        episodeId = ids.second, at = 0, startMs = 0, endMs = 60_000, category = BreakCategory.PaidAd,
+                        source = us.dikarya.podplayer.core.model.BreakSource.SoundTemplate, trigger = us.dikarya.podplayer.core.model.AdSkipTrigger.Auto, templateId = ids2[0],
+                    ),
+                )
+                sounds.correctSkip(skip)
+            }
+        }
+    }) { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
+
+    /** M2-S7: "Skip to next chime" on the player for an unpaired sound. */
+    @Test fun playerWithNextChime() = audit(seed = { ids ->
+        env.browse.playback.adBreak.value = AdBreakNotice(ids.second, 540_000, 660_000, BreakCategory.PaidAd, us.dikarya.podplayer.core.model.BreakOffer.NextChime)
+    }) { PlayerScreen(remember { PlayerViewModel(browse) }, onOpenEpisode = {}, onOpenQueue = {}) }
+
+    /** M2-S7: the show's funding links on the episode page, one with a long title. */
+    @Test fun episodeWithFunding() = audit(seed = { ids ->
+        runBlocking {
+            val feed = env.browse.repos.feeds.get(ids.first)!!
+            env.browse.repos.feeds.applyRefresh(
+                ids.first,
+                us.dikarya.podplayer.core.feed.ParsedFeed(
+                    us.dikarya.podplayer.core.feed.FeedFormat.Rss,
+                    title = feed.title,
+                    funding = listOf(
+                        us.dikarya.podplayer.core.feed.Funding("https://donate.example.org/a", "Become a member and get every episode early, without ads, forever"),
+                        us.dikarya.podplayer.core.feed.Funding("https://tip.example.com/", null),
+                    ),
+                    episodes = emptyList(),
+                ),
+            )
+        }
+    }) { ids -> EpisodeScreen(remember { EpisodeViewModel(browse, ids.second) }, onOpenShow = {}) }
+
     @Test fun settings() = audit(withLibrary = false) {
         SettingsScreen(remember { SettingsViewModel(env.deps) }, ThemeMode.DARK, {}, onOpenLogs = {}, onOpenLicenses = {}, backup = {}, appVersion = "1.0-test")
     }

@@ -12,6 +12,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
@@ -186,6 +187,12 @@ interface PlaybackStore {
     /** M2-S5: records one ad skip for Settings › Logs; its id, or null when it couldn't be stored. */
     suspend fun recordAdSkip(skip: AdSkipRecord): Long? = null
 
-    /** M2-S5: the owner undid ad skip [recordId]. */
+    /** M2-S5: the owner undid ad skip [recordId]. M2-S7: a sound's skip then counts as a correction of that sound. */
     suspend fun markAdSkipUndone(recordId: Long) = Unit
+
+    /**
+     * M2-S7: the breaks [id]'s sounds mark in its download on the phone ([us.dikarya.podplayer.core.model.SoundBreaks]),
+     * as its matches and its show's rules change. None while it streams or isn't searched yet.
+     */
+    fun soundBreaks(id: Long): Flow<List<AdBreak>> = flowOf(emptyList())
 }

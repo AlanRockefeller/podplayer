@@ -324,6 +324,8 @@ class HostileBackupTest {
         // CodeRabbit review (PR 36): over a finished download and a sound that exist, so the unknown problem is the only
         // thing wrong; without those rows the foreign-key check refused it whatever the problem said.
         refused(RestoreProblem.UnexpectedContent, with(BackupArchive.DATABASE, soundScanDatabase("'Gremlins'")))
+        // M2-S7: a sound's break rule.
+        refused(RestoreProblem.UnexpectedContent, with(BackupArchive.DATABASE, soundRuleDatabase("'Sometimes'")))
         // Codex review (PR 3): an unknown position-log cause passed, and reading the log back then failed.
         refused(
             RestoreProblem.UnexpectedContent,
@@ -341,6 +343,19 @@ class HostileBackupTest {
         "INSERT INTO sound_scans (episodeId, templateId, completedAt, scannedAt, audioMs, cpuMs, matches, problem) " +
             "SELECT m.episodeId, t.id, 5, 0, 0, 0, 0, $problem FROM media_files m, sound_templates t LIMIT 1",
     )
+
+    /** The good database plus a sound with break rule [rule] (SQL) and a raised threshold. */
+    private fun soundRuleDatabase(rule: String): ByteArray = tamperedDatabase(
+        "INSERT INTO sound_templates (feedId, category, name, pcm, lengthMs, createdAt, rule, threshold, corrections) " +
+            "SELECT id, 'PaidAd', NULL, zeroblob(32000), 1000, 0, $rule, 0.75, 3 FROM feeds LIMIT 1",
+    )
+
+    @Test
+    fun aSoundWithARuleThisVersionKnowsIsAccepted() {
+        // The other half of the 'Sometimes' case above.
+        val result = stage(with(BackupArchive.DATABASE, soundRuleDatabase("'StartAndEnd'")))
+        assertTrue("$result", result is StageResult.Staged)
+    }
 
     @Test
     fun aSoundScanOverRowsThatExistIsAcceptedWithAProblemThisVersionKnows() {

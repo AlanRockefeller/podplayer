@@ -12,8 +12,8 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -32,22 +32,30 @@ import us.dikarya.podplayer.core.data.DataFiles
 import us.dikarya.podplayer.core.data.DataLayer
 import us.dikarya.podplayer.core.data.backup.StageResult
 import us.dikarya.podplayer.core.data.logs.AppLog
+import us.dikarya.podplayer.core.data.repo.AddSoundResult
+import us.dikarya.podplayer.core.data.repo.SoundScanOutcome
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.feed.FeedFormat
 import us.dikarya.podplayer.core.feed.ParsedEnclosure
 import us.dikarya.podplayer.core.feed.ParsedEpisode
 import us.dikarya.podplayer.core.feed.ParsedFeed
+import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.AdSkipTrigger
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
 import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.LoudnessMeasurement
 import us.dikarya.podplayer.core.model.MediaFile
+import us.dikarya.podplayer.core.model.NewSoundTemplate
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundBreakRule
+import us.dikarya.podplayer.core.model.SoundMatch
+import us.dikarya.podplayer.core.model.SoundRuleKind
 
 /** [RoomPlaybackStore] over a real library, as the app opens it. */
 @RunWith(AndroidJUnit4::class)
@@ -180,6 +188,42 @@ class RoomPlaybackStoreTest {
         val logged = repos.logs.adSkips(10).first().single()
         assertEquals(recordId, logged.id)
         assertTrue(logged.undoneAt != null)
+    }
+
+    /**
+     * M2-S7: an episode's sound breaks come from its download's matches and its show's rules; an Undo of a sound's skip
+     * also counts as a correction, which raises that sound's threshold, so a weak match no longer makes a break.
+     */
+    @Test
+    fun soundBreaksFollowTheMatchesAndAnUndoCorrectsTheSound() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        assertEquals(emptyList<AdBreak>(), store.soundBreaks(id).first())
+        repos.media.upsert(MediaFile(id, "media/$id/a.mp3", DownloadState.Downloading, 0, null, null, null))
+        repos.media.markComplete(id, 1_000, 1_800_000, "audio/mpeg", 10)
+        val pcm = FloatArray(24_000) { (it % 40) / 40f - 0.5f }
+        val sound = (repos.soundTemplates.add(NewSoundTemplate(feedId, BreakCategory.PaidAd, "Chime", pcm, null, null)) as AddSoundResult.Added).id
+        assertTrue(repos.soundTemplates.setRule(sound, SoundBreakRule(SoundRuleKind.StartAndEnd)))
+        val found = listOf(SoundMatch(id, sound, 60_000, 61_500, 0.62f), SoundMatch(id, sound, 150_000, 151_500, 0.62f))
+        assertTrue(repos.soundTemplates.storeScan(repos.soundTemplates.pendingScans().single(), listOf(SoundScanOutcome(sound, found, 1_800_000, 1, null))))
+        assertEquals(
+            listOf(AdBreak(60_000, 151_500, BreakCategory.PaidAd, BreakSource.SoundTemplate, 0.62f, sound, BreakOffer.Skip)),
+            withTimeout(10_000) { store.soundBreaks(id).first { it.isNotEmpty() } },
+        )
+        val recordId = store.recordAdSkip(
+            AdSkipRecord(
+                episodeId = id, at = 0, startMs = 60_000, endMs = 151_500, category = BreakCategory.PaidAd,
+                source = BreakSource.SoundTemplate, trigger = AdSkipTrigger.Auto, templateId = sound,
+            ),
+        )!!
+        store.markAdSkipUndone(recordId)
+        assertEquals(0.65f, repos.soundTemplates.get(sound)!!.threshold)
+        assertEquals(sound, repos.logs.adSkips(10).first().single().templateId)
+        assertEquals(emptyList<AdBreak>(), withTimeout(10_000) { store.soundBreaks(id).first { it.isEmpty() } })
+        assertEquals(emptyList<AdBreak>(), store.soundBreaks(9_999).first())
     }
 
     /** M2-S3: Undo of an outro skip takes the played mark off and keeps the position written after it. */

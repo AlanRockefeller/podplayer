@@ -581,6 +581,13 @@ interface LogDao {
     @Query("SELECT * FROM ad_skips ORDER BY at DESC, id DESC LIMIT :limit")
     fun observeAdSkips(limit: Int): Flow<List<AdSkipEntity>>
 
+    @Query("SELECT * FROM ad_skips WHERE id = :id")
+    suspend fun adSkip(id: Long): AdSkipEntity?
+
+    /** M2-S7: a skip counts as a correction once. */
+    @Query("UPDATE ad_skips SET correctedAt = :at WHERE id = :id AND correctedAt IS NULL")
+    suspend fun markAdSkipCorrected(id: Long, at: Long): Int
+
     @Query("DELETE FROM ad_skips WHERE id NOT IN (SELECT id FROM ad_skips ORDER BY id DESC LIMIT :keep)")
     suspend fun trimAdSkips(keep: Int): Int
 }
@@ -691,6 +698,12 @@ data class SoundTemplateRow(
     val createdAt: Long,
     val sourceEpisodeId: Long?,
     val sourceStartMs: Long?,
+    val rule: String?,
+    val ruleEndTemplateId: Long?,
+    val ruleMinutes: Int?,
+    val threshold: Float,
+    val corrections: Int,
+    val buttonOnlySince: Long?,
 )
 
 /** A finished download that still needs searching for one of its show's sounds. */
@@ -723,13 +736,26 @@ interface SoundTemplateDao {
     suspend fun feedExists(feedId: Long): Int
 
     @Query(
-        """SELECT id, feedId, category, name, lengthMs, createdAt, sourceEpisodeId, sourceStartMs FROM sound_templates
+        """SELECT id, feedId, category, name, lengthMs, createdAt, sourceEpisodeId, sourceStartMs, rule, ruleEndTemplateId, ruleMinutes, threshold, corrections, buttonOnlySince FROM sound_templates
            WHERE feedId = :feedId ORDER BY createdAt, id""",
     )
     fun observeForFeed(feedId: Long): Flow<List<SoundTemplateRow>>
 
-    @Query("SELECT id, feedId, category, name, lengthMs, createdAt, sourceEpisodeId, sourceStartMs FROM sound_templates WHERE id = :id")
+    @Query("SELECT id, feedId, category, name, lengthMs, createdAt, sourceEpisodeId, sourceStartMs, rule, ruleEndTemplateId, ruleMinutes, threshold, corrections, buttonOnlySince FROM sound_templates WHERE id = :id")
     suspend fun get(id: Long): SoundTemplateRow?
+
+    @Query("SELECT feedId FROM episodes WHERE id = :episodeId")
+    suspend fun feedOfEpisode(episodeId: Long): Long?
+
+    @Query("UPDATE sound_templates SET rule = :rule, ruleEndTemplateId = :endTemplateId, ruleMinutes = :minutes WHERE id = :id")
+    suspend fun setRule(id: Long, rule: String, endTemplateId: Long?, minutes: Int?): Int
+
+    /** M2-S7: rules that ended at a sound being deleted go back to none. */
+    @Query("UPDATE sound_templates SET rule = 'None', ruleEndTemplateId = NULL, ruleMinutes = NULL WHERE ruleEndTemplateId = :endTemplateId")
+    suspend fun clearRulesEndingAt(endTemplateId: Long): Int
+
+    @Query("UPDATE sound_templates SET threshold = :threshold, corrections = :corrections, buttonOnlySince = :buttonOnlySince WHERE id = :id")
+    suspend fun setCorrections(id: Long, threshold: Float, corrections: Int, buttonOnlySince: Long?): Int
 
     @Query("SELECT pcm FROM sound_templates WHERE id = :id")
     suspend fun pcm(id: Long): ByteArray?

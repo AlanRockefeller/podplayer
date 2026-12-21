@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import us.dikarya.podplayer.core.data.DataLayer
 import us.dikarya.podplayer.core.data.logs.AppLog
+import us.dikarya.podplayer.core.data.repo.CorrectionResult
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
@@ -210,7 +212,21 @@ class RoomPlaybackStore(
     override suspend fun recordAdSkip(skip: AdSkipRecord): Long? = repos()?.logs?.addAdSkip(skip)
 
     override suspend fun markAdSkipUndone(recordId: Long) {
-        repos()?.logs?.markAdSkipUndone(recordId)
+        val repos = repos() ?: return
+        repos.logs.markAdSkipUndone(recordId)
+        // M2-S7: an Undo of a sound's skip is a correction (once per skip): that sound's threshold rises.
+        when (val result = repos.soundTemplates.correctSkip(recordId)) {
+            is CorrectionResult.Counted -> log(
+                "Ad skip $recordId undone: sound ${result.templateId} now needs ${result.threshold} (${result.corrections} corrections)" +
+                    if (result.switchedToButton) "; its breaks now wait for Skip ad" else "",
+            )
+            else -> Unit
+        }
+    }
+
+    override fun soundBreaks(id: Long): Flow<List<AdBreak>> = flow {
+        val repos = repos() ?: return@flow emit(emptyList())
+        emitAll(repos.soundTemplates.breaks(id))
     }
 
     private companion object {

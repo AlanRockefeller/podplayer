@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -58,6 +59,8 @@ data class LogEntry(
     val updatedEpisodes: Int = 0,
     /** M2-S5: an ad skip (Skips tab). */
     val adSkip: AdSkipRecord? = null,
+    /** M2-S7: the skip came from a sound the owner taught: its name ("" unnamed), or null when it was deleted since. */
+    val soundName: String? = null,
 )
 
 sealed interface ExportState {
@@ -99,6 +102,24 @@ class LogsViewModel(private val deps: SettingsDeps) : ViewModel() {
 
     fun select(newTab: LogTab) = tab.update { newTab }
 
+    /**
+     * M2-S7: "Not an ad" on a sound's skip: counted once against that sound for its show (a closer match needed, and
+     * after a few the button instead of skipping by itself). Stays on the phone; travels only in backups.
+     */
+    fun notAnAd(recordId: Long) {
+        viewModelScope.launch {
+            try {
+                val repos = deps.library.first() ?: return@launch
+                val result = repos.soundTemplates.correctSkip(recordId)
+                deps.log.i(TAG, "Skip marked not an ad: ${result::class.simpleName}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                deps.log.w(TAG, "Couldn't mark a skip as not an ad", e)
+            }
+        }
+    }
+
     private fun entries(tab: LogTab): Flow<List<LogEntry>> = when (tab) {
         LogTab.App -> flow { emit(appEntries().asReversed()) }.flowOn(Dispatchers.IO)
         LogTab.Crashes -> flow {
@@ -126,7 +147,11 @@ class LogsViewModel(private val deps: SettingsDeps) : ViewModel() {
         LogTab.Skips -> withRepositories { repos ->
             repos.logs.adSkips(ROWS).map { rows ->
                 val titles = episodeTitles(repos, rows.map { it.episodeId })
-                rows.map { LogEntry(at = it.at, text = it.category.name, subject = titles[it.episodeId], adSkip = it) }
+                val sounds = HashMap<Long, String?>()
+                for (id in rows.mapNotNull { it.templateId }.distinct()) sounds[id] = repos.soundTemplates.get(id)?.let { it.name.orEmpty() }
+                rows.map {
+                    LogEntry(at = it.at, text = it.category.name, subject = titles[it.episodeId], adSkip = it, soundName = it.templateId?.let(sounds::get))
+                }
             }
         }
         LogTab.Downloads -> withRepositories { repos ->

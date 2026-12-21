@@ -75,7 +75,11 @@ import us.dikarya.podplayer.core.feed.notes.RichStyle
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundBreakRule
+import us.dikarya.podplayer.core.model.SoundRuleKind
 import us.dikarya.podplayer.core.model.SoundTemplate
+import us.dikarya.podplayer.core.model.SoundTemplateRules
+import androidx.compose.ui.res.pluralStringResource
 import us.dikarya.podplayer.ui.player.breakCategoryLabel
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -187,7 +191,9 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                 }
                 // A kept-aside show's episodes can be downloaded and marked too, so its sounds (and their Delete) show
                 // either way (Codex, PR 36).
-                if (sounds.isNotEmpty()) ShowSounds(sounds, viewModel::deleteSound)
+                if (sounds.isNotEmpty()) {
+                    ShowSounds(sounds, viewModel::deleteSound, viewModel::setSoundRule, viewModel::skipSoundByItselfAgain)
+                }
             }
             HorizontalDivider()
         }
@@ -243,33 +249,125 @@ private fun AutoDownloadRow(checked: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-/** M2-S6: the show's taught sounds, each with Delete. */
+/**
+ * M2-S6: the show's taught sounds, each with Delete. M2-S7: each with its break rule, how close a match it needs once
+ * corrections raised it, and, when it was undone too often, why its breaks wait for Skip ad, with "Skip by itself again".
+ */
 @Composable
-private fun ShowSounds(sounds: List<SoundTemplate>, onDelete: (Long) -> Unit) {
+private fun ShowSounds(
+    sounds: List<SoundTemplate>,
+    onDelete: (Long) -> Unit,
+    onRule: (Long, SoundBreakRule) -> Unit,
+    onSkipAgain: (Long) -> Unit,
+) {
+    val names = sounds.mapIndexed { index, sound -> sound.id to (sound.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.show_sound_unnamed, index + 1)) }.toMap()
     Column(Modifier.fillMaxWidth().testTag(TAG_SHOW_SOUNDS)) {
         Text(stringResource(R.string.show_sounds), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-        sounds.forEachIndexed { index, sound ->
-            val name = sound.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.show_sound_unnamed, index + 1)
+        sounds.forEach { sound ->
+            val name = names.getValue(sound.id)
             val seconds = String.format(LocalConfiguration.current.locales[0], "%.1f", sound.lengthMs / 1000.0)
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        stringResource(R.string.show_sound_details, stringResource(breakCategoryLabel(sound.category)), seconds),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PodplayerTheme.colors.textSecondary,
-                    )
+                    var details = stringResource(R.string.show_sound_details, stringResource(breakCategoryLabel(sound.category)), seconds)
+                    if (sound.threshold > SoundTemplateRules.MATCH_THRESHOLD) {
+                        details += " · " + stringResource(R.string.show_sound_stricter, (sound.threshold * 100).roundToInt())
+                    }
+                    Text(details, style = MaterialTheme.typography.bodySmall, color = PodplayerTheme.colors.textSecondary)
                 }
                 val description = stringResource(R.string.show_sound_delete_description, name)
                 TextButton(onClick = { onDelete(sound.id) }, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description }) {
                     Text(stringResource(R.string.show_sound_delete), maxLines = 1, softWrap = false)
                 }
             }
+            SoundRulePicker(sound, name, names, onRule)
+            if (sound.buttonOnlySince != null) {
+                Text(
+                    pluralStringResource(R.plurals.show_sound_switched, sound.corrections, sound.corrections),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = PodplayerTheme.colors.warning,
+                )
+                TextButton(onClick = { onSkipAgain(sound.id) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.show_sound_skip_again))
+                }
+            }
+        }
+    }
+}
+
+/** What [rule] says, with the other sounds' names. */
+@Composable
+private fun soundRuleText(rule: SoundBreakRule, names: Map<Long, String>): String = when (rule.kind) {
+    SoundRuleKind.None -> stringResource(R.string.sound_rule_none)
+    SoundRuleKind.StartAndEnd -> stringResource(R.string.sound_rule_start_and_end)
+    SoundRuleKind.UntilSound -> names[rule.endTemplateId]?.let { stringResource(R.string.sound_rule_until_sound, it) } ?: stringResource(R.string.sound_rule_none)
+    SoundRuleKind.UntilNextOrMinutes -> stringResource(
+        R.string.sound_rule_until_next,
+        (rule.minutes ?: SoundBreakRule.MIN_MINUTES).coerceIn(SoundBreakRule.MIN_MINUTES, SoundBreakRule.MAX_MINUTES),
+    )
+}
+
+/**
+ * M2-S7: a sound's break rule: none (Skip to next chime is offered), start and end, ended by another of the show's
+ * sounds, or ended by the next sound or after 1 to 10 minutes (a second menu).
+ */
+@Composable
+private fun SoundRulePicker(sound: SoundTemplate, name: String, names: Map<Long, String>, onRule: (Long, SoundBreakRule) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var minutes by remember { mutableStateOf(false) }
+    val current = soundRuleText(sound.rule, names)
+    val description = stringResource(R.string.show_sound_rule_description, name, current)
+    fun choose(rule: SoundBreakRule) {
+        open = false
+        minutes = false
+        onRule(sound.id, rule)
+    }
+    Box {
+        OutlinedButton(
+            onClick = { open = true },
+            modifier = Modifier.heightIn(min = 48.dp).testTag(TAG_SOUND_RULE + sound.id).semantics { contentDescription = description },
+        ) {
+            Text(stringResource(R.string.show_sound_rule, current))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val choices = buildList {
+                add(SoundBreakRule())
+                add(SoundBreakRule(SoundRuleKind.StartAndEnd))
+                names.keys.filter { it != sound.id }.forEach { add(SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = it)) }
+            }
+            choices.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(soundRuleText(choice, names)) },
+                    leadingIcon = { RadioButton(selected = choice == sound.rule, onClick = null) },
+                    onClick = { choose(choice) },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.sound_rule_until_next_pick)) },
+                leadingIcon = { RadioButton(selected = sound.rule.kind == SoundRuleKind.UntilNextOrMinutes, onClick = null) },
+                onClick = {
+                    open = false
+                    minutes = true
+                },
+            )
+        }
+        DropdownMenu(expanded = minutes, onDismissRequest = { minutes = false }) {
+            (SoundBreakRule.MIN_MINUTES..SoundBreakRule.MAX_MINUTES).forEach { n ->
+                val choice = SoundBreakRule(SoundRuleKind.UntilNextOrMinutes, minutes = n)
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.sound_rule_minutes, n)) },
+                    leadingIcon = { RadioButton(selected = choice == sound.rule, onClick = null) },
+                    onClick = { choose(choice) },
+                )
+            }
         }
     }
 }
 
 const val TAG_SHOW_SOUNDS = "show-sounds"
+
+/** Followed by the sound's id. */
+const val TAG_SOUND_RULE = "sound-rule-"
 const val TAG_SHOW_AUTO_DOWNLOAD = "show-auto-download"
 const val TAG_SHOW_SUBSCRIBE = "show-subscribe"
 

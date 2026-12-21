@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -172,7 +174,7 @@ fun LogsScreen(viewModel: LogsViewModel) {
             state.entries.isEmpty() -> CenteredMessage(stringResource(R.string.logs_empty))
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 items(state.entries) { entry ->
-                    Entry(entry, state.tab)
+                    Entry(entry, state.tab, viewModel::notAnAd)
                     HorizontalDivider(color = PodplayerTheme.colors.divider)
                 }
             }
@@ -181,7 +183,7 @@ fun LogsScreen(viewModel: LogsViewModel) {
 }
 
 @Composable
-private fun Entry(entry: LogEntry, tab: LogTab) {
+private fun Entry(entry: LogEntry, tab: LogTab, onNotAnAd: (Long) -> Unit) {
     val context = LocalContext.current
     val colors = PodplayerTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -195,12 +197,29 @@ private fun Entry(entry: LogEntry, tab: LogTab) {
             adSkip != null -> {
                 val how = if (adSkip.trigger == AdSkipTrigger.Auto) R.string.logs_ad_skipped_auto else R.string.logs_ad_skipped_button
                 Text(stringResource(how), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    stringResource(R.string.logs_ad_break, clockText(adSkip.startMs), clockText(adSkip.endMs), stringResource(adSkip.category.label())),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
+                val from = clockText(adSkip.startMs)
+                val to = clockText(adSkip.endMs)
+                val category = stringResource(adSkip.category.label())
+                val sound = entry.soundName
+                val brk = when {
+                    adSkip.templateId == null -> stringResource(R.string.logs_ad_break, from, to, category)
+                    sound == null -> stringResource(R.string.logs_ad_break_sound_gone, from, to, category)
+                    sound.isBlank() -> stringResource(R.string.logs_ad_break_sound_unnamed, from, to, category)
+                    else -> stringResource(R.string.logs_ad_break_sound, from, to, category, sound)
+                }
+                Text(brk, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                 adSkip.undoneAt?.let { Text(stringResource(R.string.logs_ad_undone, formatTime(context, it)), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary) }
+                // M2-S7: a sound's skip can be corrected once, here or by Undo; a chapter's skip has no sound to correct.
+                val corrected = adSkip.correctedAt
+                if (corrected != null) {
+                    Text(stringResource(R.string.logs_ad_corrected, formatTime(context, corrected)), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                } else if (adSkip.templateId != null && sound != null) {
+                    val description = stringResource(R.string.logs_not_an_ad_description)
+                    TextButton(
+                        onClick = { onNotAnAd(adSkip.id) },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
+                    ) { Text(stringResource(R.string.logs_not_an_ad)) }
+                }
             }
             cause != null -> {
                 val source = stringResource(if (entry.streaming == true) R.string.logs_from_stream else R.string.logs_from_file)

@@ -30,6 +30,7 @@ import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.imagesandbox.ArtworkBitmaps
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
 import us.dikarya.podplayer.core.net.NetConfig
 import us.dikarya.podplayer.core.net.NetGate
 
@@ -122,6 +123,11 @@ class PlaybackServiceTest {
         assertNull("an unknown category is no break", PlaybackService.adBreakFrom(junk))
         val backwards = PlaybackService.adBreakExtras(notice).apply { putLong(PlaybackService.EXTRA_AD_END, 1) }
         assertNull("an end before the start is no break", PlaybackService.adBreakFrom(backwards))
+        // M2-S7: how it is offered travels too; an unknown offer reads as plain Skip ad.
+        val chime = AdBreakNotice(3, 300_000, 420_000, BreakCategory.PaidAd, BreakOffer.NextChime)
+        assertEquals(chime, PlaybackService.adBreakFrom(PlaybackService.adBreakExtras(chime)))
+        val odd = PlaybackService.adBreakExtras(chime).apply { putString(PlaybackService.EXTRA_AD_OFFER, "Teleport") }
+        assertEquals(BreakOffer.Skip, PlaybackService.adBreakFrom(odd)!!.offer)
     }
 
     @Test

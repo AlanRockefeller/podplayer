@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import us.dikarya.podplayer.core.imagesandbox.ArtworkBitmaps
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
 
 /** What the app hands the playback service. The Application implements [PlaybackHost]. */
 class PlaybackDependencies(
@@ -134,12 +135,16 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_AD_END = "ad_end_ms"
         const val EXTRA_AD_CATEGORY = "ad_category"
 
+        /** M2-S7: how the break is offered ([BreakOffer] by name); missing or unknown: Skip ad. */
+        const val EXTRA_AD_OFFER = "ad_offer"
+
         fun adBreakExtras(notice: AdBreakNotice?): Bundle = Bundle().apply {
             putLong(EXTRA_AD_EPISODE, notice?.episodeId ?: -1)
             if (notice == null) return@apply
             putLong(EXTRA_AD_START, notice.startMs)
             putLong(EXTRA_AD_END, notice.endMs)
             putString(EXTRA_AD_CATEGORY, notice.category.name)
+            putString(EXTRA_AD_OFFER, notice.offer.name)
         }
 
         /** The break in [extras], or null when there is none or it doesn't make sense. */
@@ -150,7 +155,8 @@ class PlaybackService : MediaLibraryService() {
             val end = extras.getLong(EXTRA_AD_END, -1)
             val category = BreakCategory.entries.firstOrNull { it.name == extras.getString(EXTRA_AD_CATEGORY) } ?: return null
             if (start < 0 || end <= start) return null
-            return AdBreakNotice(episode, start, end, category)
+            val offer = BreakOffer.entries.firstOrNull { it.name == extras.getString(EXTRA_AD_OFFER) } ?: BreakOffer.Skip
+            return AdBreakNotice(episode, start, end, category, offer)
         }
 
         /** The skip offer, for our screens, as session extras. */

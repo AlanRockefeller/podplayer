@@ -8,6 +8,7 @@ package us.dikarya.podplayer.core.data.repo
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import us.dikarya.podplayer.core.data.db.EpisodeEntity
 import us.dikarya.podplayer.core.data.db.EpisodeFeedFields
@@ -23,6 +24,7 @@ import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.core.feed.identity.EpisodeMerge
 import us.dikarya.podplayer.core.feed.identity.StoredEpisode
 import us.dikarya.podplayer.core.model.Feed
+import us.dikarya.podplayer.core.model.FundingLink
 import us.dikarya.podplayer.core.model.assertInvariant
 import us.dikarya.podplayer.core.net.UrlCheck
 import us.dikarya.podplayer.core.net.UrlPolicy
@@ -113,6 +115,10 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
     fun feed(id: Long): Flow<Feed?> = db.feeds().observe(id).map { it?.toModel() }.repairingReads(db)
 
     suspend fun get(id: Long): Feed? = db.feeds().get(id)?.toModel()
+
+    /** M2-S7: the show's funding links ([FundingLinks]), as they change; none for a show that isn't there. */
+    fun funding(id: Long): Flow<List<FundingLink>> =
+        db.feeds().observe(id).map { row -> FundingLinks.clean(FeedExtras.decode(row?.extrasJson).funding) }.distinctUntilChanged()
 
     /**
      * Every address that names a subscribed show, by feed id: its current URL and the ones a 301/308 moved it from

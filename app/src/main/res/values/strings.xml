@@ -169,6 +169,8 @@
     <!-- M2-S5: ad skipping. %1$s is how much was skipped, like 1:32. -->
     <string name="skipped_ad">Skipped %1$s</string>
     <string name="player_skip_ad">Skip ad</string>
+    <!-- M2-S7: a sound the owner taught played, but no rule says where its break ends: jumps to the show's next sound. -->
+    <string name="player_skip_next_chime">Skip to next chime</string>
     <!-- %1$s: how many ad breaks are marked, from player_ad_breaks. -->
     <string name="player_seek_with_breaks">Seek. %1$s</string>
     <plurals name="player_ad_breaks">
@@ -182,7 +184,7 @@
     <string name="ad_skip_auto">Skip automatically</string>
     <string name="settings_ad_skip">Ad skipping</string>
     <string name="settings_ad_skip_default_mode">For every show</string>
-    <string name="settings_ad_skip_body">For shows that mark their ad breaks as chapters. Each show can choose its own on its page.</string>
+    <string name="settings_ad_skip_body">For shows that mark their ad breaks as chapters, and for ad sounds you teach. Each show can choose its own on its page.</string>
     <string name="settings_ad_category_paid">Paid ads and sponsors</string>
     <string name="settings_ad_category_paid_body">Chapters called Ad, Sponsor, Commercial or Brought to you by</string>
     <string name="settings_ad_category_promo">Promos</string>
@@ -422,6 +424,13 @@
     <string name="logs_ad_skipped_button">Ad break skipped with Skip ad</string>
     <string name="logs_ad_break">%1$s to %2$s · %3$s · from the chapters</string>
     <string name="logs_ad_undone">Undone at %1$s</string>
+    <!-- M2-S7: %4$s is the name of the sound the owner taught. -->
+    <string name="logs_ad_break_sound">%1$s to %2$s · %3$s · from the sound %4$s</string>
+    <string name="logs_ad_break_sound_unnamed">%1$s to %2$s · %3$s · from a sound you marked</string>
+    <string name="logs_ad_break_sound_gone">%1$s to %2$s · %3$s · from a sound since deleted</string>
+    <string name="logs_not_an_ad">Not an ad</string>
+    <string name="logs_not_an_ad_description">Not an ad: the sound will need a closer match</string>
+    <string name="logs_ad_corrected">Counted as a correction at %1$s: the sound now needs a closer match</string>
     <string name="ad_category_paid">Paid ad</string>
     <string name="ad_category_promo">Promo</string>
     <string name="ad_category_appeal">Request for support</string>
@@ -445,6 +454,26 @@
     <string name="show_sound_details">%1$s · %2$s s</string>
     <string name="show_sound_delete">Delete</string>
     <string name="show_sound_delete_description">Delete %1$s</string>
+    <!-- M2-S7: a sound's break rule. %1$s is one of the sound_rule_* texts. -->
+    <string name="show_sound_rule">Break: %1$s</string>
+    <string name="show_sound_rule_description">Break rule for %1$s: %2$s</string>
+    <string name="sound_rule_none">no rule (offer Skip to next chime)</string>
+    <string name="sound_rule_start_and_end">marks the start and the end</string>
+    <!-- %1$s: another sound of the same show. -->
+    <string name="sound_rule_until_sound">starts; %1$s ends</string>
+    <string name="sound_rule_until_next">starts; ends at the next sound or after %1$d min</string>
+    <string name="sound_rule_until_next_pick">starts; ends at the next sound or after…</string>
+    <string name="sound_rule_minutes">%1$d min</string>
+    <!-- %1$d: the match the sound needs now, in percent, after corrections. -->
+    <string name="show_sound_stricter">needs a %1$d%% match</string>
+    <plurals name="show_sound_switched">
+        <item quantity="one">Undone %1$d time, so its breaks now wait for Skip ad.</item>
+        <item quantity="other">Undone %1$d times, so its breaks now wait for Skip ad.</item>
+    </plurals>
+    <string name="show_sound_skip_again">Skip by itself again</string>
+    <!-- M2-S7: the show's podcast:funding links on the episode page. -->
+    <string name="episode_funding">Support this show</string>
+    <string name="episode_funding_link_description">%1$s, opens %2$s</string>
     <string name="logs_event_queued">Queued</string>
     <string name="logs_event_started">Started</string>
     <string name="logs_event_resumed">Resumed</string>

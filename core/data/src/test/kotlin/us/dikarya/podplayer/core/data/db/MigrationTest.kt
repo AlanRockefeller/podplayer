@@ -35,18 +35,24 @@ import us.dikarya.podplayer.core.data.appContext
 import us.dikarya.podplayer.core.data.repo.Dismissal
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.data.repo.SoundScanJob
+import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.AdSkipTrigger
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
+import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
-import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundBreakRule
 import us.dikarya.podplayer.core.model.SoundMatch
+import us.dikarya.podplayer.core.model.SoundRuleKind
 import us.dikarya.podplayer.core.model.SoundTemplate
+import us.dikarya.podplayer.core.model.SoundTemplateRules
 
 /**
  * Migration scaffolding (SPEC §7, LESSONS "Storage": subscriptions lost on an upgrade).
@@ -415,6 +421,47 @@ internal object MigrationSeeds {
                 assertEquals(listOf(SoundMatch(10, 5, 30_000, 31_000, 0.91f)), repos.soundTemplates.matches(10).first())
                 assertEquals(700L, repos.soundTemplates.scans().first().single().scan.cpuMs)
                 assertEquals(emptyList<SoundScanJob>(), repos.soundTemplates.pendingScans())
+                // Version 14 added break rules and corrections: a migrated sound has no rule, the first threshold and no
+                // corrections, and an old skip record names no sound and was never counted.
+                assertEquals(SoundBreakRule(), sound.rule)
+                assertEquals(SoundTemplateRules.MATCH_THRESHOLD, sound.threshold)
+                assertEquals(0, sound.corrections)
+                assertEquals(null, sound.buttonOnlySince)
+                // With no rule, its one match offers nothing (no next sound): no break.
+                assertEquals(emptyList<AdBreak>(), repos.soundTemplates.breaks(10).first())
+            },
+        ),
+        14 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, fingerprint, inFeed, starred) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', 'fp', 1, 0)",
+                "INSERT INTO media_files (episodeId, relativePath, state, bytesDownloaded, totalBytes, probedDurationMs, mimeType, completedAt, updatedAt) " +
+                    "VALUES (10, 'media/1/10.mp3', 'Complete', 1000, 1000, 600000, 'audio/mpeg', 50, 50)",
+                "INSERT INTO sound_templates (id, feedId, category, name, pcm, lengthMs, createdAt, sourceEpisodeId, sourceStartMs, rule, " +
+                    "ruleEndTemplateId, ruleMinutes, threshold, corrections, buttonOnlySince) " +
+                    "VALUES (5, 1, 'PaidAd', 'Start', zeroblob(32000), 1000, 70, NULL, NULL, 'UntilSound', 6, NULL, 0.7, 2, NULL), " +
+                    "(6, 1, 'PaidAd', 'End', zeroblob(32000), 1000, 71, NULL, NULL, 'None', NULL, NULL, 0.6, 3, 99)",
+                "INSERT INTO sound_scans (episodeId, templateId, completedAt, scannedAt, audioMs, cpuMs, matches, problem) VALUES " +
+                    "(10, 5, 50, 80, 600000, 700, 1, NULL), (10, 6, 50, 80, 600000, 700, 1, NULL)",
+                "INSERT INTO sound_matches (episodeId, templateId, completedAt, startMs, endMs, score) VALUES " +
+                    "(10, 5, 50, 30000, 31000, 0.91), (10, 6, 50, 120000, 121000, 0.88)",
+                "INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy, undoneAt, templateId, correctedAt) " +
+                    "VALUES (10, 5, 30000, 121000, 'PaidAd', 'SoundTemplate', 'Auto', 9, 5, 9)",
+            ),
+            check = { repos ->
+                val (start, end) = repos.soundTemplates.forShow(1).first()
+                assertEquals(SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = 6), start.rule)
+                assertEquals(0.7f, start.threshold)
+                assertEquals(2, start.corrections)
+                assertEquals(99L, end.buttonOnlySince)
+                assertEquals(
+                    listOf(AdBreak(30_000, 121_000, BreakCategory.PaidAd, BreakSource.SoundTemplate, 0.88f, 5, BreakOffer.Skip)),
+                    repos.soundTemplates.breaks(10).first(),
+                )
+                val skip = repos.logs.adSkips(10).first().single()
+                assertEquals(5L, skip.templateId)
+                assertEquals(9L, skip.correctedAt)
             },
         ),
     )

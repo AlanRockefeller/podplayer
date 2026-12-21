@@ -524,12 +524,12 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
     }
 
     /**
-     * M2-S5: one ad skip, for Settings › Logs. [AdSkipRecord.at] and [AdSkipRecord.undoneAt] are ignored: the row
-     * gets this clock's time and starts not undone. Returns the row's id, for [markAdSkipUndone].
+     * M2-S5: one ad skip, for Settings › Logs. [AdSkipRecord.at], [AdSkipRecord.undoneAt] and [AdSkipRecord.correctedAt]
+     * are ignored: the row gets this clock's time and starts not undone and not counted. M2-S7: it keeps its sound. Returns the row's id, for [markAdSkipUndone].
      */
     suspend fun addAdSkip(skip: AdSkipRecord): Long = db.withTransaction {
         val id = db.logs().insertAdSkip(
-            AdSkipEntity(0, skip.episodeId, clock(), skip.startMs, skip.endMs, skip.category, skip.source, skip.trigger, null),
+            AdSkipEntity(0, skip.episodeId, clock(), skip.startMs, skip.endMs, skip.category, skip.source, skip.trigger, null, skip.templateId),
         )
         db.logs().trimAdSkips(KEEP_ROWS)
         id
@@ -542,7 +542,7 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
 
     /** The ad skips, newest first. */
     fun adSkips(limit: Int): Flow<List<AdSkipRecord>> = db.logs().observeAdSkips(limit).map { rows ->
-        rows.map { AdSkipRecord(it.id, it.episodeId, it.at, it.startMs, it.endMs, it.category, it.source, it.skippedBy, it.undoneAt) }
+        rows.map { AdSkipRecord(it.id, it.episodeId, it.at, it.startMs, it.endMs, it.category, it.source, it.skippedBy, it.undoneAt, it.templateId, it.correctedAt) }
     }
 
     private fun clean(message: String?): String? = message?.let { scrubUrls(it).take(MAX_MESSAGE) }

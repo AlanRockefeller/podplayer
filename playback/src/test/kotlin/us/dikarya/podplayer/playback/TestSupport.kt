@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.robolectric.Shadows.shadowOf
+import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
@@ -322,6 +323,15 @@ internal class FakePlaybackStore : PlaybackStore {
     }
 
     override fun chapters(id: Long): Flow<List<Chapter>> = chapterFlows.getOrPut(id) { MutableStateFlow(emptyList()) }
+
+    /** M2-S7: each episode's sound breaks, as the real store derives them from its matches and its show's rules. */
+    private val soundBreakFlows = mutableMapOf<Long, MutableStateFlow<List<AdBreak>>>()
+
+    fun setSoundBreaks(id: Long, breaks: List<AdBreak>) {
+        soundBreakFlows.getOrPut(id) { MutableStateFlow(emptyList()) }.value = breaks
+    }
+
+    override fun soundBreaks(id: Long): Flow<List<AdBreak>> = soundBreakFlows.getOrPut(id) { MutableStateFlow(emptyList()) }
 
     /** What a chapter load does after it is recorded: a test can make it hang or fail. */
     var chapterLoad: suspend (Long) -> Unit = {}

@@ -465,4 +465,141 @@ class SkipIntroOutroTest {
         assertEquals(0L, h.store.positions[2] ?: 0L)
         assertEquals(listOf(1L, 2L), h.store.queue.value)
     }
+
+    // --- Review fixes (PR #33) ---
+
+    @Test
+    fun undoOfAnOutroSkipPastTheFeedsLengthGoesBackToTheSkip() {
+        // Codex and CodeRabbit: the feed says 30 s, the file is 60 s. The outro (20 s) is cut from the longer length,
+        // at 0:40, past the feed's end; Undo must come back there, not at the feed's 0:30.
+        h.store.add(1, durationMs = 30_000, feedId = 2)
+        h.sources.playerDurations[1] = 60_000
+        h.store.add(2, feedId = 3)
+        h.store.setSkips(2, ShowSkips(outroSeconds = 20))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        untilEpisode(2)
+        val at = skipPoint()
+        assertTrue("skipped where the outro starts: $at", at in nearTick(40_000))
+        h.engine.undoSkip(offer()!!.serial)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertAt("back where the skip happened", at, at)
+        assertEquals("its position is the skip's", at, h.store.positions[1])
+        assertEquals(at, log(1).last { it.cause == PositionCause.UndoSkip }.toMs)
+    }
+
+    @Test
+    fun aPauseWhileUndoReloadsTheEpisodeWins() {
+        // CodeRabbit: Undo reloads the skipped episode after its writes land; a Pause meanwhile must not be undone.
+        outroSetup()
+        h.engine.playEpisode(1)
+        untilEpisode(2)
+        playUntil(3_000)
+        val writesHeld = CompletableDeferred<Unit>()
+        h.store.beforeSave = { id, _ -> if (id == 1L) writesHeld.await() }
+        h.engine.undoSkip(offer()!!.serial)
+        idle()
+        h.engine.sessionPlayer.pause()
+        idle()
+        h.store.beforeSave = { _, _ -> }
+        writesHeld.complete(Unit)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertFalse("the later Pause wins", h.player.playWhenReady)
+        assertEquals(listOf(1L, 2L), h.store.queue.value)
+    }
+
+    @Test
+    fun aSavedPositionJustPastTheStartIsAResume() {
+        // CodeRabbit: half a second in is still a resume; only a start at 0:00 skips the intro.
+        h.store.add(1)
+        h.store.positions[1] = 500
+        h.store.setSkips(1, ShowSkips(introSeconds = 30))
+        h.start()
+        h.engine.playEpisode(1)
+        idle()
+        assertAt("at its saved position", 500, 500)
+        playUntil(2_000)
+        assertTrue(h.player.currentPosition < 30_000)
+        assertFalse(PositionCause.SkipIntro in causes(1))
+        assertNull(offer())
+    }
+
+    @Test
+    fun aNextEpisodeSavedJustPastItsStartResumes() {
+        h.store.add(1, durationMs = 20_000, feedId = 1)
+        h.store.add(2, feedId = 2)
+        h.store.positions[2] = 500
+        h.store.setSkips(2, ShowSkips(introSeconds = 30))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        untilEpisode(2)
+        assertEquals("episode 2 where it was left", 500L, startedAt(2))
+        playUntil(2_000)
+        assertTrue(h.player.currentPosition < 30_000)
+        assertFalse(PositionCause.SkipIntro in causes(2))
+    }
+
+    @Test
+    fun undoPutsBackTheStartedEpisodesPlayedMarkToo() {
+        // CodeRabbit: episode 2 was left 1 s before its 98% mark; the outro skip starts it there and it crosses 98%
+        // before Undo. Undo puts back its position and its unplayed mark, so it resumes there later.
+        h.store.add(1, durationMs = 60_000, feedId = 2)
+        h.store.add(2, durationMs = 1_200_000, feedId = 3)
+        h.store.positions[2] = 1_175_000
+        h.store.setSkips(2, ShowSkips(outroSeconds = 20))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        untilEpisode(2)
+        playUntil(1_177_000)
+        assertTrue("past 98%: played", 2L in h.store.played)
+        h.engine.undoSkip(offer()!!.serial)
+        idle()
+        assertEquals("1", h.player.currentMediaItem!!.mediaId)
+        assertFalse("episode 2 unplayed, as before the skip", 2L in h.store.played)
+        assertEquals(1_175_000L, h.store.positions[2])
+        // Episode 1 plays to its end; episode 2 then resumes where it was before the skip.
+        untilEpisode(2)
+        assertEquals(1_175_000L, startedAt(2))
+    }
+
+    @Test
+    fun aControllersSeekToTheStartOfTheNextEpisodePlaysItsIntro() {
+        // CodeRabbit: an explicit seek to 0:00 plays the intro, also into another item (a controller's seekTo(1, 0)).
+        h.store.add(1, feedId = 1)
+        h.store.add(2, feedId = 2)
+        h.store.setSkips(2, ShowSkips(introSeconds = 30))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        playUntil(5_000)
+        h.engine.sessionPlayer.seekTo(1, 0)
+        idle()
+        assertEquals("2", h.player.currentMediaItem!!.mediaId)
+        playUntil(2_000)
+        assertTrue("from 0:00, as asked: ${h.player.currentPosition}", h.player.currentPosition < 30_000)
+        assertFalse(PositionCause.SkipIntro in causes(2))
+        assertNull(offer())
+    }
+
+    @Test
+    fun aControllersMoveToTheNextEpisodeWithoutAPositionStillSkipsItsIntro() {
+        // The default-position path (a car's "next item") starts a never-started episode from the top: its intro is skipped.
+        h.store.add(1, feedId = 1)
+        h.store.add(2, feedId = 2)
+        h.store.setSkips(2, ShowSkips(introSeconds = 30))
+        h.store.queue.value = listOf(1, 2)
+        h.start()
+        h.engine.playEpisode(1)
+        playUntil(5_000)
+        h.engine.sessionPlayer.seekToDefaultPosition(1)
+        idle()
+        assertEquals("2", h.player.currentMediaItem!!.mediaId)
+        assertAt("after the intro", 30_000, 30_000)
+        assertEquals(SkipOffer(SkipKind.Intro, 2, offer()!!.serial), offer())
+    }
 }

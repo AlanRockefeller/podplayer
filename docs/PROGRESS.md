@@ -120,6 +120,34 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #33.
+- Review fixes (Codex and CodeRabbit on #33, 2026-12-21). Each has a test in `SkipIntroOutroTest` that failed for the
+  finding's reason before the fix:
+  1. Undo of an outro skip reloads at the skip position the player reached, not held to the feed's length (a file
+     longer than its feed says): `undoOfAnOutroSkipPastTheFeedsLengthGoesBackToTheSkip`.
+  2. A Pause while Undo reloads the episode wins (the Pause count is taken when Undo is tapped):
+     `aPauseWhileUndoReloadsTheEpisodeWins`.
+  3. Only a start at exactly 0:00 arms the intro skip; a saved 500 ms is a resume, on load and on the move to the
+     next episode. The 1 s tolerance stays only for a play callback that comes a moment late:
+     `aSavedPositionJustPastTheStartIsAResume`, `aNextEpisodeSavedJustPastItsStartResumes`.
+  4. Undo puts back the started episode's played mark with its position (it can cross 98% within the 10 s):
+     `undoPutsBackTheStartedEpisodesPlayedMarkToo`.
+  5. A controller's seek to an explicit position in another item (`seekTo(index, 0)`) plays that episode's intro;
+     the move to an item's default position still skips a never-started episode's intro:
+     `aControllersSeekToTheStartOfTheNextEpisodePlaysItsIntro`, plus
+     `aControllersMoveToTheNextEpisodeWithoutAPositionStillSkipsItsIntro` (passed before too; guards that path).
+  - Manual check for the owner: from a watch or car, "play from the start" of the next item plays its intro.
+- Test fixes (CI run 50800502131 failed although `check` passed here):
+  - `SkipIntroOutroTest` (3 tests) and `LoudnessStartTest` used Media3's auto-advancing fake clock, which the player's
+    thread moves on by itself, in real time, while the test thread checks. In one `idle()` the main looper kept
+    running the engine's ticks as the player's thread posted them, so seconds of playback could pass before a check
+    (the 10 s Undo offer expired; positions left their windows). In `LoudnessStartTest`, Media3's wake and Wi-Fi
+    lock managers post a message 1 s ahead; when the clock jumped to it, it moved Robolectric's clock too and the
+    engine's 500 ms wait for the gain (a coroutine timeout) ran out before the check. Both now use a clock that moves
+    only when the test moves it (`manualClock`, `advanceClockUntil`, `Harness.advanceUntil`), and the skip tests
+    check exact positions instead of 4 s drift windows. Reproduced here only with the test JVM pinned to one busy
+    core: 4 of 10 runs failed before, 0 of 12 after.
+  - `ShareIntoAppUiTest` (red on main since 2026-12-21): the list importer's state waited for a library query
+    before showing the shared text it already held; fixed in `ListImportViewModel` with a unit test (own commit).
 
 ### M2-S2 Decoded audio and loudness (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):

@@ -21,6 +21,45 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### M2-S1 Chapters (2026-12-21)
+Plan (written before the code; the session runs unattended in the owner's `/batch`):
+1. Model (`:core:model`): `Chapter` (start, optional end, title, link, `toc`), `ChapterSource` (Feed, File), pure
+   helpers for the current, next and previous chapter, the list (toc chapters only) and the marks (inside the
+   episode's length), and the position-log cause `Chapter`.
+2. Rules and the JSON parser (`:core:feed`, `chapters/`): limits (5 MB, 1,000 entries, 2 s, titles 200 characters,
+   links 2,048); one normaliser for both sources (negative, non-finite and past-the-end starts dropped at use, sorted,
+   the first of equal starts kept, an end kept only after its start, titles cleaned of control and bidi characters
+   and capped, only `http`/`https` links through `UrlPolicy`); `ChaptersJson.parse` over kotlinx-serialization's
+   JSON tree (allowlisted, already in the catalog). Over a limit: rejected, the last good chapters kept.
+3. Storage (`:core:data`): schema v8 with `chapters` (episode, source, index: start, end, title, link, toc) and
+   `chapter_sources` (episode, source: address fetched, validators, the download it was read from, last attempt,
+   last success, problem, chosen). Migration 7→8 and a v8 seed; `ChapterRepository` stores a result and records
+   the choice (feed chapters win over file chapters) in `chosen` and the app log. New enum columns join the
+   backup checks.
+4. File chapters (`:core:jobs`, `chapters/FileChapterReader`): Media3's JVM extractors (as `AudioProbe`, artwork
+   off) read up to the first audio sample; Media3 1.11.1 puts ID3 `CHAP` frames, MP4 QuickTime chapter tracks and
+   Nero `chpl` chapters in the audio format's metadata as `Chapter` entries (checked in the 1.11.1 classes); `CTOC`
+   decides `toc`. Limits: an ID3 tag size check before the extractor allocates it, bytes read, 10 s, out-of-memory
+   caught; same normaliser.
+5. Loading (`:core:jobs`, `chapters/ChapterLoader`, `Jobs.chapters`): `ensure(episode)` runs when the episode page
+   opens, when the player loads an episode and when its download finishes; one at a time per episode, never in
+   bulk. Feed chapters through `NetGate.fetch` (`BodyLimit.CHAPTERS`, the feed's approved host), conditional GET
+   with the stored validators, checked again at most every 7 days (1 hour after a network failure); file chapters
+   read once per finished download and dropped when the download is gone.
+6. Playback (`:playback`): `PlaybackStore.chapters`/`loadChapters`; the engine follows the loaded episode's
+   chapters; `jumpToChapter`, `nextChapter`, `previousChapter` (custom commands from our screens) valid in every
+   player state and logged with cause `Chapter`; `PodPlayer.getMediaMetadata()` carries the current chapter's
+   title, so the notification and lock screen show it, without replacing the item (no audio glitch).
+7. Player screen (`:app`): the current chapter under the episode title, marks on the seek bar, previous/next
+   chapter buttons when the episode has chapters, a Chapters sheet (toc chapters, the current one marked, tap to
+   jump). A chapter's image is not shown (the episode artwork stays; "Later").
+8. Tests first for each step: a chapters corpus in `:core:testing` with a test per file and a Jazzer target
+   (`fuzzChapters`, replayed by `check`); rules tests (empty, overlong, unsorted, overlapping, negative and
+   past-the-end times, 10,000 entries, hostile links and titles); the v8 migration seed; the choice rule; ID3 and
+   MP4 fixtures built in code; the loader against MockWebServer (no bulk fetch, validators, limits, failure keeps
+   the last good copy); chapter jumps in idle, buffering, playing, paused, ended and error with cause `Chapter`,
+   plus the command matrix; the session metadata; the player view model and screen.
+
 ### M2 planning (2026-12-20)
 Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.
 - Done: `docs/milestones/M2.md` (sessions S1–S11, batching table, acceptance checklist), from ROADMAP's M2

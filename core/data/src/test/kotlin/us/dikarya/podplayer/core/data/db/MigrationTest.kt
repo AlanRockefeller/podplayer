@@ -33,6 +33,8 @@ import us.dikarya.podplayer.core.data.TestClock
 import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.appContext
 import us.dikarya.podplayer.core.data.repo.Repositories
+import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
 
@@ -281,6 +283,29 @@ internal object MigrationSeeds {
                     mapOf("https://new.example.com/rss" to 1L, "http://old.example.com/rss" to 1L),
                     repos.feeds.subscribedUrls().first(),
                 )
+            },
+        ),
+        8 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO episodes (id, feedId, guid, title, publishedAt, firstSeenAt, enclosureUrl, fingerprint, inFeed, starred) " +
+                    "VALUES (10, 1, 'g1', 'One', 100, 100, 'https://f.example.com/1.mp3', 'fp', 1, 0)",
+                "INSERT INTO chapters (episodeId, source, idx, startMs, endMs, title, url, toc) VALUES " +
+                    "(10, 'Feed', 0, 0, NULL, 'Intro', NULL, 1), (10, 'Feed', 1, 60000, 90000, 'Ad', 'https://ad.example.com/', 0), " +
+                    "(10, 'File', 0, 0, NULL, 'From the file', NULL, 1)",
+                "INSERT INTO chapter_sources (episodeId, source, url, etag, lastModified, fileCompletedAt, attemptAt, successAt, problem, chosen) " +
+                    "VALUES (10, 'Feed', 'https://f.example.com/1.json', '\"v1\"', NULL, NULL, 5, 5, NULL, 1), " +
+                    "(10, 'File', NULL, NULL, NULL, 7, 8, 8, NULL, 0)",
+            ),
+            check = { repos ->
+                assertEquals(
+                    listOf(Chapter(0, title = "Intro"), Chapter(60_000, 90_000, "Ad", "https://ad.example.com/", toc = false)),
+                    repos.chapters.chosenNow(10),
+                )
+                val feed = repos.chapters.state(10, ChapterSource.Feed)!!
+                assertEquals("\"v1\"", feed.validators.etag)
+                assertTrue(feed.chosen)
+                assertEquals(7L, repos.chapters.state(10, ChapterSource.File)!!.fileCompletedAt)
             },
         ),
     )

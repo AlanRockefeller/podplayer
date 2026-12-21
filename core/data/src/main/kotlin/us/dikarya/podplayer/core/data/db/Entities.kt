@@ -11,6 +11,8 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import us.dikarya.podplayer.core.model.ChapterProblem
+import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
@@ -283,3 +285,60 @@ data class RefreshLogEntity(
     val newEpisodes: Int = 0,
     val updatedEpisodes: Int = 0,
 )
+
+/**
+ * One chapter of an episode from one source (M2-S1, v8), already through ChapterRules: [idx] is its place in the
+ * sorted list. Both sources' chapters are kept; [ChapterSourceEntity.chosen] says which the player uses.
+ */
+@Entity(
+    tableName = "chapters",
+    primaryKeys = ["episodeId", "source", "idx"],
+    foreignKeys = [
+        ForeignKey(entity = EpisodeEntity::class, parentColumns = ["id"], childColumns = ["episodeId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class ChapterEntity(
+    val episodeId: Long,
+    val source: ChapterSource,
+    val idx: Int,
+    val startMs: Long,
+    val endMs: Long?,
+    val title: String?,
+    /** http or https only (ChapterRules). */
+    val url: String?,
+    val toc: Boolean,
+) {
+    override fun toString() = "ChapterEntity(episodeId=$episodeId, source=$source, idx=$idx, startMs=$startMs, title=$title)"
+}
+
+/**
+ * What is known about one chapter source of an episode (M2-S1, v8): when it was last tried and last read, why the
+ * last try failed, and whether the player uses it. A failed try keeps the chapters of the last good one.
+ */
+@Entity(
+    tableName = "chapter_sources",
+    primaryKeys = ["episodeId", "source"],
+    foreignKeys = [
+        ForeignKey(entity = EpisodeEntity::class, parentColumns = ["id"], childColumns = ["episodeId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class ChapterSourceEntity(
+    val episodeId: Long,
+    val source: ChapterSource,
+    /** Feed: the chapters address last tried, as the feed gave it (a secret, like every feed-supplied URL). */
+    val url: String? = null,
+    /** Feed: the conditional-GET validators of the last good copy. */
+    val etag: String? = null,
+    val lastModified: String? = null,
+    /** File: the download (its completion time) last read, so each finished download is read once. */
+    val fileCompletedAt: Long? = null,
+    val attemptAt: Long,
+    val successAt: Long? = null,
+    val problem: ChapterProblem? = null,
+    /** True on at most one source per episode: the one the player uses (feed chapters win over file chapters). */
+    val chosen: Boolean = false,
+) {
+    override fun toString() =
+        "ChapterSourceEntity(episodeId=$episodeId, source=$source, url=${url?.let(::redact)}, attemptAt=$attemptAt, " +
+            "successAt=$successAt, problem=$problem, chosen=$chosen)"
+}

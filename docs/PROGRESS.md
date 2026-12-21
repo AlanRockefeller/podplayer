@@ -115,6 +115,8 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
     second goes back to second at its old position.
   - With the "end of episode" sleep timer on, playback stops at the outro.
   - Bluetooth or car controls during a skip: playback keeps going as expected and the notification follows.
+  - The show page with its three menus (Loudness, Skip intro, Skip outro): the first episodes should still show on the
+    first screen on the phone (the small Robolectric test screen needed a scroll).
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: (opened after this commit).

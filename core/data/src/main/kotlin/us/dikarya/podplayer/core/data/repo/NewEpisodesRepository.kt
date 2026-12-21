@@ -17,10 +17,12 @@ import us.dikarya.podplayer.core.model.Episode
 data class Dismissal(val at: Long, val count: Int)
 
 /**
- * What "Dismiss all" takes over one drawn list: episodes listed at or below its top row ([publishedAt], [id]) that
- * were stored when it was read ([newestStoredId] or lower), older pages not yet loaded included.
+ * What "Dismiss all" takes over one drawn list: the rows drawn ([listedIds]), wherever a refresh has dated them
+ * since, and episodes listed at or below its top row ([publishedAt], [id]) that were stored when it was read
+ * ([newestStoredId] or lower), older pages not yet loaded included. [listedIds] holds only rows loaded on screen
+ * (Home trims it to what it draws), so it is as long as the list Home has paged in.
  */
-data class DismissAllCutoff(val publishedAt: Long, val id: Long, val newestStoredId: Long)
+data class DismissAllCutoff(val publishedAt: Long, val id: Long, val newestStoredId: Long, val listedIds: List<Long>)
 
 /** Home's New episodes as one read: [episodes] newest first, and its "Dismiss all" cutoff (null when empty). */
 data class NewEpisodesList(val episodes: List<Episode>, val dismissAllCutoff: DismissAllCutoff?)
@@ -36,7 +38,9 @@ class NewEpisodesRepository internal constructor(private val db: PodDatabase, pr
         val top = rows.firstOrNull()
         NewEpisodesList(
             episodes = rows.map { it.episode.toModel() },
-            dismissAllCutoff = top?.let { DismissAllCutoff(it.episode.publishedAt, it.episode.id, it.newestStoredId) },
+            dismissAllCutoff = top?.let {
+                DismissAllCutoff(it.episode.publishedAt, it.episode.id, it.newestStoredId, rows.map { row -> row.episode.id })
+            },
         )
     }.repairingReads(db)
 
@@ -50,11 +54,15 @@ class NewEpisodesRepository internal constructor(private val db: PodDatabase, pr
     /**
      * "Dismiss all" over the list [cutoff] came from: every episode in New episodes listed at or below its top row,
      * including older pages Home hasn't loaded, as long as it was stored when the list was read. One stored later
-     * stays, newer or older than the top row: the owner never saw it. Null when there was nothing to dismiss.
+     * stays, newer or older than the top row: the owner never saw it. The rows drawn are taken by id too, so one a
+     * refresh has since dated above the top row still goes (CodeRabbit, PR #34). Null when there was nothing to
+     * dismiss.
      */
     suspend fun dismissAll(cutoff: DismissAllCutoff): Dismissal? = db.withTransaction {
         val at = nextTime()
-        val count = db.episodes().dismissThrough(cutoff.publishedAt, cutoff.id, cutoff.newestStoredId, at)
+        var count = db.episodes().dismissThrough(cutoff.publishedAt, cutoff.id, cutoff.newestStoredId, at)
+        // Only rows still undismissed are written, so the two counts never overlap.
+        cutoff.listedIds.distinct().chunked(MAX_IDS).forEach { count += db.episodes().dismissListed(it, at) }
         if (count == 0) null else Dismissal(at, count)
     }
 
@@ -73,5 +81,10 @@ class NewEpisodesRepository internal constructor(private val db: PodDatabase, pr
             newest < Long.MAX_VALUE -> newest + 1
             else -> checkNotNull(db.episodes().firstUnusedDismissalTime(now)) { "no dismissal time left" }
         }
+    }
+
+    private companion object {
+        /** Ids per statement, well under SQLite's 999-variable limit on old Android versions. */
+        const val MAX_IDS = 500
     }
 }

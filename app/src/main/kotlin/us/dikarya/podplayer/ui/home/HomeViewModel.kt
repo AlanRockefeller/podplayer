@@ -46,7 +46,10 @@ data class HomeUiState(
     val online: Boolean = true,
     /** Older episodes exist beyond [newEpisodes]; Home asks for them as the list nears its end. */
     val canLoadMore: Boolean = false,
-    /** What "Dismiss all" takes when tapped over this [newEpisodes] (read with it); null when the list is empty. */
+    /**
+     * What "Dismiss all" takes when tapped over this [newEpisodes] (read with it, its ids exactly those rows); null
+     * when the list is empty.
+     */
     val dismissAllCutoff: DismissAllCutoff? = null,
 ) {
     val noShows: Boolean get() = !loading && shows.isEmpty()
@@ -115,7 +118,8 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
                     newEpisodes = lib.latest.episodes.take(count).map(::item),
                     // More candidates than listed: the database holds older ones.
                     canLoadMore = lib.latest.episodes.size > count,
-                    dismissAllCutoff = lib.latest.dismissAllCutoff,
+                    // The ids of the rows drawn, not the extra one read to tell whether more exist.
+                    dismissAllCutoff = lib.latest.dismissAllCutoff?.let { it.copy(listedIds = it.listedIds.take(count)) },
                     shows = lib.feeds.filter { it.subscribed },
                     starred = lib.starred.map(::item),
                     online = online,

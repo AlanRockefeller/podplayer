@@ -23,6 +23,10 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import us.dikarya.podplayer.core.data.repo.KeepAsideResult
+import us.dikarya.podplayer.core.feed.FeedFormat
+import us.dikarya.podplayer.core.feed.ParsedEnclosure
+import us.dikarya.podplayer.core.feed.ParsedEpisode
+import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.discover.PreviewOutcome
 import us.dikarya.podplayer.ui.discover.rss
@@ -248,6 +252,7 @@ class HomeViewModelTest {
         env.show("Alpha", episodes = 70, publishedBase = 1_790_000_000_000L)
         val vm = HomeViewModel(env.deps)
         val first = awaitState(vm.state) { it.newEpisodes.size == HomeViewModel.PAGE }
+        assertEquals("the cutoff names the rows drawn, not the extra one read", first.newEpisodes.map { it.id }, first.dismissAllCutoff!!.listedIds)
         val dismissals = collected(vm.dismissals)
         vm.dismissAll(first.dismissAllCutoff!!)
         val empty = awaitState(vm.state) { it.newEpisodes.isEmpty() }
@@ -277,6 +282,35 @@ class HomeViewModelTest {
         awaitState(vm.state) { s -> s.newEpisodes.map { it.id } == listOf(newer, older) }
         eventually { dismissals.size == 1 }
         assertEquals(drawn.newEpisodes.size, dismissals.single().count)
+    }
+
+    @Test
+    fun dismissAllTakesADrawnRowThatARefreshRedatedAboveTheTopRow(): Unit = runBlocking {
+        val base = 1_790_000_000_000L
+        val feed = env.show("Alpha", episodes = 3, publishedBase = base)
+        val drawnIds = env.episodeIds(feed)
+        val oldest = drawnIds.last()
+        val vm = HomeViewModel(env.deps)
+        val drawn = awaitState(vm.state) { it.newEpisodes.size == 3 }
+        // CodeRabbit, PR #34: before the tap, a refresh gives the bottom row a date newer than the top row's.
+        val items = (1..3).map { n ->
+            ParsedEpisode(
+                guid = "Alpha-$n",
+                title = "Alpha $n",
+                publishedAt = if (n == 3) base + 10 * 86_400_000L else base - n * 86_400_000L,
+                enclosure = ParsedEnclosure("https://cdn.example.com/${feed}_$n.mp3", "audio/mpeg", 1000),
+                durationMs = 1_800_000,
+                notes = "<p>Notes for Alpha $n. Chapter two at 12:34.</p>",
+            )
+        }
+        env.repos.feeds.applyRefresh(feed, ParsedFeed(FeedFormat.Rss, title = "Alpha", author = "Host of Alpha", description = "<p>About Alpha</p>", episodes = items))
+        assertEquals("the same episodes, none new", drawnIds.toSet(), env.episodeIds(feed).toSet())
+        awaitState(vm.state) { s -> s.newEpisodes.firstOrNull()?.id == oldest }
+        val dismissals = collected(vm.dismissals)
+        vm.dismissAll(drawn.dismissAllCutoff!!)
+        awaitState(vm.state) { it.newEpisodes.isEmpty() }
+        eventually { dismissals.size == 1 }
+        assertEquals(3, dismissals.single().count)
     }
 
     @Test

@@ -305,6 +305,17 @@ interface EpisodeDao {
     )
     suspend fun dismissThrough(publishedAt: Long, id: Long, newestStoredId: Long, at: Long): Int
 
+    /**
+     * Dismisses those of [ids] (rows "Dismiss all" was drawn over) still in New episodes, wherever a refresh has
+     * since dated them: one drawn below the top row stays taken even if its date now sorts above it.
+     */
+    @Query(
+        """UPDATE episodes SET dismissedAt = :at WHERE dismissedAt IS NULL AND inFeed = 1
+             AND feedId IN (SELECT id FROM feeds WHERE subscribed = 1)
+             AND id IN (:ids)""",
+    )
+    suspend fun dismissListed(ids: List<Long>, at: Long): Int
+
     /** Undoes the dismissal made at [at]: those episodes, and only those, are back in New episodes. */
     @Query("UPDATE episodes SET dismissedAt = NULL WHERE dismissedAt = :at")
     suspend fun undismiss(at: Long): Int

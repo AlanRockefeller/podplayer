@@ -21,6 +21,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.data.DAY
 import us.dikarya.podplayer.core.data.FEED_URL
 import us.dikarya.podplayer.core.data.TestClock
 import us.dikarya.podplayer.core.data.db.PodDatabase
@@ -168,6 +169,38 @@ class NewEpisodesRepositoryTest {
 
         assertEquals(7, repos.newEpisodes.dismissAll(drawn.dismissAllCutoff!!)!!.count)
         assertTrue(listed().isEmpty())
+    }
+
+    @Test
+    fun dismissAllTakesADrawnRowThatARefreshRedatedAboveTheTopRow() = runBlocking {
+        // CodeRabbit, PR #34: "Episode 1" was drawn at the bottom; a refresh then gives it a date newer than the top
+        // row's ("Episode 4") before the tap. It was on screen, so Dismiss all must still take it.
+        val cutoff = repos.newEpisodes.list(1_000).first().dismissAllCutoff!!
+        val moved = 1_790_000_000_000L + 10 * DAY
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..4).map { if (it == 1) episode(1, publishedAt = moved) else episode(it) }))
+        assertEquals("the same episode, not a new one", ids.toSet(), repos.episodes.forFeed(feedId).first().map { it.id }.toSet())
+        assertEquals(moved, repos.episodes.get(ids[3])!!.publishedAt)
+        assertEquals("now listed above the top row", ids[3], listed().first())
+
+        val all = repos.newEpisodes.dismissAll(cutoff)!!
+        assertEquals(4, all.count)
+        assertTrue(listed().isEmpty())
+        assertEquals(4, repos.newEpisodes.undo(all))
+    }
+
+    @Test
+    fun dismissAllTakesMoreDrawnRowsThanOneStatementHoldsAfterARefreshRedatedThemAll() = runBlocking {
+        // Added with the fix: the drawn ids go in batches (SQLite's 999-variable limit on old Android versions).
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..1_200).map { episode(it) }))
+        val drawn = repos.newEpisodes.list(1_200).first()
+        assertEquals(1_200, drawn.dismissAllCutoff!!.listedIds.size)
+        // A refresh moves every date past the top row's (stands in for a feed that re-dated its whole catalogue).
+        db.openHelper.writableDatabase.execSQL("UPDATE episodes SET publishedAt = publishedAt + ${10_000 * DAY}")
+
+        val all = repos.newEpisodes.dismissAll(drawn.dismissAllCutoff!!)!!
+        assertEquals(1_200, all.count)
+        assertTrue(listed().isEmpty())
+        assertEquals(1_200, repos.newEpisodes.undo(all))
     }
 
     @Test

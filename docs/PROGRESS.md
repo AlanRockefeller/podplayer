@@ -96,7 +96,9 @@ Inbox; Home's New episodes is where episodes are triaged.
     out of the queue without an Undo. A queued row doesn't swipe right; its menu and TalkBack action remove it.
   - "Dismiss all" takes every episode in New episodes from the top row on screen down, older pages not yet loaded
     included (the whole back catalogue of every subscribed show), so the list is empty afterwards. An episode stored
-    after the list was drawn stays, whether newer or older than that row (review fix, below).
+    after the list was drawn stays, whether newer or older than that row (review fix, below). A row that was on
+    screen goes even if a refresh has since dated it above the top row; one not yet loaded that a refresh dated
+    above the top row stays (second review fix, below).
   - Dismissing doesn't take an episode out of the queue, delete its download or stop auto-download from fetching a
     new one; it only leaves New episodes (M2.md: "stays in its show, unplayed, with its position").
   - A new dismissal replaces the snackbar, so Undo is offered for the latest one only (as for stars).
@@ -139,6 +141,21 @@ Inbox; Home's New episodes is where episodes are triaged.
     and undoes one; `aHandMadeBackupHoldingTheLargestTimeAndNowStillGetsAnUnusedTime` (added with the fix).
   - "Later" now says a dismissed episode can be found and played on its show page but not put back in New episodes
     there.
+  - Second round (CodeRabbit on cfba53b, `Daos.kt`): a refresh between drawing and the tap could give a drawn row a
+    date above the top row's, and the boundary predicate then left it on screen. `DismissAllCutoff` now also carries
+    `listedIds`, the ids of the rows read with the list; `HomeViewModel` trims them to the rows it draws (not the
+    extra one read to tell whether more exist), and `NewEpisodesRepository.dismissAll` dismisses them by id
+    (`EpisodeDao.dismissListed`, same eligibility: undismissed, in its feed, subscribed show) beside the unchanged
+    boundary predicate for rows not loaded, in the same transaction and with the same time, so Undo takes both. The
+    ids are only the rows paged in on Home; they go in batches of 500 to stay under SQLite's 999-variable limit on
+    old Android versions. Failed on the old code first, for the finding's reason:
+    `NewEpisodesRepositoryTest.dismissAllTakesADrawnRowThatARefreshRedatedAboveTheTopRow` (3 dismissed, not 4; the
+    redated row is checked to keep its id, so the newest-id guard isn't the cause) and
+    `HomeViewModelTest.dismissAllTakesADrawnRowThatARefreshRedatedAboveTheTopRow` (the redated row stayed listed).
+    Added with the fix: `dismissAllTakesMoreDrawnRowsThanOneStatementHoldsAfterARefreshRedatedThemAll` (1,200 drawn
+    rows, all redated, all taken and undone) and, in the existing Dismiss-all view-model test, a check that the
+    cutoff names exactly the drawn rows. Not covered by design: a row never loaded that a refresh dates above the
+    top row stays, as the owner never saw it.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #34.

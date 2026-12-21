@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import us.dikarya.podplayer.core.data.DataLayer
 import us.dikarya.podplayer.core.data.logs.AppLog
 import us.dikarya.podplayer.core.data.settings.CleanUpSettings
+import us.dikarya.podplayer.core.jobs.chapters.ChapterLoader
+import us.dikarya.podplayer.core.jobs.chapters.FileChapterReader
 import us.dikarya.podplayer.core.jobs.cleanup.CleanUp
 import us.dikarya.podplayer.core.jobs.cleanup.CleanUpWorker
 import us.dikarya.podplayer.core.jobs.cleanup.Housekeeping
@@ -66,6 +68,18 @@ class Jobs(
             probe = AudioProbe(log = log),
             log = log,
             locks = locks,
+            onComplete = { chapters.afterDownload(it) },
+        )
+    }
+
+    /** M2-S1: chapters from the feed's chapters file and from downloaded files, one episode at a time. */
+    val chapters: ChapterLoader by lazy {
+        ChapterLoader(
+            repositories = { data.awaitRepositories() },
+            gate = gate,
+            paths = data.paths,
+            reader = FileChapterReader(log = log),
+            log = log,
         )
     }
 

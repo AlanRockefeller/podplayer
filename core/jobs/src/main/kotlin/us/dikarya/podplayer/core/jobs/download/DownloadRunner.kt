@@ -176,6 +176,8 @@ class DownloadRunner(
     private val locks: KeyedLocks,
     private val clock: () -> Long = System::currentTimeMillis,
     private val sinkFactory: (File) -> DownloadSink = ::FileDownloadSink,
+    /** After a download is complete and recorded (M2-S1: its file's chapters). Failures are logged, never fatal. */
+    private val onComplete: suspend (Long) -> Unit = {},
 ) : DownloadTask {
     private val ledger = StorageLedger()
 
@@ -517,6 +519,13 @@ class DownloadRunner(
                     )
                     repos.actions.append(id, EpisodeActionKind.Downloaded, null, probed.durationMs)
                     log.i(TAG, "Episode $id downloaded: ${result.bytes} bytes, ${probed.durationMs} ms")
+                    try {
+                        onComplete(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        log.e(TAG, "Episode $id: the work after its download failed", e)
+                    }
                     DownloadOutcome.Completed
                 }
             }

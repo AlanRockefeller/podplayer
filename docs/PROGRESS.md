@@ -143,7 +143,7 @@ M2-S2 findings above. Every rule gets a test before its code.
   - Teach a second sound on another show and check its matches stay on that show.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
-- PR: #PRNUM.
+- PR: #36.
 
 ### M2-S5 Ad skipping: modes and publisher ad chapters (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2, SPEC §10,

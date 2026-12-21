@@ -337,6 +337,7 @@ class PlaybackEngine(
         val id: Long,
         val chapters: List<Chapter>,
         val sounds: List<AdBreak>,
+        val fromFile: Boolean,
         val lengthMs: Long?,
         val config: AdSkipConfig,
     )
@@ -547,18 +548,26 @@ class PlaybackEngine(
                 }
             }
         }
-        // M2-S7: the loaded episode's sound breaks follow its matches and its show's rules (a correction, a new rule, a
-        // search that just finished); like late chapters, ones that come while inside a break don't jump.
+        // M2-S7: the sound breaks of each episode in the player follow its matches and its show's rules (a correction, a
+        // new rule, a search that just finished); like late chapters, ones that come while inside a break don't jump. The
+        // next episode's too, not only the loaded one's (PR #37 review): a correction that removes its pre-roll is known
+        // before it starts. load() and reconcile() still read the first value before an episode reaches the player.
         scope.launch {
-            loaded.collectLatest { id ->
-                if (id == null) return@collectLatest
-                store.soundBreaks(id)
-                    .catch { e ->
-                        if (e is CancellationException) throw e
-                        store.log("Episode $id: no sound breaks (${e.javaClass.simpleName})")
-                        emit(emptyList())
+            inPlayer.collectLatest { ids ->
+                adSoundsById.keys.retainAll(ids + adPinned)
+                coroutineScope {
+                    for (id in ids) {
+                        launch {
+                            store.soundBreaks(id)
+                                .catch { e ->
+                                    if (e is CancellationException) throw e
+                                    store.log("Episode $id: no sound breaks (${e.javaClass.simpleName})")
+                                    emit(emptyList())
+                                }
+                                .collect { list -> if (adSoundsById.put(id, list) != list) adInputsChanged(id) }
+                        }
                     }
-                    .collect { list -> if (currentId == id && adSoundsById.put(id, list) != list) adInputsChanged(id) }
+                }
             }
         }
     }
@@ -1105,6 +1114,7 @@ class PlaybackEngine(
 
     private fun replaceCurrent(item: MediaItem, cause: PositionCause, at: Long = player.currentPosition) {
         val position = player.currentPosition
+        val wasFile = ItemSource.of(player.currentMediaItem)?.file != null
         val next = (1 until player.mediaItemCount).map { player.getMediaItemAt(it) }
         rebuilding = true
         try {
@@ -1114,8 +1124,12 @@ class PlaybackEngine(
             rebuilding = false
         }
         silence.reset()
-        logPosition(currentId ?: return, position, at, cause)
+        val id = currentId ?: return
+        logPosition(id, position, at, cause)
         updateWakeMode()
+        // PR #37 review: sound breaks count only while the download plays ([playingDownload]); one that now appears where
+        // playback is (the file took over inside it) plays, like late chapters, and one that went away goes.
+        if ((ItemSource.of(item)?.file != null) != wasFile) adInputsChanged(id)
     }
 
     /**
@@ -1423,18 +1437,30 @@ class PlaybackEngine(
         emptyList()
     }
 
-    /** The loaded episode's breaks to skip, from its chapters, its length for the rules and its show's settings. */
+    /**
+     * PR #37 review: whether [id]'s download is what plays. Its sound breaks were found in that file; its stream (or a
+     * part-download before the stream) can carry other inserted ads at other times, so there they could skip the show.
+     */
+    private fun playingDownload(id: Long): Boolean = ItemSource.of(player.currentMediaItem)?.let { it.episodeId == id && it.file != null } == true
+
+    /**
+     * The loaded episode's breaks to skip, from its chapters, its sound breaks while its download plays, its length for
+     * the rules and its show's settings.
+     */
     private fun currentPlan(): List<AdSpan> {
         val id = currentId ?: return emptyList()
         val list = adChaptersById[id] ?: emptyList()
-        val sounds = adSoundsById[id] ?: emptyList()
+        val fromFile = playingDownload(id)
+        val sounds = if (fromFile) adSoundsById[id] ?: emptyList() else emptyList()
         val lengthMs = durationForRules()
         val config = adConfigById[id] ?: AdSkipConfig()
         val cached = planFor
-        if (cached != null && cached.id == id && cached.chapters === list && cached.sounds === sounds && cached.lengthMs == lengthMs && cached.config == config) {
+        if (cached != null && cached.id == id && cached.chapters === list && cached.sounds === sounds && cached.fromFile == fromFile &&
+            cached.lengthMs == lengthMs && cached.config == config
+        ) {
             return plan
         }
-        planFor = PlanInputs(id, list, sounds, lengthMs, config)
+        planFor = PlanInputs(id, list, sounds, fromFile, lengthMs, config)
         plan = AdBreaks.plan(list, sounds, lengthMs, config)
         // Only stored data past every chapter limit (a restored backup) gets here; it plans nothing (PR #35 review).
         if (config.mode != AdSkipMode.Off && list.size > AdBreaks.MAX_PLANNED_CHAPTERS) {
@@ -1573,6 +1599,7 @@ class PlaybackEngine(
                 source = ad.span.source,
                 trigger = ad.trigger,
                 templateId = ad.span.templateId,
+                templateIds = ad.span.templateIds,
             ),
         )
         handoff.submit(persistScope) {

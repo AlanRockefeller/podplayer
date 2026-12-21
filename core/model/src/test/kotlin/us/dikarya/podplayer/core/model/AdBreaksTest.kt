@@ -300,7 +300,25 @@ class AdBreaksTest {
     @Test
     fun skippedBreaksFromChaptersAndSoundsMergeAsBefore() {
         val spans = AdBreaks.spans(listOf(brk(300, 360), sound(350, 420, BreakOffer.Skip)), setOf(PaidAd))
-        assertEquals(listOf(AdSpan(300_000, 420_000, PaidAd, BreakSource.Chapter)), spans)
+        // The sound that made the skip longer stays named, so an Undo or "Not an ad" corrects it (PR #37 review).
+        assertEquals(listOf(AdSpan(300_000, 420_000, PaidAd, BreakSource.Chapter, templateId = 1)), spans)
+    }
+
+    @Test
+    fun aSpanNamesEverySoundThatStartedOrLengthenedIt() {
+        val spans = AdBreaks.spans(
+            listOf(sound(100, 200, BreakOffer.Skip, templateId = 1), sound(150, 260, BreakOffer.Skip, templateId = 2), sound(160, 180, BreakOffer.Skip, templateId = 3)),
+            setOf(PaidAd),
+        )
+        // Sound 3 lay inside and changed nothing: an Undo of this skip doesn't count against it.
+        assertEquals(listOf(1L, 2L), spans.single().templateIds)
+        assertEquals(1L, spans.single().templateId)
+        val chapter = AdBreaks.spans(listOf(brk(300, 360), sound(350, 420, BreakOffer.Skip, templateId = 7)), setOf(PaidAd)).single()
+        assertEquals(BreakSource.Chapter, chapter.source)
+        assertEquals(listOf(7L), chapter.templateIds)
+        // A record's sounds: the first and the rest, each once.
+        val record = AdSkipRecord(episodeId = 1, at = 0, startMs = 0, endMs = 1, category = PaidAd, source = BreakSource.Chapter, trigger = AdSkipTrigger.Auto, templateId = 7, templateIds = listOf(7, 8))
+        assertEquals(listOf(7L, 8L), record.sounds)
     }
 
     @Test

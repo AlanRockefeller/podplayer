@@ -236,6 +236,47 @@ class SoundRulesRepositoryTest {
     }
 
     @Test
+    fun aSkipThatCoveredSeveralSoundsCorrectsEachOnce() = runBlocking {
+        // PR #37 review: a chapter break that sound a made longer, joined by sound b's break, skipped as one.
+        val a = added("a")
+        val b = added("b")
+        val skip = repos.logs.addAdSkip(
+            AdSkipRecord(
+                episodeId = one, at = 0, startMs = 300_000, endMs = 480_000, category = BreakCategory.PaidAd, source = BreakSource.Chapter,
+                trigger = AdSkipTrigger.Auto, templateId = a, templateIds = listOf(a, b),
+            ),
+        )
+        val stored = repos.logs.adSkips(10).first().single()
+        assertEquals(a, stored.templateId)
+        assertEquals(listOf(a, b), stored.sounds)
+        val result = sounds.correctSkip(skip)
+        assertEquals(CorrectionResult.Counted(a, 0.65f, 1, switchedToButton = false, others = listOf(CorrectionResult.Counted(b, 0.65f, 1, false))), result)
+        assertEquals(0.65f, sounds.get(b)!!.threshold)
+        assertEquals(CorrectionResult.AlreadyCounted, sounds.correctSkip(skip))
+        assertEquals(1, sounds.get(a)!!.corrections)
+        assertEquals(1, sounds.get(b)!!.corrections)
+        // One of them deleted since: the other still counts.
+        val again = repos.logs.addAdSkip(
+            AdSkipRecord(
+                episodeId = one, at = 0, startMs = 600_000, endMs = 700_000, category = BreakCategory.PaidAd, source = BreakSource.SoundTemplate,
+                trigger = AdSkipTrigger.Auto, templateId = a, templateIds = listOf(a, b),
+            ),
+        )
+        sounds.delete(a)
+        assertEquals(CorrectionResult.Counted(b, 0.7f, 2, false), sounds.correctSkip(again))
+    }
+
+    @Test
+    fun storedSoundIdsAreReadWithLimits() {
+        assertEquals(listOf(5L, 6L), SoundIds.decode("5,6,5"))
+        assertEquals(listOf(6L), SoundIds.decode(" x,,-3,0, 6 ,99999999999999999999"))
+        assertEquals(emptyList<Long>(), SoundIds.decode(null))
+        assertEquals((1L..SoundTemplateRules.MAX_TEMPLATES_PER_SHOW.toLong()).toList(), SoundIds.decode((1..500).joinToString(",")))
+        assertEquals(null, SoundIds.encode(emptyList()))
+        assertEquals("5,6", SoundIds.encode(listOf(5, 6, 5)))
+    }
+
+    @Test
     fun theThresholdStopsRisingAtItsLimit() = runBlocking {
         val a = added("a")
         repeat(12) { sounds.correctSkip(skipOf(a)) }

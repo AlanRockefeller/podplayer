@@ -309,6 +309,11 @@ data class AdSkipEntity(
     val templateId: Long? = null,
     /** M2-S7 (v14): when it counted as a correction of its sound (an Undo or "Not an ad"); each skip counts once. */
     val correctedAt: Long? = null,
+    /**
+     * PR #37 review (v15): every sound whose break the skip covered, [templateId] first, as ids joined by commas
+     * ([SoundIds]); null for none, and for skips recorded before. Read back with limits: a restored backup can hold anything.
+     */
+    val templateIds: String? = null,
 )
 
 enum class RefreshOutcome { Updated, NotModified, Failed }

@@ -164,6 +164,14 @@ fun LogsScreen(viewModel: LogsViewModel) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+        if (state.correctionFailed) {
+            Text(
+                stringResource(R.string.logs_not_an_ad_failed),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         PrimaryScrollableTabRow(selectedTabIndex = state.tab.ordinal, modifier = Modifier.padding(top = 8.dp)) {
             LogTab.entries.forEach { tab ->
                 Tab(selected = tab == state.tab, onClick = { viewModel.select(tab) }, text = { Text(stringResource(tab.label())) })

@@ -190,6 +190,44 @@ class SoundBreaksTest {
         assertEquals(listOf(brk(30.0, 60.0, templateId = 3, offer = NextChime), brk(60.0, 151.5)), breaks)
     }
 
+    // --- Review of PR #37: each sound and rule on its own, duplicates, filtering before overlaps ---
+
+    @Test
+    fun eachSoundPairsItsOwnPlayingsWhenTheirBreaksOverlap() {
+        // Codex: A's break (60 to 151.5 s) once swallowed B's start at 100 s but not B's end at 200 s, so B's 200 s end
+        // paired with its 600 s start and 200 to 601.5 s of show was skipped.
+        val matches = listOf(m(1, 60.0), m(2, 100.0), m(1, 150.0), m(2, 200.0), m(2, 600.0), m(2, 700.0))
+        val breaks = SoundBreaks.breaks(matches, listOf(tpl(1, both), tpl(2, both)))
+        assertEquals(listOf(brk(60.0, 151.5), brk(100.0, 201.5, templateId = 2), brk(600.0, 701.5, templateId = 2)), breaks)
+        val spans = AdBreaks.spans(breaks, setOf(PaidAd))
+        assertEquals(listOf(ms(60.0) to ms(201.5), ms(600.0) to ms(701.5)), spans.map { it.startMs to it.endMs })
+        assertTrue("the show between the breaks plays", spans.none { ms(300.0) in it })
+    }
+
+    @Test
+    fun aDuplicateOfTheEndChimeStartsNothing() {
+        // CodeRabbit: the end chime found again 3 s later started another break up to the next chime.
+        assertEquals(listOf(brk(60.0, 151.5)), SoundBreaks.breaks(listOf(m(1, 60.0), m(1, 150.0), m(1, 153.0), m(1, 240.0)), listOf(tpl(1, both))))
+        // The same with "ends at the next sound": its own next playing ends the break, and a duplicate of it starts nothing.
+        assertEquals(listOf(brk(60.0, 101.5)), SoundBreaks.breaks(listOf(m(1, 60.0), m(1, 100.0), m(1, 103.0)), listOf(tpl(1, forMinutes(5)))))
+        // A run of playings, each within 10 s of the one before, is one playing.
+        assertEquals(listOf(brk(60.0, 151.5)), SoundBreaks.breaks(listOf(m(1, 60.0), m(1, 150.0), m(1, 158.0), m(1, 166.0), m(1, 240.0)), listOf(tpl(1, both))))
+    }
+
+    @Test
+    fun aRuleNestedInsideAnotherSoundsBreakIsKeptUntilCategoriesAndOffersAreApplied() {
+        // CodeRabbit: a creator appeal's pair (switched off) hid a paid ad's pair inside it, so neither was skipped.
+        val matches = listOf(m(1, 60.0), m(2, 90.0), m(2, 120.0), m(1, 180.0))
+        val appeal = SoundBreaks.breaks(matches, listOf(tpl(1, both, category = BreakCategory.CreatorAppeal), tpl(2, both)))
+        assertEquals(listOf(ms(90.0) to ms(121.5)), AdBreaks.spans(appeal, setOf(PaidAd)).map { it.startMs to it.endMs })
+        // A button-only pair around a skipped one: the skipped one is skipped, the rest waits for the button.
+        val button = SoundBreaks.breaks(matches, listOf(tpl(1, both, buttonOnlySince = 5), tpl(2, both)))
+        assertEquals(
+            listOf(Triple(ms(60.0), ms(90.0), ButtonOnly), Triple(ms(90.0), ms(121.5), Skip), Triple(ms(121.5), ms(181.5), ButtonOnly)),
+            AdBreaks.spans(button, setOf(PaidAd)).map { Triple(it.startMs, it.endMs, it.offer) },
+        )
+    }
+
     // --- Thresholds, switched sounds, categories ---
 
     @Test

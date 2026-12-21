@@ -431,6 +431,7 @@
     <string name="logs_not_an_ad">Not an ad</string>
     <string name="logs_not_an_ad_description">Not an ad: the sound will need a closer match</string>
     <string name="logs_ad_corrected">Counted as a correction at %1$s: the sound now needs a closer match</string>
+    <string name="logs_not_an_ad_failed">Couldn\'t count that skip as not an ad. Try again.</string>
     <string name="ad_category_paid">Paid ad</string>
     <string name="ad_category_promo">Promo</string>
     <string name="ad_category_appeal">Request for support</string>
@@ -467,8 +468,8 @@
     <!-- %1$d: the match the sound needs now, in percent, after corrections. -->
     <string name="show_sound_stricter">needs a %1$d%% match</string>
     <plurals name="show_sound_switched">
-        <item quantity="one">Undone %1$d time, so its breaks now wait for Skip ad.</item>
-        <item quantity="other">Undone %1$d times, so its breaks now wait for Skip ad.</item>
+        <item quantity="one">Corrected %1$d time, so its breaks now wait for Skip ad.</item>
+        <item quantity="other">Corrected %1$d times, so its breaks now wait for Skip ad.</item>
     </plurals>
     <string name="show_sound_skip_again">Skip by itself again</string>
     <!-- M2-S7: the show's podcast:funding links on the episode page. -->

@@ -65,8 +65,17 @@ data class ListedSoundScan(val scan: SoundScan, val episodeTitle: String?, val t
 
 /** M2-S7: what counting a skip as a correction did. */
 sealed interface CorrectionResult {
-    /** [templateId]'s threshold is now [threshold] after [corrections]; [switchedToButton] when this one switched it. */
-    data class Counted(val templateId: Long, val threshold: Float, val corrections: Int, val switchedToButton: Boolean) : CorrectionResult
+    /**
+     * [templateId]'s threshold is now [threshold] after [corrections]; [switchedToButton] when this one switched it.
+     * [others]: the same for the skip's other sounds (PR #37 review: a skip that covered several counts against each).
+     */
+    data class Counted(
+        val templateId: Long,
+        val threshold: Float,
+        val corrections: Int,
+        val switchedToButton: Boolean,
+        val others: List<Counted> = emptyList(),
+    ) : CorrectionResult
 
     /** That skip was counted before (an Undo and then "Not an ad", say). */
     data object AlreadyCounted : CorrectionResult
@@ -158,24 +167,34 @@ class SoundTemplateRepository internal constructor(private val db: PodDatabase, 
     }.distinctUntilChanged()
 
     /**
-     * M2-S7: the owner undid skip [recordId], or said it wasn't an ad. Once per skip, its sound's threshold rises
-     * ([SoundCorrections.raised]) and its count grows; at [SoundCorrections.SWITCH_AFTER] its breaks start waiting for
-     * "Skip ad" (the first switch's time stays). Corrections never leave this phone except in its backups.
+     * M2-S7: the owner undid skip [recordId], or said it wasn't an ad. Once per skip, the threshold of each sound it
+     * covered rises ([SoundCorrections.raised]) and its count grows (PR #37 review: a chapter break a sound made longer,
+     * or two sounds' breaks skipped as one, counts against each sound once); at [SoundCorrections.SWITCH_AFTER] a sound's
+     * breaks start waiting for "Skip ad" (the first switch's time stays). Corrections never leave this phone except in
+     * its backups.
      */
     suspend fun correctSkip(recordId: Long): CorrectionResult = db.withTransaction {
         val logs = db.logs()
         val record = logs.adSkip(recordId) ?: return@withTransaction CorrectionResult.NoRecord
         if (record.correctedAt != null) return@withTransaction CorrectionResult.AlreadyCounted
-        val templateId = record.templateId ?: return@withTransaction CorrectionResult.NotASound
+        val sounds = (listOfNotNull(record.templateId) + SoundIds.decode(record.templateIds)).distinct()
+        if (sounds.isEmpty()) return@withTransaction CorrectionResult.NotASound
         val now = clock()
         logs.markAdSkipCorrected(recordId, now)
-        val sound = dao.get(templateId)?.toModel() ?: return@withTransaction CorrectionResult.SoundGone
+        val counted = sounds.mapNotNull { count(it, now) }
+        val first = counted.firstOrNull() ?: return@withTransaction CorrectionResult.SoundGone
+        first.copy(others = counted.drop(1))
+    }
+
+    /** One correction of sound [templateId] at [now]; null when it is gone. In [correctSkip]'s transaction. */
+    private suspend fun count(templateId: Long, now: Long): CorrectionResult.Counted? {
+        val sound = dao.get(templateId)?.toModel() ?: return null
         val threshold = SoundCorrections.raised(sound.threshold)
         val corrections = sound.corrections + 1
         val switches = sound.buttonOnlySince == null && SoundCorrections.switchesToButton(corrections)
         val since = sound.buttonOnlySince ?: now.takeIf { switches }
         dao.setCorrections(templateId, threshold, corrections, since)
-        CorrectionResult.Counted(templateId, threshold, corrections, switches)
+        return CorrectionResult.Counted(templateId, threshold, corrections, switches)
     }
 
     /** M2-S7: the owner wants [id]'s breaks skipped by themselves again: count back to 0; the raised threshold stays. */

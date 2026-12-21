@@ -36,6 +36,7 @@ import us.dikarya.podplayer.core.feed.Funding
 import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.core.feed.Person
 import us.dikarya.podplayer.core.feed.Transcript
+import us.dikarya.podplayer.core.model.FundingLink
 import us.dikarya.podplayer.core.net.UrlPolicy
 import us.dikarya.podplayer.core.net.Validators
 
@@ -181,6 +182,17 @@ class OversizedRowTest {
         assertTrue(bytes("episodes", episodeText, episodeId) <= 1024L * 1024)
         assertNotNull(repos.feeds.get(id))
         assertNotNull(repos.episodes.get(episodeId))
+    }
+
+    @Test
+    fun theFundingLinksSurviveARowAlreadyTooBigToRead() = runBlocking {
+        val id = subscribe()
+        raw("UPDATE feeds SET description = replace(hex(zeroblob(1500000)), '00', '$WIDE') WHERE id = $id")
+        assertThrows(SQLiteBlobTooBigException::class.java) { runBlocking { db.feeds().get(id) } }
+        // The episode page follows the show's funding links with the episode (PR #37 review): the read repairs the row
+        // and tries again, instead of ending the page's updates.
+        assertEquals(emptyList<FundingLink>(), repos.feeds.funding(id).first())
+        assertNotNull(repos.feeds.get(id))
     }
 
     /** The owner reads the app log, not logcat: a repair the library made on its own is written there. */

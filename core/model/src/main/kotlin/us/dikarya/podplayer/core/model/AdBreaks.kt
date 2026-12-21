@@ -105,8 +105,9 @@ data class AdSkipConfig(
 
 /**
  * Breaks skipped as one, from [startMs] (inclusive) to [endMs] (exclusive): adjacent or overlapping breaks of the same
- * [offer], never more than [AdBreaks.MAX_BREAK_MS] together. [category], [source] and [templateId] are the first
- * break's.
+ * [offer], never more than [AdBreaks.MAX_BREAK_MS] together. [category] and [source] are the first break's.
+ * [templateIds] are the sounds whose breaks started or lengthened it (PR #37 review: a chapter break that a sound made
+ * longer still names that sound, so an Undo corrects it); [templateId] is the first of them.
  */
 data class AdSpan(
     val startMs: Long,
@@ -115,6 +116,7 @@ data class AdSpan(
     val source: BreakSource,
     val templateId: Long? = null,
     val offer: BreakOffer = BreakOffer.Skip,
+    val templateIds: List<Long> = listOfNotNull(templateId),
 ) {
     val lengthMs: Long get() = endMs - startMs
 
@@ -136,11 +138,16 @@ data class AdSkipRecord(
     val trigger: AdSkipTrigger,
     /** When the owner undid it, or null. */
     val undoneAt: Long? = null,
-    /** M2-S7: the sound that started the break (sound breaks only). */
+    /** M2-S7: the sound that started the break (sound breaks only), or the first of [templateIds]. */
     val templateId: Long? = null,
     /** M2-S7: when it counted as a correction of its sound (an Undo or "Not an ad"), or null. */
     val correctedAt: Long? = null,
-)
+    /** PR #37 review: every sound whose break this skip covered ([AdSpan.templateIds]); a correction counts once for each. */
+    val templateIds: List<Long> = emptyList(),
+) {
+    /** The sounds a correction of this skip counts against: [templateId] and [templateIds], each once. */
+    val sounds: List<Long> get() = (listOfNotNull(templateId) + templateIds).distinct()
+}
 
 /**
  * Layer 1's word list (M2-S5): a chapter title marks a break only when the whole title is an ad phrase, starts with one
@@ -323,6 +330,12 @@ object AdBreaks {
 
     private fun AdBreak.toSpan() = AdSpan(startMs, endMs, category, source, templateId, offer)
 
+    /** [span] made longer by [b] (its end, up to [endMs]): b's sound, if any, is named in it too. */
+    private fun lengthened(span: AdSpan, b: AdBreak, endMs: Long): AdSpan {
+        val ids = (span.templateIds + listOfNotNull(b.templateId)).distinct()
+        return span.copy(endMs = endMs, templateId = span.templateId ?: ids.firstOrNull(), templateIds = ids)
+    }
+
     /** What is left of [span] outside [covering], in pieces of at least [MIN_BREAK_MS]. */
     private fun minus(span: AdSpan, covering: List<AdSpan>): List<AdSpan> {
         var pieces = listOf(span)
@@ -353,7 +366,7 @@ object AdBreaks {
             }
             if (b.endMs <= last.endMs) continue
             if (b.endMs - last.startMs <= MAX_BREAK_MS) {
-                out[out.size - 1] = last.copy(endMs = b.endMs)
+                out[out.size - 1] = lengthened(last, b, b.endMs)
             } else if (b.endMs - last.endMs >= MIN_BREAK_MS) {
                 out += AdSpan(last.endMs, b.endMs, b.category, b.source, b.templateId, b.offer)
             }

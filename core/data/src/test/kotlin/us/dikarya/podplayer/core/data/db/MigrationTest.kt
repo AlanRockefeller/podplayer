@@ -462,6 +462,28 @@ internal object MigrationSeeds {
                 val skip = repos.logs.adSkips(10).first().single()
                 assertEquals(5L, skip.templateId)
                 assertEquals(9L, skip.correctedAt)
+                // Version 15 added every sound a skip covered: a migrated skip names only the one it had.
+                assertEquals(emptyList<Long>(), skip.templateIds)
+                assertEquals(listOf(5L), skip.sounds)
+            },
+        ),
+        15 to Seed(
+            sql = listOf(
+                "INSERT INTO feeds (id, url, title, subscribedAt, consecutiveFailures, subscribed) VALUES (1, 'https://f.example.com/rss', 'Show', 1, 0, 1)",
+                "INSERT INTO sound_templates (id, feedId, category, name, pcm, lengthMs, createdAt, sourceEpisodeId, sourceStartMs, rule, " +
+                    "ruleEndTemplateId, ruleMinutes, threshold, corrections, buttonOnlySince) " +
+                    "VALUES (5, 1, 'PaidAd', 'A', zeroblob(32000), 1000, 70, NULL, NULL, 'StartAndEnd', NULL, NULL, 0.6, 0, NULL), " +
+                    "(6, 1, 'PaidAd', 'B', zeroblob(32000), 1000, 71, NULL, NULL, 'StartAndEnd', NULL, NULL, 0.6, 0, NULL)",
+                "INSERT INTO ad_skips (id, episodeId, at, startMs, endMs, category, source, skippedBy, undoneAt, templateId, correctedAt, templateIds) " +
+                    "VALUES (1, 10, 5, 30000, 200000, 'PaidAd', 'Chapter', 'Auto', NULL, 5, NULL, '5,6'), " +
+                    "(2, 10, 6, 400000, 500000, 'PaidAd', 'SoundTemplate', 'Auto', NULL, 6, NULL, 'x,,-1,6')",
+            ),
+            check = { repos ->
+                val (damaged, both) = repos.logs.adSkips(10).first()
+                assertEquals(listOf(5L, 6L), both.sounds)
+                assertEquals("a damaged list keeps what it can", listOf(6L), damaged.sounds)
+                repos.soundTemplates.correctSkip(both.id)
+                assertEquals(listOf(1, 1), repos.soundTemplates.forShow(1).first().map { it.corrections })
             },
         ),
     )

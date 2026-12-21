@@ -16,6 +16,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -40,6 +42,7 @@ import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.NewSoundTemplate
 import us.dikarya.podplayer.core.model.SoundBreakRule
 import us.dikarya.podplayer.core.model.SoundRuleKind
+import us.dikarya.podplayer.core.model.SoundTemplateRules
 import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.ui.episode.EpisodeScreen
 import us.dikarya.podplayer.ui.episode.EpisodeViewModel
@@ -126,6 +129,8 @@ class SoundRulesUiTest {
         }
         compose.setContent { PodplayerTheme(DarkTokens) { ShowScreen(remember { ShowViewModel(browse.deps, feed) }, onOpenEpisode = {}, onGone = {}) } }
         val note = context.resources.getQuantityString(R.plurals.show_sound_switched, 3, 3)
+        // Undo and "Not an ad" both count (PR #37 review).
+        assertEquals("Corrected 3 times, so its breaks now wait for Skip ad.", note)
         compose.waitInRealTime { shown(note) }
         compose.onNodeWithText(context.getString(R.string.show_sound_skip_again)).performScrollTo().performClick()
         compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.buttonOnlySince } == null }
@@ -157,6 +162,35 @@ class SoundRulesUiTest {
         compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold } == 0.65f }
         compose.waitInRealTime { !shown(notAnAd) }
         compose.waitInRealTime { compose.onAllNodesWithText(context.getString(R.string.logs_ad_corrected, "|").substringBefore("|"), substring = true).fetchSemanticsNodes().size == 1 }
+    }
+
+    @Test
+    fun aNotAnAdThatFailsSaysSoAndCanBeTriedAgain() {
+        val feed = browse.show("Alpha", episodes = 1)
+        val episode = browse.episodeIds(feed).single()
+        val bell = sound(feed, "Bell")
+        runBlocking {
+            browse.repos.logs.addAdSkip(
+                AdSkipRecord(episodeId = episode, at = 1, startMs = 300_000, endMs = 392_000, category = BreakCategory.PaidAd, source = BreakSource.SoundTemplate, trigger = AdSkipTrigger.Auto, templateId = bell),
+            )
+        }
+        val failing = AtomicBoolean(true)
+        browse.beforeRepositories = { if (failing.get()) throw IOException("storage full") }
+        val vm = LogsViewModel(env.deps)
+        compose.setContent { PodplayerTheme(DarkTokens) { LogsScreen(vm) } }
+        compose.onNodeWithText(context.getString(R.string.logs_tab_skips)).performClick()
+        val notAnAd = context.getString(R.string.logs_not_an_ad)
+        compose.waitInRealTime { shown(notAnAd) }
+        compose.onNodeWithText(notAnAd).performClick()
+        // PR #37 review: a plain message, not only a line in the app log; nothing was counted, so the button stays.
+        val failed = context.getString(R.string.logs_not_an_ad_failed)
+        compose.waitInRealTime { shown(failed) }
+        assertEquals(1, compose.onAllNodesWithText(notAnAd).fetchSemanticsNodes().size)
+        assertEquals(SoundTemplateRules.MATCH_THRESHOLD, runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold })
+        failing.set(false)
+        compose.onNodeWithText(notAnAd).performClick()
+        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold } == 0.65f }
+        compose.waitInRealTime { !shown(failed) && !shown(notAnAd) }
     }
 
     @Test

@@ -66,16 +66,22 @@ object SoundCorrections {
 
 /** M2-S7: a show's rules applied to the places its sounds were found in one episode. Pure, so the UI and player agree. */
 object SoundBreaks {
-    private class Pair(val endMs: Long, val confidence: Float)
+    /** Where a break found by a rule ends: [endMs], with its weaker score, and the playing that ended it ([endIndex]) if one did. */
+    private class Paired(val endMs: Long, val confidence: Float, val endIndex: Int?)
 
     /**
      * The breaks [matches] mark under [templates]' rules, in time order. Matches of sounds not in [templates], damaged
      * ones and ones under their sound's threshold are left out. A playing less than [AdBreaks.MIN_BREAK_MS] after the
-     * same sound's last one belongs to it. An end is looked for only up to [AdBreaks.MAX_BREAK_MS] after the start,
-     * so a missed end never makes a skip past 10 minutes: that start is unpaired, like a sound with no rule, and offers
-     * only "Skip to next chime", up to the show's next sound if that starts 10 s to 10 minutes later. A sound that is
-     * only another's end starts nothing. A sound switched to the button ([SoundTemplate.buttonOnlySince]) offers its
-     * breaks as [BreakOffer.ButtonOnly].
+     * same sound's previous one (kept or not) belongs to it, before anything is paired, so a chime found twice never
+     * starts a break of its own. An end is looked for only up to [AdBreaks.MAX_BREAK_MS] after the start, so a missed
+     * end never makes a skip past 10 minutes: that start is unpaired, like a sound with no rule, and offers only "Skip to
+     * next chime", up to the show's next sound if that starts 10 s to 10 minutes later. A sound that is only another's
+     * end starts nothing, and a playing that ended a break offers nothing. A sound switched to the button
+     * ([SoundTemplate.buttonOnlySince]) offers its breaks as [BreakOffer.ButtonOnly].
+     *
+     * PR #37 review: each sound's rule pairs its own playings on its own. Breaks of different sounds may overlap; which
+     * of them count (the owner's categories) and how they join (Skip first) is [AdBreaks.spans]'s, so one sound's break
+     * never hides another's start while leaving that start's end to pair with a later start.
      */
     fun breaks(matches: List<SoundMatch>, templates: List<SoundTemplate>): List<AdBreak> {
         val byId = templates.associateBy { it.id }
@@ -84,36 +90,64 @@ object SoundBreaks {
             m.score.isFinite() && m.startMs >= 0 && m.endMs > m.startMs && m.score >= SoundCorrections.usable(t.threshold)
         }.sortedWith(compareBy<SoundMatch>({ it.startMs }, { it.templateId }))
         if (usable.isEmpty()) return emptyList()
-        val rules = templates.associate { it.id to resolve(it, byId) }
+        val plays = oncePerPlaying(usable)
+        val bySound = HashMap<Long, MutableList<Int>>()
+        for ((i, m) in plays.withIndex()) bySound.getOrPut(m.templateId) { ArrayList() } += i
+        val rules = byId.mapValues { (_, t) -> resolve(t, byId) }
         val endOnly = rules.values.filter { it.kind == SoundRuleKind.UntilSound }.mapNotNull { it.endTemplateId }
             .filter { rules[it]?.kind == SoundRuleKind.None }.toSet()
         val out = ArrayList<AdBreak>()
-        var coveredUntil = Long.MIN_VALUE
-        val lastStart = HashMap<Long, Long>()
-        for ((i, m) in usable.withIndex()) {
-            if (m.startMs < coveredUntil) continue
-            val previous = lastStart[m.templateId]
-            if (previous != null && m.startMs - previous < AdBreaks.MIN_BREAK_MS) continue
-            lastStart[m.templateId] = m.startMs
-            val template = byId.getValue(m.templateId)
-            val rule = rules.getValue(m.templateId)
-            if (rule.kind == SoundRuleKind.None && m.templateId in endOnly) continue
-            val paired = when (rule.kind) {
-                SoundRuleKind.StartAndEnd -> pairWith(usable, i) { it.templateId == m.templateId }
-                SoundRuleKind.UntilSound -> pairWith(usable, i) { it.templateId == rule.endTemplateId }
-                SoundRuleKind.UntilNextOrMinutes -> untilNext(usable, i, rule.minutes ?: SoundBreakRule.MIN_MINUTES)
-                SoundRuleKind.None -> null
+        val endedABreak = BooleanArray(plays.size)
+        val unpaired = ArrayList<Int>()
+        for (template in byId.values) {
+            val own = bySound[template.id] ?: continue
+            val rule = rules.getValue(template.id)
+            if (rule.kind == SoundRuleKind.None) {
+                if (template.id !in endOnly) unpaired += own
+                continue
             }
-            if (paired != null) {
-                val offer = if (template.buttonOnlySince != null) BreakOffer.ButtonOnly else BreakOffer.Skip
-                out += AdBreak(m.startMs, paired.endMs, template.category, BreakSource.SoundTemplate, paired.confidence, template.id, offer)
+            val offer = if (template.buttonOnlySince != null) BreakOffer.ButtonOnly else BreakOffer.Skip
+            // Within one rule, a start inside that rule's own break belongs to it.
+            var coveredUntil = Long.MIN_VALUE
+            for (i in own) {
+                val start = plays[i]
+                if (start.startMs < coveredUntil) continue
+                val paired = when (rule.kind) {
+                    SoundRuleKind.StartAndEnd -> pairWith(plays, i, own)
+                    SoundRuleKind.UntilSound -> pairWith(plays, i, rule.endTemplateId?.let(bySound::get).orEmpty())
+                    SoundRuleKind.UntilNextOrMinutes -> untilNext(plays, i, rule.minutes ?: SoundBreakRule.MIN_MINUTES)
+                    SoundRuleKind.None -> null
+                }
+                if (paired == null) {
+                    unpaired += i
+                    continue
+                }
+                out += AdBreak(start.startMs, paired.endMs, template.category, BreakSource.SoundTemplate, paired.confidence, template.id, offer)
+                paired.endIndex?.let { endedABreak[it] = true }
                 coveredUntil = paired.endMs
-            } else {
-                val next = nextSound(usable, i) ?: continue
-                out += AdBreak(m.startMs, next.startMs, template.category, BreakSource.SoundTemplate, score(m), template.id, BreakOffer.NextChime)
             }
         }
-        return out
+        for (i in unpaired) {
+            if (endedABreak[i]) continue
+            val m = plays[i]
+            val template = byId.getValue(m.templateId)
+            val next = nextSound(plays, i) ?: continue
+            out += AdBreak(m.startMs, next.startMs, template.category, BreakSource.SoundTemplate, score(m), template.id, BreakOffer.NextChime)
+        }
+        return out.sortedWith(compareBy<AdBreak>({ it.startMs }, { it.endMs }, { it.templateId }))
+    }
+
+    /**
+     * [usable] (in time order) with each playing once: a match less than [AdBreaks.MIN_BREAK_MS] after its sound's
+     * previous match, kept or not, is the same playing found again (the scanner only keeps matches a sound's length
+     * apart), so a run of them is one.
+     */
+    private fun oncePerPlaying(usable: List<SoundMatch>): List<SoundMatch> {
+        val previous = HashMap<Long, Long>()
+        return usable.filter { m ->
+            val before = previous.put(m.templateId, m.startMs)
+            before == null || m.startMs - before >= AdBreaks.MIN_BREAK_MS
+        }
     }
 
     /** [template]'s rule as it can be used: its own end is "start and end"; an end the show doesn't have is no rule. */
@@ -133,38 +167,56 @@ object SoundBreaks {
 
     private fun score(m: SoundMatch) = m.score.coerceIn(0f, 1f)
 
-    /** The first match after [i] that [isEnd] accepts, at least 10 s on; null when it would make the break over 10 minutes. */
-    private inline fun pairWith(usable: List<SoundMatch>, i: Int, isEnd: (SoundMatch) -> Boolean): Pair? {
-        val start = usable[i]
-        for (j in i + 1 until usable.size) {
-            val m = usable[j]
-            if (m.startMs - start.startMs > AdBreaks.MAX_BREAK_MS) return null
-            if (m.startMs - start.startMs < AdBreaks.MIN_BREAK_MS || !isEnd(m)) continue
-            if (m.endMs - start.startMs > AdBreaks.MAX_BREAK_MS) return null
-            return Pair(m.endMs, minOf(score(start), score(m)))
+    /** The first index in [indices] (playings in time order) that starts at or after [fromMs], or [indices]'s size. */
+    private fun firstFrom(plays: List<SoundMatch>, indices: List<Int>, fromMs: Long): Int {
+        var low = 0
+        var high = indices.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (plays[indices[mid]].startMs < fromMs) low = mid + 1 else high = mid
         }
-        return null
+        return low
+    }
+
+    /** The first index of [plays] that starts at or after [fromMs], or [plays]'s size. */
+    private fun firstFrom(plays: List<SoundMatch>, fromMs: Long): Int {
+        var low = 0
+        var high = plays.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (plays[mid].startMs < fromMs) low = mid + 1 else high = mid
+        }
+        return low
+    }
+
+    /** The first of [ends] (playings of the end sound) at least 10 s after playing [i]; null when the break would pass 10 minutes. */
+    private fun pairWith(plays: List<SoundMatch>, i: Int, ends: List<Int>): Paired? {
+        val start = plays[i]
+        val at = firstFrom(plays, ends, start.startMs + AdBreaks.MIN_BREAK_MS)
+        if (at >= ends.size) return null
+        val j = ends[at]
+        val end = plays[j]
+        if (end.startMs - start.startMs > AdBreaks.MAX_BREAK_MS || end.endMs - start.startMs > AdBreaks.MAX_BREAK_MS) return null
+        return Paired(end.endMs, minOf(score(start), score(end)), j)
     }
 
     /** To the end of the next sound at least 10 s on, or [minutes] after the start, whichever is first. */
-    private fun untilNext(usable: List<SoundMatch>, i: Int, minutes: Int): Pair {
-        val start = usable[i]
+    private fun untilNext(plays: List<SoundMatch>, i: Int, minutes: Int): Paired {
+        val start = plays[i]
         val limit = start.startMs + minutes * 60_000L
-        val next = nextAfter(usable, i)
-        if (next == null || next.startMs >= limit) return Pair(limit, score(start))
-        return Pair(minOf(next.endMs, limit), minOf(score(start), score(next)))
+        val j = nextAfter(plays, i)
+        if (j == null || plays[j].startMs >= limit) return Paired(limit, score(start), null)
+        val next = plays[j]
+        return Paired(minOf(next.endMs, limit), minOf(score(start), score(next)), j)
     }
 
-    /** The show's next sound at least 10 s after match [i], whatever it is. */
-    private fun nextAfter(usable: List<SoundMatch>, i: Int): SoundMatch? {
-        val start = usable[i].startMs
-        for (j in i + 1 until usable.size) if (usable[j].startMs - start >= AdBreaks.MIN_BREAK_MS) return usable[j]
-        return null
-    }
+    /** The index of the show's next sound at least 10 s after playing [i], whatever it is. */
+    private fun nextAfter(plays: List<SoundMatch>, i: Int): Int? =
+        firstFrom(plays, plays[i].startMs + AdBreaks.MIN_BREAK_MS).takeIf { it < plays.size }
 
     /** [nextAfter], if it starts within 10 minutes: where "Skip to next chime" goes. */
-    private fun nextSound(usable: List<SoundMatch>, i: Int): SoundMatch? =
-        nextAfter(usable, i)?.takeIf { it.startMs - usable[i].startMs <= AdBreaks.MAX_BREAK_MS }
+    private fun nextSound(plays: List<SoundMatch>, i: Int): SoundMatch? =
+        nextAfter(plays, i)?.let(plays::get)?.takeIf { it.startMs - plays[i].startMs <= AdBreaks.MAX_BREAK_MS }
 }
 
 /** M2-S7: feed-supplied labels shown as plain one-line text (funding titles; sound names use it too). */

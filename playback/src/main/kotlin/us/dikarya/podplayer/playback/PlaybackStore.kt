@@ -192,7 +192,8 @@ interface PlaybackStore {
 
     /**
      * M2-S7: the breaks [id]'s sounds mark in its download on the phone ([us.dikarya.podplayer.core.model.SoundBreaks]),
-     * as its matches and its show's rules change. None while it streams or isn't searched yet.
+     * as its matches and its show's rules change. None while it isn't searched yet. The engine uses them only while that
+     * download is what plays, never over the stream (PR #37 review).
      */
     fun soundBreaks(id: Long): Flow<List<AdBreak>> = flowOf(emptyList())
 }

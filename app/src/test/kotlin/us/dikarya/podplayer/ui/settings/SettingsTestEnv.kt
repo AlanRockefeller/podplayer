@@ -27,7 +27,7 @@ class SettingsTestEnv(val root: File) {
 
     val deps = SettingsDeps(
         settings = browse.data.settings,
-        repositories = { browse.data.awaitRepositories() },
+        repositories = { browse.beforeRepositories(); browse.data.awaitRepositories() },
         library = browse.deps.library,
         setWifiOnly = { wifiOnly ->
             wifiOnlyChanges += wifiOnly

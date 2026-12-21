@@ -216,10 +216,12 @@ class RoomPlaybackStore(
         repos.logs.markAdSkipUndone(recordId)
         // M2-S7: an Undo of a sound's skip is a correction (once per skip): that sound's threshold rises.
         when (val result = repos.soundTemplates.correctSkip(recordId)) {
-            is CorrectionResult.Counted -> log(
-                "Ad skip $recordId undone: sound ${result.templateId} now needs ${result.threshold} (${result.corrections} corrections)" +
-                    if (result.switchedToButton) "; its breaks now wait for Skip ad" else "",
-            )
+            is CorrectionResult.Counted -> for (sound in listOf(result) + result.others) {
+                log(
+                    "Ad skip $recordId undone: sound ${sound.templateId} now needs ${sound.threshold} (${sound.corrections} corrections)" +
+                        if (sound.switchedToButton) "; its breaks now wait for Skip ad" else "",
+                )
+            }
             else -> Unit
         }
     }

@@ -12,7 +12,8 @@ a reviewer reads it to see what was really done.
 - M2-S4 (inbox on Home: dismiss, swipe, Dismiss all) done on branch `m2-s4-home-triage`; schema is v11.
 - M2-S5 (ad skipping: modes and publisher ad chapters) done on branch `m2-s5-ad-modes-chapters`; schema is v12.
 - M2-S6 (sound templates: capture and matching) done on branch `m2-s6-sound-templates`; schema is v13.
-- M2-S7 (sound templates: break rules and corrections, funding links) done on branch `m2-s7-break-rules`; schema is v14.
+- M2-S7 (sound templates: break rules and corrections, funding links) done on branch `m2-s7-break-rules`; schema is v15
+  (v15 from the PR #37 review fixes).
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
@@ -131,7 +132,9 @@ its code.
   - With "marks start and end", a missed end sound lets the next playing of the same sound within 10 minutes close
     the break, so up to 10 minutes of show can be skipped. Nothing in the audio tells an end from the next start; the
     10-minute cap bounds it, the skip is logged and undoable, and an Undo counts as a correction. "Starts; B ends" or
-    "next sound or N minutes" avoid it for shows that have them.
+    "next sound or N minutes" avoid it for shows that have them. Since the review fixes, an end chime found again within
+    10 s is the same playing and never starts a break of its own, and another sound's break no longer shifts which
+    playing of a sound is an end; a truly missed end still pairs as described.
   - Corrections are per sound, and a sound belongs to one show, so "that show's threshold for that template" is the
     sound's own threshold. They stay on this phone and travel only in backups.
   - The switch to the button keeps the raised threshold when the owner taps "Skip by itself again"; only the count
@@ -147,6 +150,32 @@ its code.
     waits for Skip ad and shows "needs a 75% match"; "Skip by itself again" turns auto-skipping back on.
   - An episode of a show with `podcast:funding` (many Podcasting 2.0 shows) lists its links under "Support this show";
     tapping one shows the host before the browser opens.
+- Review fixes (Codex and CodeRabbit on PR #37, 2026-12-21):
+  - `SoundBreaks.breaks` pairs each sound's rule on its own playings (a start inside that rule's own break belongs to
+    it) and leaves overlaps between sounds to `AdBreaks.spans`, which filters by category and puts Skip first. Before,
+    one global cutoff hid another sound's start but not its end, so that end could pair with a later start and skip
+    real show (Codex: 200 to 601.5 s); a switched-off or button-only pair could also hide a nested Skip pair. Playings
+    of a sound less than 10 s after its previous one (kept or not) are dropped before pairing, so a duplicate end chime
+    starts nothing. A playing that ended a break still offers no "Skip to next chime".
+  - Sound breaks count only while the scanned download plays: not over the stream after a download finishes mid-play,
+    nor after a file error falls back to the stream (different inserted ads). The plan cache includes the source; a
+    switch to the file inside a break plays that break (no jump), as with late chapters.
+  - The engine follows the sound breaks of every episode in the player, so a correction that removes the next episode's
+    pre-roll is known before it starts (the read-ahead stays).
+  - A span keeps the sounds that started or lengthened it (`AdSpan.templateIds`), so a chapter break a sound made longer
+    still names that sound; records store them all (schema v15: `ad_skips.templateIds`, ids joined by commas and read
+    back with limits) and a correction counts once against each (`CorrectionResult.Counted.others`). A sound lying
+    wholly inside the span changed nothing and isn't counted.
+  - `FeedRepository.funding` repairs and retries a row too big to read, as `feed()` does.
+  - A failed "Not an ad" says so in Settings › Logs and keeps the button for a retry. The show page's note says
+    "Corrected N times" (Undo and "Not an ad" both count).
+  - Tests: `SoundBreaksTest` (+3: sounds pair independently, duplicate end chimes, nested rules kept until categories
+    and offers), `AdBreaksTest` (+1, and the chapter-and-sound merge now keeps the sound), `SoundBreakSkipTest` (+4: a
+    stream never uses the download's breaks; a download finishing mid-stream adds them only once the file plays, without
+    a jump; a file error's fallback drops them; a removed next-episode pre-roll isn't skipped; the merged record names
+    the sound), `OversizedRowTest` (+1 funding), `SoundRulesRepositoryTest` (+2: several sounds corrected once each;
+    stored ids read with limits), `MigrationTest` (v14 check, a v15 seed), `SoundRulesUiTest` (+1 failed "Not an ad";
+    the note's wording). The fake store can deliver sound breaks a moment later, as Room does.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 - PR: #37.
@@ -3575,7 +3604,9 @@ Result:
   "CPU per hour of audio" on the Developer screen is known to leave room for a second decode during playback; one
   shared decode for loudness and sound matching if those numbers show the two decodes cost too much; "Mark ad sound"
   from a stream (a ranged fetch of the 10 s through the gated client); playing a saved sound back on its show page.
-- Break rules (M2-S7): corrections stay on this phone (M2-S10 sync has no place for them); with "marks start and end"
+- Break rules (M2-S7): the seek bar's bands still show sound breaks while the episode streams, where they are no
+  longer skipped or offered (PR #37 review fixes); the player screen would need the playing source to leave them out.
+  Corrections stay on this phone (M2-S10 sync has no place for them); with "marks start and end"
   a missed end can pair with the next start within 10 minutes (logged and undoable); the Skips log has no way to take a
   correction back (each counts once; "Skip by itself again" resets only the count); the log export doesn't list a
   skip's sound or correction yet.

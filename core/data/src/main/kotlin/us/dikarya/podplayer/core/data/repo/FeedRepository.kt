@@ -116,9 +116,12 @@ class FeedRepository internal constructor(private val db: PodDatabase, private v
 
     suspend fun get(id: Long): Feed? = db.feeds().get(id)?.toModel()
 
-    /** M2-S7: the show's funding links ([FundingLinks]), as they change; none for a show that isn't there. */
+    /**
+     * M2-S7: the show's funding links ([FundingLinks]), as they change; none for a show that isn't there. A row too big
+     * to read is repaired and read again, as in [feed] (PR #37 review: the episode page follows this with the episode).
+     */
     fun funding(id: Long): Flow<List<FundingLink>> =
-        db.feeds().observe(id).map { row -> FundingLinks.clean(FeedExtras.decode(row?.extrasJson).funding) }.distinctUntilChanged()
+        db.feeds().observe(id).map { row -> FundingLinks.clean(FeedExtras.decode(row?.extrasJson).funding) }.repairingReads(db).distinctUntilChanged()
 
     /**
      * Every address that names a subscribed show, by feed id: its current URL and the ones a 301/308 moved it from

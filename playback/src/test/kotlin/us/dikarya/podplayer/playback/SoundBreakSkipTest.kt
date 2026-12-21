@@ -7,11 +7,14 @@
 package us.dikarya.podplayer.playback
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.model.AdBreak
 import us.dikarya.podplayer.core.model.AdSkipConfig
@@ -25,11 +28,17 @@ import us.dikarya.podplayer.core.model.PositionCause
 
 /**
  * M2-S7: breaks from the owner's sounds in the player, on a real ExoPlayer with fake media and a clock only the test
- * moves ([manualClock]). How matches become breaks is SoundBreaksTest's; here the store hands over the breaks.
+ * moves ([manualClock]). How matches become breaks is SoundBreaksTest's; here the store hands over the breaks. Sound
+ * breaks are found in the download, so they apply only while that file plays (PR #37 review).
  */
 @RunWith(AndroidJUnit4::class)
 class SoundBreakSkipTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     private val h = Harness(clock = manualClock())
+
+    private fun file(name: String) = File(tmp.root, name).apply { writeText("audio") }
 
     @After
     fun tearDown() = h.release()
@@ -50,9 +59,9 @@ class SoundBreakSkipTest {
     private fun sound(startMs: Long, endMs: Long, offer: BreakOffer = BreakOffer.Skip, templateId: Long = 5) =
         AdBreak(startMs, endMs, BreakCategory.PaidAd, BreakSource.SoundTemplate, 0.9f, templateId, offer)
 
-    /** Episode 1 (20 min) with [breaks], in a show set to [mode]. */
+    /** Episode 1 (20 min, downloaded) with [breaks], in a show set to [mode]. */
     private fun episode(vararg breaks: AdBreak, mode: AdSkipMode = AdSkipMode.AutoSkip) {
-        h.store.add(1, durationMs = 1_200_000)
+        h.store.add(1, durationMs = 1_200_000, file = file("1.mp3"))
         h.store.setSoundBreaks(1, breaks.toList())
         h.store.setAdSkip(1, AdSkipConfig(mode))
         h.store.queue.value = listOf(1)
@@ -131,7 +140,7 @@ class SoundBreakSkipTest {
     @Test
     fun aSoundBreakAtTheStartOfTheNextEpisodeIsKnownBeforeItStarts() {
         h.store.add(1, durationMs = 20_000, feedId = 1)
-        h.store.add(2, durationMs = 1_200_000, feedId = 2)
+        h.store.add(2, durationMs = 1_200_000, feedId = 2, file = file("2.mp3"))
         h.store.setSoundBreaks(2, listOf(sound(0, 31_500)))
         h.store.setAdSkip(2, AdSkipConfig(AdSkipMode.AutoSkip))
         h.store.queue.value = listOf(1, 2)
@@ -169,7 +178,7 @@ class SoundBreakSkipTest {
 
     @Test
     fun chapterAndSoundBreaksSkipTogether() {
-        h.store.add(1, durationMs = 1_200_000)
+        h.store.add(1, durationMs = 1_200_000, file = file("1.mp3"))
         h.store.setChapters(1, listOf(Chapter(0, title = "Hello"), Chapter(300_000, title = "Sponsor"), Chapter(360_000, title = "Back")))
         h.store.setSoundBreaks(1, listOf(sound(355_000, 420_000)))
         h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
@@ -177,5 +186,90 @@ class SoundBreakSkipTest {
         h.engine.playEpisode(1, startAtMs = 298_000)
         playUntil(420_000)
         assertEquals("one jump over both", listOf(420_000L), adSkips(1).map { it.toMs })
+        // The sound made the skip longer, so its record names it: an Undo or "Not an ad" corrects it (PR #37 review).
+        assertEquals(5L, h.store.adSkipRecords.single().templateId)
+        assertEquals(listOf(5L), h.store.adSkipRecords.single().templateIds)
+    }
+
+    // --- Review of PR #37 ---
+
+    @Test
+    fun aStreamNeverUsesTheSoundBreaksOfItsDownload() {
+        // The stream can carry other inserted ads than the download the sounds were found in.
+        h.store.add(1, durationMs = 1_200_000)
+        h.store.setSoundBreaks(1, listOf(sound(300_000, 391_500)))
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 295_000)
+        playUntil(310_000)
+        assertNull("no Skip ad either", h.engine.adBreak.value)
+        playUntil(392_000)
+        assertTrue("played on: ${at()}", adSkips(1).isEmpty())
+    }
+
+    @Test
+    fun aDownloadThatFinishesWhileItsStreamPlaysAddsItsSoundBreaksOnlyOnceTheFilePlays() {
+        h.store.add(1, durationMs = 1_200_000)
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 280_000)
+        playUntil(285_000)
+        // The download finishes and is searched while the stream plays on (no switch mid-play).
+        h.store.add(1, durationMs = 1_200_000, file = file("1.mp3"))
+        h.store.setSoundBreaks(1, listOf(sound(300_000, 391_500), sound(600_000, 691_500)))
+        idle()
+        playUntil(310_000)
+        assertTrue("the stream plays on: ${at()}", adSkips(1).isEmpty())
+        assertNull(h.engine.adBreak.value)
+        // A pause switches to the file inside the first break: that break plays (no jump), with Skip ad.
+        h.engine.sessionPlayer.pause()
+        idle()
+        assertTrue(1L to true in h.sources.created)
+        h.engine.sessionPlayer.play()
+        idle()
+        playUntil(320_000)
+        assertTrue("no jump where the file took over: ${at()}", adSkips(1).isEmpty())
+        assertEquals(300_000L, h.engine.adBreak.value?.startMs)
+        // From the file, the next break is skipped by itself.
+        playUntil(691_500)
+        assertEquals(listOf(691_500L), adSkips(1).map { it.toMs })
+    }
+
+    @Test
+    fun aFileThatFailsFallsBackToTheStreamWithoutItsSoundBreaks() {
+        h.store.add(1, durationMs = 1_200_000, file = file("1.mp3"))
+        h.store.setSoundBreaks(1, listOf(sound(300_000, 391_500)))
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
+        h.sources.brokenFiles += 1L
+        h.start()
+        h.engine.playEpisode(1, startAtMs = 295_000)
+        idle()
+        idle()
+        h.advanceUntil { 1L to false in h.sources.created }
+        playUntil(392_000)
+        assertTrue(h.store.positionLog.any { it.cause == PositionCause.FallBackToStream })
+        assertTrue("the stream plays on: ${at()}", adSkips(1).isEmpty())
+    }
+
+    @Test
+    fun aCorrectionThatRemovesTheNextEpisodesPreRollIsFollowedBeforeItStarts() {
+        h.store.add(1, durationMs = 60_000, feedId = 1)
+        h.store.add(2, durationMs = 1_200_000, feedId = 2, file = file("2.mp3"))
+        h.store.setSoundBreaks(2, listOf(sound(0, 31_500)))
+        h.store.setAdSkip(2, AdSkipConfig(AdSkipMode.AutoSkip))
+        h.store.queue.value = listOf(1, 2)
+        h.store.soundBreaksLater = true
+        h.start()
+        h.engine.playEpisode(1)
+        // Past the 98% mark, whose queue change reads episode 2's breaks again.
+        playUntil(59_000)
+        idle()
+        // In episode 1's last second, an Undo elsewhere raises the sound's threshold: episode 2's pre-roll is gone.
+        h.store.setSoundBreaks(2, emptyList())
+        idle()
+        untilEpisode(2)
+        idle()
+        assertTrue("episode 2 plays its start: ${at()}", adSkips(2).isEmpty())
+        assertTrue(at() < 31_500)
     }
 }

@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -79,6 +78,8 @@ data class LogsUiState(
     val loading: Boolean = true,
     val entries: List<LogEntry> = emptyList(),
     val export: ExportState = ExportState.Idle,
+    /** The last "Not an ad" couldn't be counted (PR #37 review); the screen says so, and the button stays for a retry. */
+    val correctionFailed: Boolean = false,
 )
 
 /**
@@ -90,6 +91,7 @@ data class LogsUiState(
 class LogsViewModel(private val deps: SettingsDeps) : ViewModel() {
     private val tab = MutableStateFlow(LogTab.App)
     private val export = MutableStateFlow<ExportState>(ExportState.Idle)
+    private val correctionFailed = MutableStateFlow(false)
 
     private class Shown(val tab: LogTab, val loading: Boolean, val entries: List<LogEntry>)
 
@@ -97,25 +99,34 @@ class LogsViewModel(private val deps: SettingsDeps) : ViewModel() {
         entries(t).map { Shown(t, false, it) }.onStart { emit(Shown(t, true, emptyList())) }
     }
 
-    val state: StateFlow<LogsUiState> = combine(shown, export) { s, e -> LogsUiState(s.tab, s.loading, s.entries, e) }
+    val state: StateFlow<LogsUiState> = combine(shown, export, correctionFailed) { s, e, failed -> LogsUiState(s.tab, s.loading, s.entries, e, failed) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), LogsUiState())
 
     fun select(newTab: LogTab) = tab.update { newTab }
 
     /**
      * M2-S7: "Not an ad" on a sound's skip: counted once against that sound for its show (a closer match needed, and
-     * after a few the button instead of skipping by itself). Stays on the phone; travels only in backups.
+     * after a few the button instead of skipping by itself). Stays on the phone; travels only in backups. A failure is
+     * shown as a plain message ([LogsUiState.correctionFailed]); nothing was counted, so the button stays for a retry.
      */
     fun notAnAd(recordId: Long) {
+        correctionFailed.value = false
         viewModelScope.launch {
             try {
-                val repos = deps.library.first() ?: return@launch
+                val repos = deps.repositories()
+                if (repos == null) {
+                    deps.log.w(TAG, "Couldn't mark a skip as not an ad: the library isn't open")
+                    correctionFailed.value = true
+                    return@launch
+                }
                 val result = repos.soundTemplates.correctSkip(recordId)
                 deps.log.i(TAG, "Skip marked not an ad: ${result::class.simpleName}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                deps.log.w(TAG, "Couldn't mark a skip as not an ad", e)
+                // The class only: a message could quote stored text.
+                deps.log.w(TAG, "Couldn't mark a skip as not an ad (${e.javaClass.simpleName})")
+                correctionFailed.value = true
             }
         }
     }

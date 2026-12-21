@@ -13,6 +13,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import us.dikarya.podplayer.core.model.ChapterProblem
 import us.dikarya.podplayer.core.model.ChapterSource
+import us.dikarya.podplayer.core.model.DecodeProblem
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
@@ -192,7 +193,7 @@ data class PlaybackRecordEntity(
     val updatedAt: Long,
 )
 
-/** Per-show settings. Skip intro/outro and ad-skip settings join later (M2). */
+/** Per-show settings. Skip intro/outro and ad-skip settings join later (M2); loudness joined in M2-S2. */
 @Entity(
     tableName = "feed_settings",
     foreignKeys = [
@@ -208,6 +209,10 @@ data class FeedSettingsEntity(
      * published after this time are downloaded automatically.
      */
     val autoDownloadSince: Long? = null,
+    /** Loudness levelling off for this show (M2-S2, v9). */
+    @ColumnInfo(defaultValue = "0") val loudnessOff: Boolean = false,
+    /** Added to the levelling's gain, −6 to +6 dB (M2-S2, v9). */
+    @ColumnInfo(defaultValue = "0") val loudnessOffsetDb: Float = 0f,
 )
 
 /** Append-only history for M2 sync. Deleting the episode keeps the action (episodeId becomes null). */
@@ -342,3 +347,30 @@ data class ChapterSourceEntity(
         "ChapterSourceEntity(episodeId=$episodeId, source=$source, url=${url?.let(::redact)}, attemptAt=$attemptAt, " +
             "successAt=$successAt, problem=$problem, chosen=$chosen)"
 }
+
+/**
+ * The loudness measurement of a finished download (M2-S2, v9): one row per download, gone with it (the cascade from
+ * media_files). [completedAt] is the download it measured; a row whose value no longer matches media_files is stale
+ * (the episode was downloaded again) and is never used.
+ */
+@Entity(
+    tableName = "loudness",
+    foreignKeys = [
+        ForeignKey(entity = MediaFileEntity::class, parentColumns = ["episodeId"], childColumns = ["episodeId"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class LoudnessEntity(
+    @PrimaryKey val episodeId: Long,
+    val completedAt: Long,
+    val integratedLufs: Double?,
+    val samplePeak: Float?,
+    val channels: Int,
+    val sampleRate: Int,
+    val durationMs: Long,
+    val decodeMs: Long,
+    val peakHeapBytes: Long,
+    /** The platform codec's name (or "raw"), for the Developer screen. */
+    val decoder: String? = null,
+    val problem: DecodeProblem? = null,
+    val measuredAt: Long,
+)

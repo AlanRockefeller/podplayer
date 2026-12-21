@@ -275,6 +275,18 @@ class HostileBackupTest {
                 ),
             ),
         )
+        // M2-S2: an unknown decode problem would fail every read of the loudness table.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase(
+                    "INSERT OR IGNORE INTO media_files (episodeId, relativePath, state, bytesDownloaded, updatedAt) SELECT id, NULL, 'Complete', 0, 0 FROM episodes LIMIT 1",
+                    "INSERT INTO loudness (episodeId, completedAt, channels, sampleRate, durationMs, decodeMs, peakHeapBytes, problem, measuredAt) " +
+                        "SELECT episodeId, 0, 2, 44100, 0, 0, 0, 'Melted', 0 FROM media_files LIMIT 1",
+                ),
+            ),
+        )
         // Codex review (PR 3): an unknown position-log cause passed, and reading the log back then failed.
         refused(
             RestoreProblem.UnexpectedContent,

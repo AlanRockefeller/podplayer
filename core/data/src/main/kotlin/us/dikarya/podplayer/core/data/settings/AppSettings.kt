@@ -173,6 +173,16 @@ class AppSettings(private val store: DataStore<Preferences>) {
         store.edit { it[AUTO_DOWNLOAD_WIFI_ONLY] = wifiOnly }
     }
 
+    /**
+     * M2-S2: loudness levelling of downloaded episodes (Settings › Playback). On by default; it applies to an episode
+     * once its download is measured.
+     */
+    val levelLoudness: Flow<Boolean> = data.map { it.read<Boolean>(LEVEL_LOUDNESS) ?: true }.distinctUntilChanged()
+
+    suspend fun setLevelLoudness(on: Boolean) {
+        store.edit { it[LEVEL_LOUDNESS] = on }
+    }
+
     /** Background refresh intervals, normalized on read. */
     val refreshSchedule: Flow<RefreshSchedule> = data
         .map { prefs ->
@@ -346,6 +356,7 @@ class AppSettings(private val store: DataStore<Preferences>) {
         private val CLEAN_UP_PLAYED_DAYS = intPreferencesKey("clean_up_played_days")
         private val CLEAN_UP_UNPLAYED_DAYS = intPreferencesKey("clean_up_unplayed_days")
         private val KEEP_STARRED_DOWNLOADED = booleanPreferencesKey("keep_starred_downloaded")
+        private val LEVEL_LOUDNESS = booleanPreferencesKey("level_loudness")
 
         /**
          * Decimal gigabytes, the unit Android shows sizes in ("35 GB free"): a 10 GB limit reads "10 GB", not the

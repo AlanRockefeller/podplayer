@@ -1,0 +1,233 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+@file:OptIn(UnstableApi::class)
+
+package us.dikarya.podplayer.core.jobs.audio
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** The PCM a decoder handed over: [encoding] is one of Media3's `C.ENCODING_PCM_*`. */
+data class PcmFormat(val sampleRate: Int, val channels: Int, val encoding: Int)
+
+/**
+ * The seam between [PcmReader] and whatever turns compressed samples into PCM, so the part that can only be checked
+ * on a phone (the platform codec) is one small class. Calls come from one thread. Implementations throw nothing but
+ * [DecoderFailure] (and [OutOfMemoryError]).
+ */
+interface PcmDecoder {
+    /** For the Developer screen: the platform codec's name, or "raw". */
+    val name: String
+
+    /** Offers one compressed sample; false when the decoder has no room yet (drain, then offer it again). */
+    fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean
+
+    /** Ends the input; false when the decoder has no room yet. */
+    fun queueEndOfStream(): Boolean
+
+    /**
+     * Hands whatever PCM is ready to [out] (the buffer is only valid during the call). Returns [DRAINED_SOME] if
+     * anything came out, and [DRAINED_END] once the end of the stream came out.
+     */
+    fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int
+
+    fun release()
+
+    companion object {
+        const val DRAINED_SOME = 1
+        const val DRAINED_END = 2
+    }
+}
+
+/** Anything the decoder threw: the file's audio is broken or the codec failed. */
+class DecoderFailure(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** Makes the decoder for an audio track's format, or returns null when the phone has none for it. */
+fun interface PcmDecoders {
+    fun create(format: Format, maxInputBytes: Int): PcmDecoder?
+
+    companion object {
+        /** Raw PCM converted in Kotlin; everything else on the platform's codecs through Media3 (CLAUDE.md). */
+        val Platform = PcmDecoders { format, maxInputBytes ->
+            if (format.sampleMimeType == MimeTypes.AUDIO_RAW) RawPcmDecoder.create(format) else MediaCodecPcmDecoder.create(format, maxInputBytes)
+        }
+    }
+}
+
+/** WAV, AIFF and other raw PCM: no codec, the samples are already PCM in the track's encoding. */
+internal class RawPcmDecoder private constructor(private val format: PcmFormat) : PcmDecoder {
+    override val name = "raw"
+    private var pending: ByteArray? = null
+    private var pendingSize = 0
+    private var endQueued = false
+    private var ended = false
+
+    override fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean {
+        if (pending != null) return false
+        pending = data
+        pendingSize = size
+        return true
+    }
+
+    override fun queueEndOfStream(): Boolean {
+        endQueued = true
+        return true
+    }
+
+    override fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int {
+        var result = 0
+        pending?.let {
+            out(ByteBuffer.wrap(it, 0, pendingSize).order(ByteOrder.LITTLE_ENDIAN), format)
+            pending = null
+            result = PcmDecoder.DRAINED_SOME
+        }
+        if (endQueued && !ended) {
+            ended = true
+            result = result or PcmDecoder.DRAINED_END
+        }
+        return result
+    }
+
+    override fun release() = Unit
+
+    companion object {
+        fun create(format: Format): PcmDecoder? {
+            if (format.pcmEncoding !in PcmConverter.SUPPORTED) return null
+            return RawPcmDecoder(PcmFormat(format.sampleRate, format.channelCount, format.pcmEncoding))
+        }
+    }
+}
+
+/**
+ * A platform decoder (`MediaCodec`) through Media3's own classes: `MediaCodecUtil` picks it as ExoPlayer would and
+ * `SynchronousMediaCodecAdapter` drives it. On Android 10+ software codecs run in the system's media codec process,
+ * not in the app. The output format (channels, rate, encoding) is read from the codec, never assumed from the
+ * extractor, and may change mid-stream.
+ */
+internal class MediaCodecPcmDecoder private constructor(
+    override val name: String,
+    private val adapter: MediaCodecAdapter,
+) : PcmDecoder {
+    private val info = MediaCodec.BufferInfo()
+    private var format: PcmFormat? = null
+
+    override fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean = guard {
+        val index = adapter.dequeueInputBufferIndex()
+        if (index < 0) return@guard false
+        val buffer = adapter.getInputBuffer(index) ?: throw DecoderFailure("no input buffer")
+        buffer.clear()
+        if (size > buffer.remaining()) throw DecoderFailure("sample of $size bytes is larger than the codec's buffer")
+        buffer.put(data, 0, size)
+        adapter.queueInputBuffer(index, 0, size, timeUs, 0)
+        true
+    }
+
+    override fun queueEndOfStream(): Boolean = guard {
+        val index = adapter.dequeueInputBufferIndex()
+        if (index < 0) return@guard false
+        adapter.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        true
+    }
+
+    override fun drain(out: (ByteBuffer, PcmFormat) -> Unit): Int = guard {
+        var result = 0
+        var more = true
+        while (more) {
+            val index = adapter.dequeueOutputBufferIndex(info)
+            when {
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> format = readFormat(adapter.outputFormat)
+                index < 0 -> more = false
+                else -> {
+                    val ended = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                    if (info.size > 0) {
+                        val buffer = adapter.getOutputBuffer(index) ?: throw DecoderFailure("no output buffer")
+                        buffer.limit(info.offset + info.size)
+                        buffer.position(info.offset)
+                        val f = format ?: readFormat(adapter.outputFormat).also { format = it }
+                        try {
+                            out(buffer.slice().order(ByteOrder.LITTLE_ENDIAN), f)
+                        } finally {
+                            adapter.releaseOutputBuffer(index, false)
+                        }
+                        result = result or PcmDecoder.DRAINED_SOME
+                    } else {
+                        adapter.releaseOutputBuffer(index, false)
+                    }
+                    if (ended) {
+                        result = result or PcmDecoder.DRAINED_END
+                        more = false
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    override fun release() {
+        try {
+            adapter.release()
+        } catch (_: RuntimeException) {
+            // Already broken; nothing more to free.
+        }
+    }
+
+    private fun readFormat(mf: MediaFormat): PcmFormat {
+        val channels = MediaFormatUtil.getInteger(mf, MediaFormat.KEY_CHANNEL_COUNT, 0)
+        val rate = MediaFormatUtil.getInteger(mf, MediaFormat.KEY_SAMPLE_RATE, 0)
+        val encoding = MediaFormatUtil.getInteger(mf, MediaFormat.KEY_PCM_ENCODING, C.ENCODING_PCM_16BIT)
+        if (encoding !in PcmConverter.SUPPORTED) throw DecoderFailure("codec output encoding $encoding")
+        return PcmFormat(rate, channels, encoding)
+    }
+
+    /** Everything a codec throws (CodecException, IllegalStateException, ...) becomes a [DecoderFailure]. */
+    private inline fun <T> guard(block: () -> T): T = try {
+        block()
+    } catch (e: DecoderFailure) {
+        throw e
+    } catch (e: RuntimeException) {
+        throw DecoderFailure("codec failed: ${e.javaClass.simpleName}", e)
+    }
+
+    companion object {
+        fun create(format: Format, maxInputBytes: Int): PcmDecoder? {
+            val mime = format.sampleMimeType ?: return null
+            val info = try {
+                MediaCodecUtil.getDecoderInfos(mime, false, false).firstOrNull()
+            } catch (_: MediaCodecUtil.DecoderQueryException) {
+                null
+            } catch (_: RuntimeException) {
+                null
+            } ?: return null
+            val mediaFormat = try {
+                MediaFormatUtil.createMediaFormatFromFormat(format).apply { setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputBytes) }
+            } catch (e: RuntimeException) {
+                throw DecoderFailure("format refused", e)
+            }
+            val adapter = try {
+                SynchronousMediaCodecAdapter.Factory().createAdapter(
+                    MediaCodecAdapter.Configuration.createForAudioDecoding(info, mediaFormat, format, null, null),
+                )
+            } catch (e: java.io.IOException) {
+                throw DecoderFailure("codec didn't start", e)
+            } catch (e: RuntimeException) {
+                throw DecoderFailure("codec didn't start", e)
+            }
+            return MediaCodecPcmDecoder(info.name, adapter)
+        }
+    }
+}

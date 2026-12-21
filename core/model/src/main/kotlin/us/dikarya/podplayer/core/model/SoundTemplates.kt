@@ -25,6 +25,14 @@ data class SoundTemplate(
     /** The episode it was taken from and where in it, for the owner's reference (no link: the episode may go). */
     val sourceEpisodeId: Long?,
     val sourceStartMs: Long?,
+    /** M2-S7: how it marks breaks. */
+    val rule: SoundBreakRule = SoundBreakRule(),
+    /** M2-S7: the score a match needs, raised by corrections ([SoundCorrections]). */
+    val threshold: Float = SoundTemplateRules.MATCH_THRESHOLD,
+    /** M2-S7: how many skips of its breaks were corrected since it last skipped by itself. */
+    val corrections: Int = 0,
+    /** M2-S7: since when its breaks wait for "Skip ad" (corrected too often), or null. */
+    val buttonOnlySince: Long? = null,
 )
 
 /** A sound being saved: [pcm] is 16 kHz mono, -1..1, already trimmed to 1 to 4 s. */
@@ -148,27 +156,7 @@ object SoundTemplateRules {
     }
 
     /** Control characters out, runs of white space as one space, at most [MAX_NAME_CHARS] characters; blank is null. */
-    fun cleanName(raw: String?): String? {
-        if (raw == null) return null
-        val spaced = StringBuilder()
-        var i = 0
-        while (i < raw.length) {
-            val cp = raw.codePointAt(i)
-            i += Character.charCount(cp)
-            val type = Character.getType(cp)
-            when {
-                Character.isWhitespace(cp) || Character.isSpaceChar(cp) -> spaced.append(' ')
-                type == Character.CONTROL.toInt() || type == Character.FORMAT.toInt() || type == Character.UNASSIGNED.toInt() ||
-                    type == Character.PRIVATE_USE.toInt() || type == Character.SURROGATE.toInt() -> Unit
-                else -> spaced.appendCodePoint(cp)
-            }
-        }
-        val collapsed = spaced.trim().replace(SPACES, " ")
-        val end = if (collapsed.codePointCount(0, collapsed.length) > MAX_NAME_CHARS) collapsed.offsetByCodePoints(0, MAX_NAME_CHARS) else collapsed.length
-        return collapsed.substring(0, end).trimEnd().takeIf { it.isNotEmpty() }
-    }
-
-    private val SPACES = Regex(" {2,}")
+    fun cleanName(raw: String?): String? = CleanText.label(raw, MAX_NAME_CHARS)
 }
 
 /** A sound's PCM as stored: 16-bit little-endian mono at [SoundTemplateRules.SAMPLE_RATE]. */

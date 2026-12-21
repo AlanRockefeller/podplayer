@@ -8,6 +8,9 @@ package us.dikarya.podplayer.ui.player
 
 import android.app.Application
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -20,12 +23,19 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import us.dikarya.podplayer.core.data.repo.AddSoundResult
+import us.dikarya.podplayer.core.data.repo.SoundScanOutcome
 import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.ChapterSource
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.MediaFile
+import us.dikarya.podplayer.core.model.NewSoundTemplate
+import us.dikarya.podplayer.core.model.SoundBreakRule
+import us.dikarya.podplayer.core.model.SoundMatch
+import us.dikarya.podplayer.core.model.SoundRuleKind
 import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
@@ -41,13 +51,31 @@ class PlayerViewModelTest {
 
     private val env by lazy { BrowseTestEnv(tmp.root) }
 
+    /**
+     * The view models made here, cleared before the library closes: one still sharing its state (for 5 s after the last
+     * watcher) would otherwise read the closed database, and the next Compose test would fail on that (a CI flake).
+     */
+    private val viewModels = ViewModelStore()
+    private var made = 0
+
+    private fun <T : ViewModel> held(vm: T): T {
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <V : ViewModel> create(modelClass: Class<V>): V = vm as V
+        }
+        return ViewModelProvider(viewModels, factory)["vm${made++}", vm.javaClass]
+    }
+
     @After
-    fun tearDown() = env.close()
+    fun tearDown() {
+        viewModels.clear()
+        env.close()
+    }
 
     private fun playing(): Pair<Long, PlayerViewModel> {
         val feed = env.show("Alpha", episodes = 2)
         val episode = env.episodeIds(feed).first()
-        val vm = PlayerViewModel(env.deps)
+        val vm = held(PlayerViewModel(env.deps))
         env.playback.playEpisode(episode)
         awaitState(vm.state) { it.episodeId == episode && it.item != null }
         return episode to vm
@@ -99,7 +127,7 @@ class PlayerViewModelTest {
     fun aChapterTapNamesTheEpisodeItsRowsCameFrom() = runBlocking {
         val feed = env.show("Beta", episodes = 2)
         val (first, second) = env.episodeIds(feed)
-        val vm = PlayerViewModel(env.deps)
+        val vm = held(PlayerViewModel(env.deps))
         env.playback.playEpisode(first)
         env.repos.chapters.saveChapters(
             first,
@@ -163,7 +191,7 @@ class PlayerViewModelTest {
     @Test
     fun withNothingLoadedThePlayerSaysSo() {
         env.show("Alpha")
-        val vm = PlayerViewModel(env.deps)
+        val vm = held(PlayerViewModel(env.deps))
         val state = awaitState(vm.state) { !it.loading }
         assertNull(state.episodeId)
     }
@@ -247,7 +275,7 @@ class PlayerViewModelTest {
     @Test
     fun anEpisodeThatStoppedOnAnErrorShowsPlay() {
         val (episode, vm) = playing()
-        val mini = MiniPlayerViewModel(env.deps)
+        val mini = held(MiniPlayerViewModel(env.deps))
         awaitState(mini.state) { it?.playing == true }
         env.playback.state.value = env.playback.state.value.copy(failed = true, isPlaying = false)
         val state = awaitState(vm.state) { it.failed }
@@ -348,5 +376,75 @@ class PlayerViewModelTest {
         assertEquals(listOf(episode), env.repos.queue.entries().first().map { it.episodeId })
         vm.actions.download(episode)
         eventually { "download $episode" in env.downloads.calls }
+    }
+
+    /**
+     * M2-S7: the seek bar bands sound breaks too (from the download's matches and the show's rules, by the same plan as
+     * the session's); an unpaired sound's "Skip to next chime" is a guess, so it gets no band.
+     */
+    @Test
+    fun soundBreaksAreBandedButNextChimeOffersAreNot() = runBlocking {
+        val (episode, vm) = playing()
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 10_000, durationMs = 1_800_000, playingDownloadOf = episode)
+        storeBellAndGong(episode)
+        val banded = awaitState(vm.state) { it.adBands.isNotEmpty() }
+        assertEquals(listOf(300_000L to 391_500L), banded.adBands.map { it.startMs to it.endMs })
+        assertEquals(listOf(BreakOffer.Skip), banded.adBands.map { it.offer })
+    }
+
+    /**
+     * Codex review of PR #37: sound breaks were found in the download, and the session plans them only while that file
+     * plays. While the stream plays (a download that finished mid-stream, or a file error's fallback), the seek bar
+     * draws no sound band either: its ads can sit elsewhere. Chapter breaks are banded whatever plays.
+     */
+    @Test
+    fun soundBreaksAreBandedOnlyWhileTheSessionPlaysTheDownload() = runBlocking {
+        val (episode, vm) = playing()
+        env.repos.chapters.saveChapters(
+            episode,
+            ChapterSource.Feed,
+            listOf(Chapter(0, title = "Show"), Chapter(1_200_000, title = "Sponsor"), Chapter(1_290_000, title = "Show")),
+            url = "https://show.example.com/c.json",
+        )
+        storeBellAndGong(episode)
+        val chapterOnly = listOf(1_200_000L to 1_290_000L)
+        val both = listOf(300_000L to 391_500L, 1_200_000L to 1_290_000L)
+        fun bandsWhile(playingDownloadOf: Long?, positionMs: Long): List<Pair<Long, Long>> {
+            env.playback.state.value = env.playback.state.value.copy(positionMs = positionMs, durationMs = 1_800_000, playingDownloadOf = playingDownloadOf)
+            return awaitState(vm.state) { it.positionMs == positionMs }.adBands.map { it.startMs to it.endMs }
+        }
+
+        // The download plays: its sound break is banded with the chapter break (and the library has read both).
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 10_000, durationMs = 1_800_000, playingDownloadOf = episode)
+        assertEquals(both, awaitState(vm.state) { it.adBands.size == 2 }.adBands.map { it.startMs to it.endMs })
+
+        // A file error falls back to the stream (or the download finished while the stream played): chapter band only.
+        assertEquals("the stream plays", chapterOnly, bandsWhile(playingDownloadOf = null, positionMs = 20_000))
+
+        // The session switches to the file: the sound break is banded again.
+        assertEquals(both, bandsWhile(playingDownloadOf = episode, positionMs = 30_000))
+
+        // Another episode's file (the session moved on before this screen did) doesn't count for this one.
+        assertEquals(chapterOnly, bandsWhile(playingDownloadOf = episode + 1_000, positionMs = 40_000))
+    }
+
+    /** A finished download of [episode] with Bell (start and end: one break at 300 s) and Gong (no rule) matched in it. */
+    private suspend fun storeBellAndGong(episode: Long) {
+        val feed = env.repos.episodes.get(episode)!!.feedId
+        env.repos.media.upsert(MediaFile(episode, "media/$episode/a.mp3", DownloadState.Downloading, 0, null, null, null))
+        env.repos.media.markComplete(episode, 1_000, 1_800_000, "audio/mpeg", 10)
+        val pcm = FloatArray(24_000) { (it % 30) / 30f }
+        val bell = (env.repos.soundTemplates.add(NewSoundTemplate(feed, BreakCategory.PaidAd, "Bell", pcm, null, null)) as AddSoundResult.Added).id
+        val gong = (env.repos.soundTemplates.add(NewSoundTemplate(feed, BreakCategory.PaidAd, "Gong", pcm, null, null)) as AddSoundResult.Added).id
+        env.repos.soundTemplates.setRule(bell, SoundBreakRule(SoundRuleKind.StartAndEnd))
+        val job = env.repos.soundTemplates.pendingScans().single()
+        env.repos.soundTemplates.storeScan(
+            job,
+            listOf(
+                SoundScanOutcome(bell, listOf(SoundMatch(episode, bell, 300_000, 301_500, 0.9f), SoundMatch(episode, bell, 390_000, 391_500, 0.9f)), 1_800_000, 1, null),
+                SoundScanOutcome(gong, listOf(SoundMatch(episode, gong, 900_000, 901_500, 0.9f), SoundMatch(episode, gong, 1_000_000, 1_001_500, 0.9f)), 1_800_000, 1, null),
+            ),
+        )
+        env.deps.settings.setAdSkipDefaultMode(AdSkipMode.AutoSkip)
     }
 }

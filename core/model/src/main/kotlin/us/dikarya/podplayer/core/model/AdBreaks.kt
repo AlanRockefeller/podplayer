@@ -33,8 +33,25 @@ enum class BreakSource {
 }
 
 /**
- * One break in one episode, from [startMs] to [endMs]. [confidence] is 1 for a publisher's own label; sound templates
- * (M2-S6) will give their match score.
+ * M2-S7: what the player does with a break. Stored nowhere; derived from the break's source and its sound's state.
+ */
+enum class BreakOffer {
+    /** Skipped by itself in Auto-skip mode; "Skip ad" in Skip button mode. */
+    Skip,
+
+    /** "Skip ad" in either mode, never skipped by itself: a sound the owner kept undoing (M2-S7). */
+    ButtonOnly,
+
+    /**
+     * "Skip to next chime" in either mode, never skipped by itself: a sound with no rule or no end found, from where it
+     * played to where the show's next sound starts (M2-S7).
+     */
+    NextChime,
+}
+
+/**
+ * One break in one episode, from [startMs] to [endMs]. [confidence] is 1 for a publisher's own label; a sound break
+ * gives its weaker match score. [templateId] is the sound that started it (M2-S7), for corrections.
  */
 data class AdBreak(
     val startMs: Long,
@@ -42,6 +59,8 @@ data class AdBreak(
     val category: BreakCategory,
     val source: BreakSource,
     val confidence: Float = 1f,
+    val templateId: Long? = null,
+    val offer: BreakOffer = BreakOffer.Skip,
 ) {
     val lengthMs: Long get() = endMs - startMs
 }
@@ -85,10 +104,20 @@ data class AdSkipConfig(
 )
 
 /**
- * Breaks skipped as one, from [startMs] (inclusive) to [endMs] (exclusive): adjacent or overlapping breaks, never
- * more than [AdBreaks.MAX_BREAK_MS] together. [category] and [source] are the first break's.
+ * Breaks skipped as one, from [startMs] (inclusive) to [endMs] (exclusive): adjacent or overlapping breaks of the same
+ * [offer], never more than [AdBreaks.MAX_BREAK_MS] together. [category] and [source] are the first break's.
+ * [templateIds] are the sounds whose breaks started or lengthened it (PR #37 review: a chapter break that a sound made
+ * longer still names that sound, so an Undo corrects it); [templateId] is the first of them.
  */
-data class AdSpan(val startMs: Long, val endMs: Long, val category: BreakCategory, val source: BreakSource) {
+data class AdSpan(
+    val startMs: Long,
+    val endMs: Long,
+    val category: BreakCategory,
+    val source: BreakSource,
+    val templateId: Long? = null,
+    val offer: BreakOffer = BreakOffer.Skip,
+    val templateIds: List<Long> = listOfNotNull(templateId),
+) {
     val lengthMs: Long get() = endMs - startMs
 
     operator fun contains(positionMs: Long): Boolean = positionMs >= startMs && positionMs < endMs
@@ -109,7 +138,16 @@ data class AdSkipRecord(
     val trigger: AdSkipTrigger,
     /** When the owner undid it, or null. */
     val undoneAt: Long? = null,
-)
+    /** M2-S7: the sound that started the break (sound breaks only), or the first of [templateIds]. */
+    val templateId: Long? = null,
+    /** M2-S7: when it counted as a correction of its sound (an Undo or "Not an ad"), or null. */
+    val correctedAt: Long? = null,
+    /** PR #37 review: every sound whose break this skip covered ([AdSpan.templateIds]); a correction counts once for each. */
+    val templateIds: List<Long> = emptyList(),
+) {
+    /** The sounds a correction of this skip counts against: [templateId] and [templateIds], each once. */
+    val sounds: List<Long> get() = (listOfNotNull(templateId) + templateIds).distinct()
+}
 
 /**
  * Layer 1's word list (M2-S5): a chapter title marks a break only when the whole title is an ad phrase, starts with one
@@ -274,30 +312,87 @@ object AdBreaks {
     /**
      * The breaks of switched-on [categories], merged where they touch or overlap while the span stays within
      * [MAX_BREAK_MS]; a break that would pass it starts the next span where this one ends (dropped if less than
-     * [MIN_BREAK_MS] is left).
+     * [MIN_BREAK_MS] is left). M2-S7: breaks merge only with breaks of the same [BreakOffer]. Skipped breaks come
+     * first; a button-only span loses what they cover, and a next-chime span what any other span covers, so nothing
+     * the owner didn't choose is ever skipped by itself. Pieces under [MIN_BREAK_MS] are dropped.
      */
     fun spans(breaks: List<AdBreak>, categories: Set<BreakCategory>): List<AdSpan> {
+        val on = breaks.filter { it.category in categories }
+        val skipped = merged(on.filter { it.offer == BreakOffer.Skip })
+        val buttons = merged(on.filter { it.offer == BreakOffer.ButtonOnly }).flatMap { minus(it, skipped) }
+        val taken = (skipped + buttons).sortedBy { it.startMs }
+        val chimes = ArrayList<AdSpan>()
+        for (b in on.filter { it.offer == BreakOffer.NextChime }.sortedBy { it.startMs }) {
+            chimes += minus(b.toSpan(), taken + chimes)
+        }
+        return (taken + chimes).sortedBy { it.startMs }
+    }
+
+    private fun AdBreak.toSpan() = AdSpan(startMs, endMs, category, source, templateId, offer)
+
+    /** [span] made longer by [b] (its end, up to [endMs]): b's sound, if any, is named in it too. */
+    private fun lengthened(span: AdSpan, b: AdBreak, endMs: Long): AdSpan {
+        val ids = (span.templateIds + listOfNotNull(b.templateId)).distinct()
+        return span.copy(endMs = endMs, templateId = span.templateId ?: ids.firstOrNull(), templateIds = ids)
+    }
+
+    /** What is left of [span] outside [covering], in pieces of at least [MIN_BREAK_MS]. */
+    private fun minus(span: AdSpan, covering: List<AdSpan>): List<AdSpan> {
+        var pieces = listOf(span)
+        for (c in covering) {
+            if (c.endMs <= span.startMs || c.startMs >= span.endMs) continue
+            pieces = pieces.flatMap { p ->
+                if (c.endMs <= p.startMs || c.startMs >= p.endMs) {
+                    listOf(p)
+                } else {
+                    listOfNotNull(
+                        p.copy(endMs = c.startMs).takeIf { c.startMs > p.startMs },
+                        p.copy(startMs = c.endMs).takeIf { c.endMs < p.endMs },
+                    )
+                }
+            }
+        }
+        return pieces.filter { it.lengthMs >= MIN_BREAK_MS }
+    }
+
+    /** M2-S5's merge, for breaks of one offer. */
+    private fun merged(breaks: List<AdBreak>): List<AdSpan> {
         val out = ArrayList<AdSpan>()
-        for (b in breaks.filter { it.category in categories }.sortedBy { it.startMs }) {
+        for (b in breaks.sortedBy { it.startMs }) {
             val last = out.lastOrNull()
             if (last == null || b.startMs > last.endMs) {
-                out += AdSpan(b.startMs, b.endMs, b.category, b.source)
+                out += b.toSpan()
                 continue
             }
             if (b.endMs <= last.endMs) continue
             if (b.endMs - last.startMs <= MAX_BREAK_MS) {
-                out[out.size - 1] = last.copy(endMs = b.endMs)
+                out[out.size - 1] = lengthened(last, b, b.endMs)
             } else if (b.endMs - last.endMs >= MIN_BREAK_MS) {
-                out += AdSpan(last.endMs, b.endMs, b.category, b.source)
+                out += AdSpan(last.endMs, b.endMs, b.category, b.source, b.templateId, b.offer)
             }
         }
         return out
     }
 
     /** The spans the player uses for [chapters] under [config]: none when the mode is Off or past [MAX_PLANNED_CHAPTERS]. */
-    fun plan(chapters: List<Chapter>, lengthMs: Long?, config: AdSkipConfig): List<AdSpan> {
-        if (config.mode == AdSkipMode.Off || chapters.isEmpty() || chapters.size > MAX_PLANNED_CHAPTERS) return emptyList()
-        return spans(fromChapters(chapters, lengthMs), config.categories)
+    fun plan(chapters: List<Chapter>, lengthMs: Long?, config: AdSkipConfig): List<AdSpan> = plan(chapters, emptyList(), lengthMs, config)
+
+    /**
+     * M2-S7: the spans for [chapters] and the episode's [soundBreaks] ([SoundBreaks.breaks]) under [config]. Sound
+     * breaks are held to the episode's length (dropped when less than [MIN_BREAK_MS] is left); chapters past
+     * [MAX_PLANNED_CHAPTERS] plan nothing of their own, but the sound breaks still count. Nothing when the mode is Off.
+     */
+    fun plan(chapters: List<Chapter>, soundBreaks: List<AdBreak>, lengthMs: Long?, config: AdSkipConfig): List<AdSpan> {
+        if (config.mode == AdSkipMode.Off) return emptyList()
+        val fromChapters = if (chapters.isEmpty() || chapters.size > MAX_PLANNED_CHAPTERS) emptyList() else fromChapters(chapters, lengthMs)
+        val length = lengthMs?.takeIf { it > 0 }
+        val sounds = soundBreaks.mapNotNull { b ->
+            val end = if (length != null) minOf(b.endMs, length) else b.endMs
+            val fits = b.startMs >= 0 && (length == null || b.startMs < length) && end - b.startMs in MIN_BREAK_MS..MAX_BREAK_MS
+            if (fits) b.copy(endMs = end) else null
+        }
+        if (fromChapters.isEmpty() && sounds.isEmpty()) return emptyList()
+        return spans(fromChapters + sounds, config.categories)
     }
 
     /** The span [positionMs] is in, if any. */

@@ -36,6 +36,7 @@ import us.dikarya.podplayer.core.model.AdSkipMode
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundBreakRule
 import us.dikarya.podplayer.core.model.SoundTemplate
 import us.dikarya.podplayer.playback.PlaybackUiState
 import us.dikarya.podplayer.ui.browse.BrowseDeps
@@ -210,6 +211,16 @@ class ShowViewModel(private val deps: BrowseDeps, private val feedId: Long) : Vi
     /** M2-S6: forgets a sound and what was found with it. */
     fun deleteSound(id: Long) {
         actions.writes.launch(viewModelScope, "Delete sound") { deps.repositories()?.soundTemplates?.delete(id) }
+    }
+
+    /** M2-S7: a sound's break rule (the repository refuses an end sound of another show and minutes outside 1 to 10). */
+    fun setSoundRule(id: Long, rule: SoundBreakRule) {
+        actions.writes.launch(viewModelScope, "Set sound rule") { deps.repositories()?.soundTemplates?.setRule(id, rule) }
+    }
+
+    /** M2-S7: a sound switched to the button (corrected too often) skips by itself again. */
+    fun skipSoundByItselfAgain(id: Long) {
+        actions.writes.launch(viewModelScope, "Sound skips again") { deps.repositories()?.soundTemplates?.skipByItselfAgain(id) }
     }
 
     fun refresh() = deps.refresh(feedId)

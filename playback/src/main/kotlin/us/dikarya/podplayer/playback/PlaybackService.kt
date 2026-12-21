@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import us.dikarya.podplayer.core.imagesandbox.ArtworkBitmaps
 import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakOffer
 
 /** What the app hands the playback service. The Application implements [PlaybackHost]. */
 class PlaybackDependencies(
@@ -82,11 +83,12 @@ class PlaybackService : MediaLibraryService() {
         val bufferStats = BufferStatsReporter(player, meter).also { it.start(scope) }
         // One bundle holds every extra: setSessionExtras replaces the whole set.
         scope.launch {
-            combine(engine.sleepTimer, bufferStats.stats, engine.skipNotice, engine.adBreak) { sleep, stats, skip, ad ->
+            combine(engine.sleepTimer, bufferStats.stats, engine.skipNotice, engine.adBreak, engine.playingDownloadOf) { sleep, stats, skip, ad, download ->
                 sleepExtras(sleep).apply {
                     stats?.let { putAll(it.toBundle()) }
                     putAll(skipExtras(skip))
                     putAll(adBreakExtras(ad))
+                    putAll(playingDownloadExtras(download))
                 }
             }.collect { session.setSessionExtras(it) }
         }
@@ -134,12 +136,16 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_AD_END = "ad_end_ms"
         const val EXTRA_AD_CATEGORY = "ad_category"
 
+        /** M2-S7: how the break is offered ([BreakOffer] by name); missing or unknown: Skip ad. */
+        const val EXTRA_AD_OFFER = "ad_offer"
+
         fun adBreakExtras(notice: AdBreakNotice?): Bundle = Bundle().apply {
             putLong(EXTRA_AD_EPISODE, notice?.episodeId ?: -1)
             if (notice == null) return@apply
             putLong(EXTRA_AD_START, notice.startMs)
             putLong(EXTRA_AD_END, notice.endMs)
             putString(EXTRA_AD_CATEGORY, notice.category.name)
+            putString(EXTRA_AD_OFFER, notice.offer.name)
         }
 
         /** The break in [extras], or null when there is none or it doesn't make sense. */
@@ -150,8 +156,17 @@ class PlaybackService : MediaLibraryService() {
             val end = extras.getLong(EXTRA_AD_END, -1)
             val category = BreakCategory.entries.firstOrNull { it.name == extras.getString(EXTRA_AD_CATEGORY) } ?: return null
             if (start < 0 || end <= start) return null
-            return AdBreakNotice(episode, start, end, category)
+            val offer = BreakOffer.entries.firstOrNull { it.name == extras.getString(EXTRA_AD_OFFER) } ?: BreakOffer.Skip
+            return AdBreakNotice(episode, start, end, category, offer)
         }
+
+        /** PR #37 review: the episode whose download plays ([PlaybackEngine.playingDownloadOf]); -1 while streaming. */
+        const val EXTRA_PLAYING_DOWNLOAD = "playing_download"
+
+        fun playingDownloadExtras(episodeId: Long?): Bundle = Bundle().apply { putLong(EXTRA_PLAYING_DOWNLOAD, episodeId ?: -1) }
+
+        /** The episode in [extras] whose download plays, or null when it streams (or the extras hold none). */
+        fun playingDownloadFrom(extras: Bundle): Long? = extras.getLong(EXTRA_PLAYING_DOWNLOAD, -1).takeIf { it >= 0 }
 
         /** The skip offer, for our screens, as session extras. */
         fun skipExtras(offer: SkipOffer?): Bundle = Bundle().apply {

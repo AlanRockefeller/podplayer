@@ -49,6 +49,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import us.dikarya.podplayer.R
 import us.dikarya.podplayer.core.feed.notes.RichStyle
 import us.dikarya.podplayer.core.model.DownloadState
+import us.dikarya.podplayer.core.model.FundingLink
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.contentDescription
 import us.dikarya.podplayer.ui.artwork.Artwork
 import androidx.compose.foundation.layout.Box
 import us.dikarya.podplayer.ui.browse.ArtworkBeside
@@ -113,6 +116,7 @@ fun EpisodeScreen(viewModel: EpisodeViewModel, onOpenShow: (Long) -> Unit) {
             if (!state.online && !item.downloaded) {
                 Text(stringResource(R.string.episode_offline_stream), style = MaterialTheme.typography.bodySmall, color = colors.warning)
             }
+            if (state.funding.isNotEmpty()) Funding(state.funding) { link = it }
             HorizontalDivider()
             when (val notes = state.notes) {
                 NotesState.Loading -> CircularProgressIndicator()
@@ -148,6 +152,32 @@ private fun EpisodeTitle(title: String) {
         if (cut || expanded) {
             TextButton(onClick = { expanded = !expanded }) {
                 Text(stringResource(if (expanded) R.string.show_less else R.string.show_more))
+            }
+        }
+    }
+}
+
+/**
+ * M2-S7: the show's funding links (`podcast:funding`). From the feed, so cleaned like any link: http/https only, the
+ * title cleaned and capped, and the host shown; tapping asks before the browser opens (SPEC §5).
+ */
+@Composable
+private fun Funding(links: List<FundingLink>, onOpen: (RichStyle.Link) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.episode_funding), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        links.forEach { funding ->
+            val label = funding.title ?: funding.host
+            val description = stringResource(R.string.episode_funding_link_description, label, funding.host)
+            TextButton(
+                onClick = { onOpen(RichStyle.Link(funding.url, funding.host)) },
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
+            ) {
+                Column {
+                    Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (funding.title != null) {
+                        Text(funding.host, style = MaterialTheme.typography.bodySmall, color = PodplayerTheme.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }

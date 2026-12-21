@@ -40,6 +40,7 @@ import us.dikarya.podplayer.core.model.PositionChange
 import us.dikarya.podplayer.core.model.QueueEntry
 import us.dikarya.podplayer.core.model.ShowLoudness
 import us.dikarya.podplayer.core.model.ShowSkips
+import us.dikarya.podplayer.core.model.SoundTemplateRules
 import us.dikarya.podplayer.core.model.assertInvariant
 import us.dikarya.podplayer.core.net.Validators
 import us.dikarya.podplayer.core.net.scrubUrls
@@ -524,12 +525,18 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
     }
 
     /**
-     * M2-S5: one ad skip, for Settings › Logs. [AdSkipRecord.at] and [AdSkipRecord.undoneAt] are ignored: the row
-     * gets this clock's time and starts not undone. Returns the row's id, for [markAdSkipUndone].
+     * M2-S5: one ad skip, for Settings › Logs. [AdSkipRecord.at], [AdSkipRecord.undoneAt] and [AdSkipRecord.correctedAt]
+     * are ignored: the row gets this clock's time and starts not undone and not counted. M2-S7: it keeps its sound, and
+     * every sound it covered (PR #37 review). Returns the row's id, for [markAdSkipUndone].
      */
     suspend fun addAdSkip(skip: AdSkipRecord): Long = db.withTransaction {
+        val sounds = skip.sounds
         val id = db.logs().insertAdSkip(
-            AdSkipEntity(0, skip.episodeId, clock(), skip.startMs, skip.endMs, skip.category, skip.source, skip.trigger, null),
+            AdSkipEntity(
+                0, skip.episodeId, clock(), skip.startMs, skip.endMs, skip.category, skip.source, skip.trigger, null,
+                templateId = sounds.firstOrNull(),
+                templateIds = SoundIds.encode(sounds),
+            ),
         )
         db.logs().trimAdSkips(KEEP_ROWS)
         id
@@ -542,7 +549,12 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
 
     /** The ad skips, newest first. */
     fun adSkips(limit: Int): Flow<List<AdSkipRecord>> = db.logs().observeAdSkips(limit).map { rows ->
-        rows.map { AdSkipRecord(it.id, it.episodeId, it.at, it.startMs, it.endMs, it.category, it.source, it.skippedBy, it.undoneAt) }
+        rows.map {
+            AdSkipRecord(
+                it.id, it.episodeId, it.at, it.startMs, it.endMs, it.category, it.source, it.skippedBy, it.undoneAt, it.templateId, it.correctedAt,
+                templateIds = SoundIds.decode(it.templateIds),
+            )
+        }
     }
 
     private fun clean(message: String?): String? = message?.let { scrubUrls(it).take(MAX_MESSAGE) }
@@ -553,5 +565,25 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
 
         /** Several long listening sessions' worth of seeks, skips and transitions. */
         const val KEEP_POSITION_ROWS = 2_000
+    }
+}
+
+/**
+ * PR #37 review: the sounds an ad skip covered, stored as ids joined by commas (`ad_skips.templateIds`). Read back
+ * with limits, since a restored backup can hold anything there: at most [SoundTemplateRules.MAX_TEMPLATES_PER_SHOW]
+ * ids, each a positive number; anything else is left out.
+ */
+internal object SoundIds {
+    private const val MAX_DIGITS = 19
+
+    fun encode(ids: List<Long>): String? = ids.distinct().takeIf { it.isNotEmpty() }?.joinToString(",")
+
+    fun decode(stored: String?): List<Long> {
+        if (stored.isNullOrEmpty()) return emptyList()
+        return stored.splitToSequence(',')
+            .take(SoundTemplateRules.MAX_TEMPLATES_PER_SHOW)
+            .mapNotNull { part -> part.trim().takeIf { it.length <= MAX_DIGITS }?.toLongOrNull()?.takeIf { it > 0 } }
+            .distinct()
+            .toList()
     }
 }

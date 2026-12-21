@@ -305,6 +305,15 @@ data class AdSkipEntity(
     val skippedBy: AdSkipTrigger,
     /** When the owner undid it, or null. */
     val undoneAt: Long? = null,
+    /** M2-S7 (v14): the sound that started the break, for corrections. No foreign key: the record outlives the sound. */
+    val templateId: Long? = null,
+    /** M2-S7 (v14): when it counted as a correction of its sound (an Undo or "Not an ad"); each skip counts once. */
+    val correctedAt: Long? = null,
+    /**
+     * PR #37 review (v15): every sound whose break the skip covered, [templateId] first, as ids joined by commas
+     * ([SoundIds]); null for none, and for skips recorded before. Read back with limits: a restored backup can hold anything.
+     */
+    val templateIds: String? = null,
 )
 
 enum class RefreshOutcome { Updated, NotModified, Failed }
@@ -434,6 +443,18 @@ class SoundTemplateEntity(
     val createdAt: Long,
     val sourceEpisodeId: Long?,
     val sourceStartMs: Long?,
+    /**
+     * M2-S7 (v14): its break rule ([us.dikarya.podplayer.core.model.SoundRuleKind] by name, read leniently), the end
+     * sound or the minutes it needs.
+     */
+    @ColumnInfo(defaultValue = "'None'") val rule: String = "None",
+    val ruleEndTemplateId: Long? = null,
+    val ruleMinutes: Int? = null,
+    /** M2-S7 (v14): the score a match needs; corrections raise it. */
+    @ColumnInfo(defaultValue = "0.6") val threshold: Float = 0.6f,
+    @ColumnInfo(defaultValue = "0") val corrections: Int = 0,
+    /** M2-S7 (v14): since when its breaks wait for "Skip ad", or null. */
+    val buttonOnlySince: Long? = null,
 ) {
     override fun toString() = "SoundTemplateEntity(id=$id, feedId=$feedId, category=$category, name=$name, lengthMs=$lengthMs)"
 }

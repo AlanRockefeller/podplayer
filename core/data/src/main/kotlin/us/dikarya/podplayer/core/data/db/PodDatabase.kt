@@ -73,7 +73,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 13
+        const val VERSION = 15
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -236,6 +236,36 @@ object Migrations {
         }
     }
 
+    /**
+     * M2-S7: each sound's break rule (none yet), its match threshold (the first one) and corrections (none), and which
+     * sound started an ad skip (none of the skips so far named one) and whether it counted as a correction.
+     */
+    val V13_TO_V14 = object : Migration(13, 14) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `sound_templates` ADD COLUMN `rule` TEXT NOT NULL DEFAULT 'None'")
+            db.execSQL("ALTER TABLE `sound_templates` ADD COLUMN `ruleEndTemplateId` INTEGER")
+            db.execSQL("ALTER TABLE `sound_templates` ADD COLUMN `ruleMinutes` INTEGER")
+            db.execSQL("ALTER TABLE `sound_templates` ADD COLUMN `threshold` REAL NOT NULL DEFAULT 0.6")
+            db.execSQL("ALTER TABLE `sound_templates` ADD COLUMN `corrections` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `sound_templates` ADD COLUMN `buttonOnlySince` INTEGER")
+            db.execSQL("ALTER TABLE `ad_skips` ADD COLUMN `templateId` INTEGER")
+            db.execSQL("ALTER TABLE `ad_skips` ADD COLUMN `correctedAt` INTEGER")
+        }
+    }
+
+    /**
+     * PR #37 review: every sound a skip covered (a chapter break a sound made longer, or two sounds' breaks skipped as
+     * one), so a correction counts against each. Skips recorded before name at most their first sound.
+     */
+    val V14_TO_V15 = object : Migration(14, 15) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `ad_skips` ADD COLUMN `templateIds` TEXT")
+        }
+    }
+
     val ALL: List<Migration> =
-        listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11, V11_TO_V12, V12_TO_V13)
+        listOf(
+            V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11, V11_TO_V12, V12_TO_V13,
+            V13_TO_V14, V14_TO_V15,
+        )
 }

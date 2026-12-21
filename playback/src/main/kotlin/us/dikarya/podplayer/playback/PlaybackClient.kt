@@ -54,6 +54,12 @@ data class PlaybackUiState(
     val failed: Boolean = false,
     /** Whether the session can seek within the loaded episode (UI2-8): a stream with no length or index can't. */
     val seekable: Boolean = true,
+    /**
+     * M2-S7 (PR #37 review): the episode whose downloaded file is what the session plays now, or null while it streams
+     * (also from a part-download, or after a file error fell back to the stream). Sound breaks were found in that file,
+     * so the session plans them only then, and screens band them only then.
+     */
+    val playingDownloadOf: Long? = null,
 )
 
 sealed interface SleepUi {
@@ -355,6 +361,7 @@ class PlaybackClient(
             bufferStats = BufferStats.from(extras),
             failed = stoppedOnError(c),
             seekable = canSeekIn(c),
+            playingDownloadOf = PlaybackService.playingDownloadFrom(extras),
         )
         offer.value = PlaybackService.skipOfferFrom(extras)
         ad.value = PlaybackService.adBreakFrom(extras)

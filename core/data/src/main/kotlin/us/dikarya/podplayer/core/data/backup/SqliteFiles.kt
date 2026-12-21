@@ -24,6 +24,7 @@ import us.dikarya.podplayer.core.model.DecodeProblem
 import us.dikarya.podplayer.core.model.DownloadState
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PositionCause
+import us.dikarya.podplayer.core.model.SoundRuleKind
 
 /** Plain SQLite connections outside Room, for checks and copies. They never delete a damaged file. */
 internal object RawDatabase {
@@ -146,6 +147,7 @@ internal object SchemaCheck {
         Triple("ad_skips", "skippedBy", AdSkipTrigger.entries.map { it.name }),
         Triple("sound_templates", "category", BreakCategory.entries.map { it.name }),
         Triple("sound_scans", "problem", DecodeProblem.entries.map { it.name }),
+        Triple("sound_templates", "rule", SoundRuleKind.entries.map { it.name }),
     )
 
     /**

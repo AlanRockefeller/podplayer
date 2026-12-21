@@ -4,7 +4,7 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 to S6 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 to S7 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
 - M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
@@ -12,7 +12,9 @@ a reviewer reads it to see what was really done.
 - M2-S4 (inbox on Home: dismiss, swipe, Dismiss all) done on branch `m2-s4-home-triage`; schema is v11.
 - M2-S5 (ad skipping: modes and publisher ad chapters) done on branch `m2-s5-ad-modes-chapters`; schema is v12.
 - M2-S6 (sound templates: capture and matching) done on branch `m2-s6-sound-templates`; schema is v13.
-- Next: M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
+- M2-S7 (sound templates: break rules and corrections, funding links) done on branch `m2-s7-break-rules`; schema is v15
+  (v15 from the PR #37 review fixes).
+- Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -25,6 +27,171 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2-S7 Sound templates: break rules and corrections (2026-12-21)
+Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: M2.md S7, the M2-S5 and
+M2-S6 entries above, LESSONS "Position jumps", "State-dependent actions" and "Storage". Every rule gets a test before
+its code.
+0. Decisions taken up front:
+   - A rule belongs to the sound that starts the break (one per sound): none (the default, so every sound taught in
+     M2-S6 starts here), "marks start and end", "starts; sound B ends", "starts; ends at the next sound or after N
+     minutes" (N from 1 to 10). A sound that is only some rule's end sound starts nothing by itself.
+   - A break runs from the start sound's start to the end sound's end (both chimes inside it). An end is looked for
+     only within 10 minutes (`AdBreaks.MAX_BREAK_MS`), so a missed end sound never makes a skip past 10 minutes; such
+     a start is "unpaired".
+   - Unpaired (a sound with no rule, or a start whose end wasn't found): never skipped by itself; while playback is
+     between it and the next sound of the show (10 s to 10 minutes later), "Skip to next chime" jumps to that next
+     sound's start (the owner hears it). Any mode but Off.
+   - Corrections: an Undo of a sound skip, or "Not an ad" on a sound skip in Settings › Logs › Skips, counts once per
+     skip and raises that sound's match threshold by 0.05 (from 0.6, at most 0.9). Stored matches already hold every
+     score from 0.6 up, so a raised threshold needs no new search. After 3 corrections the sound's breaks wait for
+     "Skip ad" even in Auto-skip mode, and the show page says why, with "Skip by itself again". Corrections live in
+     this phone's database (so they travel with backups) and are never sent anywhere; nothing syncs them in M2-S10.
+   - Funding links: the feed's `podcast:funding` (already parsed and stored with the show since M1) shown on the
+     episode page under "Support this show". Read back through a cleaner, since stored data can come from a restored
+     backup: http and https only (`UrlPolicy.checkFeedUrl`), titles without control or direction characters, at most
+     80 characters, at most 10 links, no duplicates; a link with no title shows its host. Tapping one shows where it goes
+     first (SPEC §5), as show-notes links do.
+1. Model (`:core:model`, tests first): `SoundBreaks.kt` (`SoundRuleKind`, `SoundBreakRule`, `SoundCorrections`,
+   `SoundBreaks.breaks(matches, templates)`); `SoundTemplate` gains its rule, threshold, corrections and
+   `buttonOnlySince`; `AdBreak` and `AdSpan` gain the sound's id and `BreakOffer` (Skip, ButtonOnly, NextChime);
+   `AdBreaks.spans` never merges across offers (a button-only or next-chime span loses what an auto span covers);
+   `AdBreaks.plan(chapters, soundBreaks, length, config)` (sound breaks clipped to the length); `AdSkipRecord`
+   gains the sound's id and `correctedAt`; `CleanText.label` (shared with sound names).
+2. Storage (`:core:data`, schema v14, tests first): `sound_templates` + `rule`, `ruleEndTemplateId`, `ruleMinutes`,
+   `threshold`, `corrections`, `buttonOnlySince`; `ad_skips` + `templateId`, `correctedAt`; `V13_TO_V14`, the v13
+   seed checks the defaults, a v14 seed; `sound_templates.rule` joins the restore checks; reads clamp a damaged
+   threshold or minutes. `SoundTemplateRepository`: `setRule` (end sound of the same show; one's own end is "start and
+   end"), `delete` resets rules that ended at it, `breaks(episodeId)` (matches of the download on the phone, the
+   show's rules), `correctSkip(recordId)` (once per skip; threshold, count, Skip-button switch), `skipByItselfAgain`.
+   `LogRepository.addAdSkip` stores the sound's id. `FeedRepository.funding(feedId)` through the cleaner.
+3. Engine (`:playback`, tests first in `SoundBreakSkipTest`, real ExoPlayer on `manualClock`): the store's
+   `soundBreaks(id)` read ahead with the chapters (loaded and next episode) and followed live; Auto-skip skips only
+   Skip spans; `adBreak` offers ButtonOnly and NextChime spans in both modes (with the offer in the session extras);
+   "Skip ad"/"Skip to next chime" go through the existing `skipAdBreak` (no new command, so `CommandMatrixTest`
+   already covers every state); records carry the sound's id; `RoomPlaybackStore.markAdSkipUndone` also corrects.
+4. UI (`:app`): the show page's sound rows get a "Break" menu (the rules, the other sounds by name, minutes) and the
+   switched note with "Skip by itself again"; Settings › Logs › Skips gets "Not an ad" on sound skips and a line once
+   counted; the player and mini player say "Skip to next chime" for an unpaired sound; seek-bar bands include sound
+   breaks (not next-chime guesses); the episode page lists funding links.
+5. Tests per step, Compose and accessibility-audit cases; `./gradlew check`; PROGRESS; branch `m2-s7-break-rules`; PR.
+
+- Done: all five steps.
+  - `:core:model`: `SoundBreaks.kt` (`SoundRuleKind`, `SoundBreakRule` with 1–10 minutes, `SoundCorrections`: +0.05 per
+    correction from 0.6 up to 0.9, the switch to the button at 3; `SoundBreaks.breaks(matches, templates)`: matches
+    under the sound's own threshold dropped, near-duplicates within 10 s dropped, an end sound starts nothing, a pair
+    or the next sound found only within 10 minutes, an unpaired start becomes a NextChime offer reaching the show's
+    next sound 10 s to 10 minutes later, a switched sound's breaks become ButtonOnly; `CleanText.label`, now shared
+    with sound names). `AdBreak`/`AdSpan` carry the sound's id and a `BreakOffer` (Skip, ButtonOnly, NextChime);
+    `AdBreaks.spans` never merges across offers (Skip first, ButtonOnly minus Skip, NextChime minus both);
+    `AdBreaks.plan(chapters, soundBreaks, length, config)`. `AdSkipRecord` carries the sound's id and `correctedAt`.
+    `FundingLink`.
+  - `:core:data`: schema v14 (`sound_templates` + rule, end sound, minutes, threshold, corrections, `buttonOnlySince`;
+    `ad_skips` + `templateId`, `correctedAt`), `V13_TO_V14`, `sound_templates.rule` in the restore checks.
+    `SoundTemplateRepository`: `setRule` (end sound of the same show only; minutes 1–10), `delete` resets the rules
+    that ended at the deleted sound, `breaks(episodeId)`, `correctSkip` (once per skip), `skipByItselfAgain` (count
+    back to 0; the raised threshold stays); damaged stored values read safely. `FundingLinks` cleaner and
+    `FeedRepository.funding(feedId)`.
+  - `:playback`: the engine reads the store's `soundBreaks(id)` with the chapters (loaded and next episode) and follows
+    them live; Auto-skip skips only Skip spans; ButtonOnly and NextChime spans are offered in both modes, with the
+    offer in the session extras (`ad_offer`, unknown reads as Skip); records carry the sound's id; an Undo of a sound
+    skip corrects the sound through `RoomPlaybackStore.markAdSkipUndone`. No new session command: "Skip to next chime"
+    is `skipAdBreak` over the NextChime span.
+  - `:app`: each sound on the show page has a "Break: …" menu (no rule, marks start and end, "starts; Gong ends" for each
+    other sound of the show, "ends at the next sound or after…" with a 1–10 min menu), "needs a 70% match" once
+    corrections raised it, and once switched "Undone 3 times, so its breaks now wait for Skip ad." with "Skip by itself
+    again". Settings › Logs › Skips names the sound ("from the sound Bell"), offers "Not an ad" on a sound's skip not
+    yet counted, and says "Counted as a correction at …" after. The player and mini player say "Skip to next chime"
+    for a NextChime offer. Seek-bar bands include sound breaks but not NextChime guesses. The episode page lists the
+    show's funding links under "Support this show" (title or host, with the host under a title); tapping asks first
+    through the same dialog as show-notes links. The Settings ad-skip text mentions sounds.
+- Tests added:
+  - `:core:model`: `SoundBreaksTest` (26: every rule on synthetic matches; a missed end sound never makes a break past
+    10 minutes and leaves a Skip-to-next-chime offer; end-only sounds; thresholds per sound; duplicates; the switch to
+    the button; minutes clamped; corrections' steps, cap and rounding), `CleanTextTest` (4), `AdBreaksTest` (+7: offers
+    never merge, ButtonOnly and NextChime lose what Skip covers, the 4-argument plan, sound breaks clipped and kept
+    when chapters are too many, Off plans nothing).
+  - `:core:data`: `SoundRulesRepositoryTest` (13), `FundingLinksTest` (5: http/https only, titles cleaned and capped at
+    80, duplicates dropped and at most 10, damaged stored value), `MigrationTest` (v13 seed gets the defaults; a v14
+    seed), `HostileBackupTest` (+2: unknown rule refused; a known one accepted),
+    `BackupRoundTripTest.soundRulesAndCorrectionsTravelWithABackup`.
+  - `:playback`: `SoundBreakSkipTest` (9, real ExoPlayer on the manual clock: paired break skipped and recorded with
+    its sound; Undo marks it; unpaired offers next chime and never skips by itself; switched sound waits for the
+    button in Auto-skip; Skip button mode offers all, Off none; next episode's sound break known before it starts;
+    breaks appearing while inside one don't jump; a break gone before playback reaches it; chapter and sound breaks
+    together), `RoomPlaybackStoreTest` (+1: breaks follow the matches; an Undo corrects the sound),
+    `PlaybackServiceTest` (offer round trip through the extras).
+  - `:core:jobs`: `SoundBreakRulesAudioTest` (5, synthetic episodes through `TemplateMatcher` and the rules: start and
+    end, A then B, until next or N minutes, a missed end sound, a raised threshold).
+  - `:app`: `SoundRulesUiTest` (6, Compose: the show page sets each rule; the switched note and "Skip by itself
+    again"; "Not an ad" only on a sound skip, raising the threshold and then showing the counted line; "Skip to next
+    chime" on both players; funding links with the confirm dialog; no section without links),
+    `PlayerViewModelTest.soundBreaksAreBandedButNextChimeOffersAreNot`, `AccessibilityAuditUiTest`
+    `showWithSoundRules`, `playerWithNextChime`, `episodeWithFunding` at 100% and 200%.
+- Deviations from the spec, and why:
+  - With "marks start and end", a missed end sound lets the next playing of the same sound within 10 minutes close
+    the break, so up to 10 minutes of show can be skipped. Nothing in the audio tells an end from the next start; the
+    10-minute cap bounds it, the skip is logged and undoable, and an Undo counts as a correction. "Starts; B ends" or
+    "next sound or N minutes" avoid it for shows that have them. Since the review fixes, an end chime found again within
+    10 s is the same playing and never starts a break of its own, and another sound's break no longer shifts which
+    playing of a sound is an end; a truly missed end still pairs as described.
+  - Corrections are per sound, and a sound belongs to one show, so "that show's threshold for that template" is the
+    sound's own threshold. They stay on this phone and travel only in backups.
+  - The switch to the button keeps the raised threshold when the owner taps "Skip by itself again"; only the count
+    goes back to 0, so three more corrections switch it again.
+  - Tests were written before each rule's code but, in Kotlin, first compile against the finished API.
+- Manual checks for the owner (phone): the session's "Done when" is the owner's week of Auto-skip on a show with
+  sounds. In particular:
+  - On a show with one chime before and after its ads, set the sound's Break to "marks the start and the end" and
+    Auto-skip: the break between the chimes is skipped ("Skipped 1:32 · Undo"), and the seek bar shows its band.
+  - A sound with no rule: playing past it shows "Skip to next chime" on the player and mini player; it jumps to the
+    next chime and never skips by itself.
+  - Undo a sound skip (or tap "Not an ad" in Settings › Logs › Skips) three times: the show page then says the sound
+    waits for Skip ad and shows "needs a 75% match"; "Skip by itself again" turns auto-skipping back on.
+  - An episode of a show with `podcast:funding` (many Podcasting 2.0 shows) lists its links under "Support this show";
+    tapping one shows the host before the browser opens.
+- Review fixes (Codex and CodeRabbit on PR #37, 2026-12-21):
+  - `SoundBreaks.breaks` pairs each sound's rule on its own playings (a start inside that rule's own break belongs to
+    it) and leaves overlaps between sounds to `AdBreaks.spans`, which filters by category and puts Skip first. Before,
+    one global cutoff hid another sound's start but not its end, so that end could pair with a later start and skip
+    real show (Codex: 200 to 601.5 s); a switched-off or button-only pair could also hide a nested Skip pair. Playings
+    of a sound less than 10 s after its previous one (kept or not) are dropped before pairing, so a duplicate end chime
+    starts nothing. A playing that ended a break still offers no "Skip to next chime".
+  - Sound breaks count only while the scanned download plays: not over the stream after a download finishes mid-play,
+    nor after a file error falls back to the stream (different inserted ads). The plan cache includes the source; a
+    switch to the file inside a break plays that break (no jump), as with late chapters.
+  - The engine follows the sound breaks of every episode in the player, so a correction that removes the next episode's
+    pre-roll is known before it starts (the read-ahead stays).
+  - A span keeps the sounds that started or lengthened it (`AdSpan.templateIds`), so a chapter break a sound made longer
+    still names that sound; records store them all (schema v15: `ad_skips.templateIds`, ids joined by commas and read
+    back with limits) and a correction counts once against each (`CorrectionResult.Counted.others`). A sound lying
+    wholly inside the span changed nothing and isn't counted.
+  - `FeedRepository.funding` repairs and retries a row too big to read, as `feed()` does.
+  - A failed "Not an ad" says so in Settings › Logs and keeps the button for a retry. The show page's note says
+    "Corrected N times" (Undo and "Not an ad" both count).
+  - Tests: `SoundBreaksTest` (+3: sounds pair independently, duplicate end chimes, nested rules kept until categories
+    and offers), `AdBreaksTest` (+1, and the chapter-and-sound merge now keeps the sound), `SoundBreakSkipTest` (+4: a
+    stream never uses the download's breaks; a download finishing mid-stream adds them only once the file plays, without
+    a jump; a file error's fallback drops them; a removed next-episode pre-roll isn't skipped; the merged record names
+    the sound), `OversizedRowTest` (+1 funding), `SoundRulesRepositoryTest` (+2: several sounds corrected once each;
+    stored ids read with limits), `MigrationTest` (v14 check, a v15 seed), `SoundRulesUiTest` (+1 failed "Not an ad";
+    the note's wording). The fake store can deliver sound breaks a moment later, as Room does.
+  - Second round (Codex on bbafdc9): the seek bar banded a download's sound breaks whenever the episode was in the
+    library, also while the stream played (a download finished mid-stream, or a file error's fallback), where the
+    session neither skips nor offers them. The engine now publishes which episode's download plays
+    (`PlaybackEngine.playingDownloadOf`, from the same check its plan uses); the service puts it in the session extras
+    and `PlaybackUiState.playingDownloadOf` carries it, so the player bands sound breaks only while the session plays
+    that file, without a rule of its own. Chapter bands are unchanged. Tests: `PlayerViewModelTest`
+    (+1 `soundBreaksAreBandedOnlyWhileTheSessionPlaysTheDownload`, seen failing first for the finding's reason: the
+    stream still drew the sound band), `SoundBreakSkipTest` (the three source tests also check what screens are told),
+    `PlaybackServiceTest` (+1 extras round trip), `PlaybackClientTest` (+1 the extras reach `PlaybackUiState`). The
+    matching "Later" line is gone. CI on that commit then failed twice on `UncaughtExceptionsBeforeTest`:
+    `LibrarySortUiTest` (the known flake under "Later") and `HomeTabTest`, whose uncaught exception was a
+    `PlayerViewModel` collector reading the closed database after `PlayerViewModelTest` ended (its state is shared for
+    5 s after the last watcher). `PlayerViewModelTest` now clears its view models before the library closes.
+- Questions for owner: none.
+- Dependencies: none added; no version catalog, Gradle or verification-metadata change.
+- PR: #37.
 
 ### M2-S6 Sound templates: capture and matching (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: ROADMAP M2 layer 2, the
@@ -3449,8 +3616,11 @@ Result:
 - Sound templates (M2-S6): matching while streaming (over what ExoPlayer has buffered) once the phone's
   "CPU per hour of audio" on the Developer screen is known to leave room for a second decode during playback; one
   shared decode for loudness and sound matching if those numbers show the two decodes cost too much; "Mark ad sound"
-  from a stream (a ranged fetch of the 10 s through the gated client); a per-sound threshold; playing a saved sound
-  back on its show page.
+  from a stream (a ranged fetch of the 10 s through the gated client); playing a saved sound back on its show page.
+- Break rules (M2-S7): corrections stay on this phone (M2-S10 sync has no place for them); with "marks start and end"
+  a missed end can pair with the next start within 10 minutes (logged and undoable); the Skips log has no way to take a
+  correction back (each counts once; "Skip by itself again" resets only the count); the log export doesn't list a
+  skip's sound or correction yet.
 - Flaky CI tests seen on PR #34's review-fix commit, both outside M2-S4's code (green on the third attempt):
   `SessionCallbackTest.onlyOurScreensCanUndoASkip` (position not below 30 s right after Undo; passes locally) and
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's

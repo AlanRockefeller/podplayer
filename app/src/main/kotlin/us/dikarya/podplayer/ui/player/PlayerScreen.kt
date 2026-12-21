@@ -79,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import us.dikarya.podplayer.BuildTypeSetup
 import us.dikarya.podplayer.R
+import us.dikarya.podplayer.core.model.BreakOffer
+import us.dikarya.podplayer.playback.AdBreakNotice
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.playback.PlaybackEngine
 import us.dikarya.podplayer.playback.SleepUi
@@ -169,7 +171,7 @@ private fun Player(
         // M2-S5: while a break the session would skip plays (Skip button mode, or one chosen in Auto-skip mode).
         state.adBreak?.let { notice ->
             Button(onClick = { viewModel.skipAd(notice) }, modifier = Modifier.padding(top = 4.dp).heightIn(min = 48.dp).testTag(TAG_SKIP_AD)) {
-                Text(stringResource(R.string.player_skip_ad))
+                Text(stringResource(skipAdLabel(notice)))
             }
         }
         if (state.failed) {
@@ -597,6 +599,10 @@ private fun chapterTitle(chapter: Chapter, listed: List<Chapter>): String =
 internal const val TAG_CURRENT_CHAPTER = "current_chapter"
 
 internal const val TAG_SKIP_AD = "skip_ad"
+
+/** M2-S7: "Skip to next chime" for an unpaired sound (where its break ends is a guess), else "Skip ad". */
+internal fun skipAdLabel(notice: AdBreakNotice): Int =
+    if (notice.offer == BreakOffer.NextChime) R.string.player_skip_next_chime else R.string.player_skip_ad
 internal const val TAG_MARK_SOUND = "mark_sound"
 
 /** M2-S5: the distance between the stripes of an ad break's band on the seek bar. */

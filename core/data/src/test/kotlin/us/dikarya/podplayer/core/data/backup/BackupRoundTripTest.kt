@@ -30,11 +30,19 @@ import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.db.MediaFileEntity
 import us.dikarya.podplayer.core.data.episode
 import us.dikarya.podplayer.core.data.parsedFeed
+import us.dikarya.podplayer.core.data.repo.AddSoundResult
 import us.dikarya.podplayer.core.data.repo.SubscribeResult
 import us.dikarya.podplayer.core.data.settings.BackupFailure
 import us.dikarya.podplayer.core.data.settings.CleanUpSettings
 import us.dikarya.podplayer.core.data.settings.ThemeMode
+import us.dikarya.podplayer.core.model.AdSkipRecord
+import us.dikarya.podplayer.core.model.AdSkipTrigger
+import us.dikarya.podplayer.core.model.BreakCategory
+import us.dikarya.podplayer.core.model.BreakSource
 import us.dikarya.podplayer.core.model.DownloadState
+import us.dikarya.podplayer.core.model.NewSoundTemplate
+import us.dikarya.podplayer.core.model.SoundBreakRule
+import us.dikarya.podplayer.core.model.SoundRuleKind
 
 /** SPEC §7 and the M1-S4 "Done when": a restored backup brings back subscriptions, queue, positions and settings. */
 @RunWith(AndroidJUnit4::class)
@@ -333,5 +341,50 @@ class BackupRoundTripTest {
         assertNull(next.device.currentEpisodeId())
         assertFalse(layers.files.pendingRestoreMarker.exists())
         next.close()
+    }
+
+    @Test
+    fun soundRulesAndCorrectionsTravelWithABackup() = runBlocking {
+        // M2-S7: a sound's rule, its raised threshold, its corrections and its switch to the button are in the library,
+        // so a backup carries them (they never leave the phone any other way).
+        val first = layers.open()
+        val repos = first.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe(FEED_URL, false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, parsedFeed(listOf(episode(1))))
+        val episodeId = repos.episodes.forFeed(feedId).first().single().id
+        val pcm = FloatArray(24_000) { (it % 50) / 50f - 0.5f }
+        val start = (repos.soundTemplates.add(NewSoundTemplate(feedId, BreakCategory.PaidAd, "Start", pcm, null, null)) as AddSoundResult.Added).id
+        val end = (repos.soundTemplates.add(NewSoundTemplate(feedId, BreakCategory.PaidAd, "End", pcm, null, null)) as AddSoundResult.Added).id
+        assertTrue(repos.soundTemplates.setRule(start, SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = end)))
+        repeat(3) {
+            val skip = repos.logs.addAdSkip(
+                AdSkipRecord(0, episodeId, 0, 60_000, 150_000, BreakCategory.PaidAd, BreakSource.SoundTemplate, AdSkipTrigger.Auto, templateId = start),
+            )
+            repos.soundTemplates.correctSkip(skip)
+        }
+        val before = repos.soundTemplates.get(start)!!
+        first.device.setBackupFolder(layers.ownerFolder.path, "Backups")
+        val report = first.backups.backupNow()
+        assertNull(report.problem)
+        first.close()
+
+        layers.wipeEverythingButTheOwnerFolder()
+        val second = layers.open()
+        second.awaitRepositories()!!
+        second.device.setBackupFolder(layers.ownerFolder.path, "Backups")
+        val candidate = second.backups.candidates().single()
+        assertEquals(StageResult.Staged(clock.now), second.restore(candidate))
+        second.close()
+
+        val third = layers.open()
+        val restored = third.awaitRepositories()!!
+        val back = restored.soundTemplates.get(start)!!
+        assertEquals(before, back)
+        assertEquals(SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = end), back.rule)
+        assertEquals(0.75f, back.threshold)
+        assertEquals(3, back.corrections)
+        assertEquals(before.buttonOnlySince, back.buttonOnlySince)
+        assertTrue(restored.logs.adSkips(10).first().all { it.templateId == start && it.correctedAt != null })
+        third.close()
     }
 }

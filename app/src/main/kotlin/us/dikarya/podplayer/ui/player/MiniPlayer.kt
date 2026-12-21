@@ -72,7 +72,7 @@ fun MiniPlayer(state: MiniPlayerUi, onToggle: () -> Unit, onOpen: () -> Unit, mo
             // M2-S5: "Skip ad" while a break the session would skip plays.
             state.adBreak?.let { notice ->
                 TextButton(onClick = { onSkipAd(notice) }, modifier = Modifier.heightIn(min = 48.dp).testTag(TAG_MINI_SKIP_AD)) {
-                    Text(stringResource(R.string.player_skip_ad))
+                    Text(stringResource(skipAdLabel(notice)))
                 }
             }
             IconButton(onClick = onToggle) {

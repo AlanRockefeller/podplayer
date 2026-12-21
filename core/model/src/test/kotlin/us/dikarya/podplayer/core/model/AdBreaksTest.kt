@@ -257,4 +257,91 @@ class AdBreaksTest {
         /** An en dash, spelled as a code point (source files hold no look-alike characters). */
         val DASH = Char(0x2013).toString()
     }
+
+    // --- M2-S7: sound breaks and what each offers ---
+
+    private fun sound(startS: Long, endS: Long, offer: BreakOffer, templateId: Long = 1, category: BreakCategory = PaidAd) =
+        AdBreak(startS * 1000, endS * 1000, category, BreakSource.SoundTemplate, 0.9f, templateId, offer)
+
+    private fun span(startS: Long, endS: Long, offer: BreakOffer = BreakOffer.Skip, source: BreakSource = BreakSource.SoundTemplate, templateId: Long? = 1) =
+        AdSpan(startS * 1000, endS * 1000, PaidAd, source, templateId, offer)
+
+    @Test
+    fun spansCarryTheSoundAndWhatTheyOffer() {
+        val spans = AdBreaks.spans(listOf(sound(300, 400, BreakOffer.ButtonOnly, templateId = 7)), setOf(PaidAd))
+        assertEquals(listOf(span(300, 400, BreakOffer.ButtonOnly, templateId = 7)), spans)
+        assertEquals(listOf(AdSpan(300_000, 360_000, PaidAd, BreakSource.Chapter)), AdBreaks.spans(listOf(brk(300, 360)), setOf(PaidAd)))
+    }
+
+    @Test
+    fun aButtonOnlyBreakNeverMergesIntoASkippedOne() {
+        val spans = AdBreaks.spans(listOf(sound(300, 400, BreakOffer.Skip), sound(350, 500, BreakOffer.ButtonOnly, templateId = 2)), setOf(PaidAd))
+        assertEquals(listOf(span(300, 400), span(400, 500, BreakOffer.ButtonOnly, templateId = 2)), spans)
+    }
+
+    @Test
+    fun aNextChimeOfferLosesWhatASkipOrButtonCovers() {
+        val spans = AdBreaks.spans(
+            listOf(sound(100, 450, BreakOffer.NextChime, templateId = 3), sound(300, 400, BreakOffer.Skip)),
+            setOf(PaidAd),
+        )
+        assertEquals(listOf(span(100, 300, BreakOffer.NextChime, templateId = 3), span(300, 400), span(400, 450, BreakOffer.NextChime, templateId = 3)), spans)
+        // A piece under 10 s is dropped.
+        val short = AdBreaks.spans(listOf(sound(100, 405, BreakOffer.NextChime), sound(105, 400, BreakOffer.Skip)), setOf(PaidAd))
+        assertEquals(listOf(span(105, 400)), short)
+    }
+
+    @Test
+    fun nextChimeOffersNeverOverlapEachOther() {
+        val spans = AdBreaks.spans(listOf(sound(100, 300, BreakOffer.NextChime), sound(200, 500, BreakOffer.NextChime, templateId = 2)), setOf(PaidAd))
+        assertEquals(listOf(span(100, 300, BreakOffer.NextChime), span(300, 500, BreakOffer.NextChime, templateId = 2)), spans)
+    }
+
+    @Test
+    fun skippedBreaksFromChaptersAndSoundsMergeAsBefore() {
+        val spans = AdBreaks.spans(listOf(brk(300, 360), sound(350, 420, BreakOffer.Skip)), setOf(PaidAd))
+        // The sound that made the skip longer stays named, so an Undo or "Not an ad" corrects it (PR #37 review).
+        assertEquals(listOf(AdSpan(300_000, 420_000, PaidAd, BreakSource.Chapter, templateId = 1)), spans)
+    }
+
+    @Test
+    fun aSpanNamesEverySoundThatStartedOrLengthenedIt() {
+        val spans = AdBreaks.spans(
+            listOf(sound(100, 200, BreakOffer.Skip, templateId = 1), sound(150, 260, BreakOffer.Skip, templateId = 2), sound(160, 180, BreakOffer.Skip, templateId = 3)),
+            setOf(PaidAd),
+        )
+        // Sound 3 lay inside and changed nothing: an Undo of this skip doesn't count against it.
+        assertEquals(listOf(1L, 2L), spans.single().templateIds)
+        assertEquals(1L, spans.single().templateId)
+        val chapter = AdBreaks.spans(listOf(brk(300, 360), sound(350, 420, BreakOffer.Skip, templateId = 7)), setOf(PaidAd)).single()
+        assertEquals(BreakSource.Chapter, chapter.source)
+        assertEquals(listOf(7L), chapter.templateIds)
+        // A record's sounds: the first and the rest, each once.
+        val record = AdSkipRecord(episodeId = 1, at = 0, startMs = 0, endMs = 1, category = PaidAd, source = BreakSource.Chapter, trigger = AdSkipTrigger.Auto, templateId = 7, templateIds = listOf(7, 8))
+        assertEquals(listOf(7L, 8L), record.sounds)
+    }
+
+    @Test
+    fun aPlanHoldsSoundBreaksToTheLengthAndTheSwitchedOnCategories() {
+        val config = AdSkipConfig(AdSkipMode.AutoSkip, setOf(PaidAd))
+        val sounds = listOf(
+            sound(100, 200, BreakOffer.Skip),
+            sound(300, 400, BreakOffer.Skip, category = CreatorAppeal),
+            sound(1_150, 1_250, BreakOffer.Skip),
+            sound(1_300, 1_400, BreakOffer.Skip),
+        )
+        assertEquals(listOf(span(100, 200), span(1_150, 1_200)), AdBreaks.plan(emptyList(), sounds, 1_200_000, config))
+        // With no length known, nothing is clipped (the creator appeal is still switched off).
+        assertEquals(listOf(span(100, 200), span(1_150, 1_250), span(1_300, 1_400)), AdBreaks.plan(emptyList(), sounds, null, config))
+        // Clipped under 10 s: dropped.
+        assertEquals(emptyList<AdSpan>(), AdBreaks.plan(emptyList(), listOf(sound(1_195, 1_260, BreakOffer.ButtonOnly)), 1_200_000, config))
+        assertEquals(emptyList<AdSpan>(), AdBreaks.plan(emptyList(), sounds, 1_200_000, AdSkipConfig(AdSkipMode.Off)))
+    }
+
+    @Test
+    fun soundBreaksArePlannedWhenStoredChaptersAreOverTheLimit() {
+        val chapters = (0 until AdBreaks.MAX_PLANNED_CHAPTERS + 1).map { ch(it.toLong(), "Sponsor") }
+        val config = AdSkipConfig(AdSkipMode.AutoSkip)
+        assertEquals(listOf(span(1_100, 1_150)), AdBreaks.plan(chapters, listOf(sound(1_100, 1_150, BreakOffer.Skip)), 3_600_000, config))
+    }
 }

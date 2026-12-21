@@ -180,6 +180,9 @@ class BrowseTestEnv(root: File) {
     val playback = FakePlayback()
     val downloads = FakeDownloads { repos }
     val refreshes = mutableListOf<Long?>()
+
+    /** Episodes whose chapters were asked for (M2-S1). */
+    val chapterLoads: MutableList<Long> = java.util.Collections.synchronizedList(mutableListOf())
     val online = MutableStateFlow(true)
 
     /** What the gate answers; every request is recorded. */
@@ -228,6 +231,7 @@ class BrowseTestEnv(root: File) {
         log = log,
         importPacer = { Pacer(clock = { pacerNow }) { ms -> pacedWaits += ms; pacerNow += ms } },
         parseDispatcher = parsing,
+        loadChapters = { chapterLoads += it },
     )
 
     /** The list importer's pacing, on a clock of its own so tests don't wait: every wait is recorded. */

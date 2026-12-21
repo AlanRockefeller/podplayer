@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.session.MediaSession
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -253,7 +254,16 @@ class PlaybackEngine(
                 chapters = emptyList()
                 updateChapter()
                 if (id == null) return@collectLatest
-                launch { store.loadChapters(id) }
+                // Beside the stored chapters, not before them: a slow or failing chapters host holds nothing up.
+                launch {
+                    try {
+                        store.loadChapters(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        store.log("Episode $id: loading chapters failed (${e.javaClass.simpleName})")
+                    }
+                }
                 store.chapters(id).collect { list ->
                     chapters = list
                     updateChapter()

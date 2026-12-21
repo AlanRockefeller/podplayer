@@ -4,11 +4,10 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
-- Next: M2-S2 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged; the owner's
-  M2 planning questions are answered, so nothing gates S1.
+- Next: M2-S2 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -96,7 +95,7 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 - Tests added: `ChapterListTest`, `ChapterRulesTest`, `ChaptersJsonTest`, `HostileChaptersCorpusTest` (one test per
   corpus file in `core/testing/.../corpus/chapters/`, plus 10,000 entries, 5 MB of `0,` and of `{}` under 2 s and
   64 MiB of heap, 100,000-deep nesting, the time limit), the Jazzer target `ChaptersParserFuzzTest`
-  (`./gradlew :core:feed:fuzzChapters`; seeds replayed by `check`, CI fuzzes it 60 s), `FileChapterReaderTest` (ID3
+  (`./gradlew :core:feed:fuzzChapters`; seeds replayed by `check`; CI's `:core:feed:fuzz` step fuzzes it 60 s), `FileChapterReaderTest` (ID3
   v2.4 tags with TIT2, WXXX, APIC, CTOC built in code; an M4A with a QuickTime chapter track and one with Nero
   `chpl`, built in code; hostile titles and links, a tag declaring 200 MiB, the read and time limits, truncations and
   random bytes), `ChapterRepositoryTest`, the v8 `MigrationSeeds` entry, two `HostileBackupTest` cases,
@@ -105,20 +104,24 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
   request; a new address fetched at once without the old validators; five finished downloads make no chapter request;
   feed over file, logged; a download read once and its chapters dropped with it), `ChapterPlaybackTest` (a jump in
   idle, buffering, playing, paused, ended and error, logged as `Chapter`; a jump for another episode does nothing;
-  next/previous; only the loaded episode loads chapters; the session's metadata through a real `MediaController`),
+  next/previous; only the loaded episode loads chapters; a load that hangs or fails holds back no stored chapters; the session's metadata through a real `MediaController`),
   six chapter commands in `CommandMatrixTest`, `PlayerViewModelTest` and `PlayerScreenUiTest` cases, and
+  an `EpisodeViewModelTest` case (opening a page loads its chapters, the show and Home lists load none), and
   `AccessibilityAuditUiTest` cases for the player with chapters and the Chapters sheet's list.
 - Deviations from the spec, and why:
   - Media3 drops an ID3 `CHAP` whose end is before its start, so a chapter with an end of `0xFFFFFFFF` (read as -1)
     never reaches us; a `0xFFFFFFFF` start (read as -1) does and is dropped by our rules. Files that use `0xFFFFFFFF`
     for "no end" lose that chapter. Found by the reader test; not worked around (it would mean parsing ID3 ourselves).
+  - The current chapter sits under the show's name, not directly under the episode title as M2.md words it: the
+    show's name stays next to the title it belongs to, and the chapter changes most often, so it is last.
   - A feed whose `podcast:chapters` type isn't JSON (none other is defined) is skipped rather than fetched.
   - The chapter's title replaces the show's name on the notification's second line while a chapter is current
     (Media3's notification has two text lines: title and artist). Without chapters it is the show's name as before.
 - Manual checks for the owner (phone): a Podcasting 2.0 show with chapters (open an episode, play it: the current
   chapter under the show's name, marks on the seek bar, previous/next chapter, the Chapters sheet; the notification
   and lock screen show the chapter); a downloaded MP3 with ID3 chapters (download it, play it offline); a jump while
-  paused and after the episode ended; Settings › Logs shows "Chapter" for jumps and the choice line in the app log.
+  paused and after the episode ended; Android Auto (when it is set up) shows the chapter on the artist line, where
+  the show's name was; Settings › Logs shows "Chapter" for jumps and the choice line in the app log.
 - Questions for owner: none.
 - Dependencies: `:core:feed` now uses `kotlinx-serialization-json` (allowlisted; the catalog entry already existed and
   `:core:data` used it). No version or catalog change; no new verification-metadata entry was needed.

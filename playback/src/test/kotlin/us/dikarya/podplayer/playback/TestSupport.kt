@@ -226,8 +226,12 @@ internal class FakePlaybackStore : PlaybackStore {
 
     override fun chapters(id: Long): Flow<List<Chapter>> = chapterFlows.getOrPut(id) { MutableStateFlow(emptyList()) }
 
+    /** What a chapter load does after it is recorded: a test can make it hang or fail. */
+    var chapterLoad: suspend (Long) -> Unit = {}
+
     override suspend fun loadChapters(id: Long) {
         chapterLoads += id
+        chapterLoad(id)
     }
 }
 

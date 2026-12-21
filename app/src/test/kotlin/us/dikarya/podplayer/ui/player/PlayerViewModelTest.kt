@@ -61,7 +61,7 @@ class PlayerViewModelTest {
             listOf(
                 Chapter(0, title = "Intro"),
                 Chapter(60_000, title = "News"),
-                Chapter(90_000, title = "Picture change", toc = false),
+                Chapter(90_000, toc = false),
                 Chapter(500_000, title = "Interview"),
                 Chapter(2_000_000, title = "Past the end"),
             ),
@@ -71,6 +71,10 @@ class PlayerViewModelTest {
         assertEquals(listOf("Intro", "News", "Interview"), state.chapters.map { it.title })
         assertEquals("News", state.currentChapter?.title)
         assertEquals(listOf(60_000L, 90_000L, 500_000L), state.chapterMarks)
+
+        // Inside a chapter that is only a mark (untitled, toc false): still the listed one before it.
+        env.playback.state.value = env.playback.state.value.copy(positionMs = 95_000)
+        assertEquals("News", awaitState(vm.state) { it.positionMs == 95_000L }.currentChapter?.title)
 
         env.playback.state.value = env.playback.state.value.copy(positionMs = 600_000)
         assertEquals("Interview", awaitState(vm.state) { it.positionMs == 600_000L }.currentChapter?.title)

@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -138,6 +139,32 @@ class ChapterPlaybackTest {
             assertTrue(h.store.positionLog.filter { it.cause == PositionCause.Chapter }.size >= 5)
         } finally {
             h.release()
+        }
+    }
+
+    /** A chapters host that never answers, or a load that fails, doesn't hold back the chapters already stored. */
+    @Test
+    fun storedChaptersDontWaitForTheLoad() {
+        val loads: List<suspend (Long) -> Unit> = listOf({ awaitCancellation() }, { throw IllegalStateException("no") })
+        for (load in loads) {
+            val h = Harness()
+            try {
+                h.store.chapterLoad = load
+                enter(h, State.LoadedNotStarted)
+                h.engine.nextChapter(1)
+                idle()
+                assertEquals(5_000L, h.player.currentPosition)
+                // Chapters stored later still arrive.
+                h.store.setChapters(1, chapters + Chapter(15_000, title = "Credits"))
+                idle()
+                h.engine.jumpToChapter(1, 13_000)
+                idle()
+                h.engine.nextChapter(1)
+                idle()
+                assertEquals(15_000L, h.player.currentPosition)
+            } finally {
+                h.release()
+            }
         }
     }
 

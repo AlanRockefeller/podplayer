@@ -410,3 +410,73 @@ data class LoudnessEntity(
     val problem: DecodeProblem? = null,
     val measuredAt: Long,
 )
+
+/**
+ * A sound the owner taught for a show (M2-S6, v13): 1 to 4 s of 16-bit little-endian mono PCM at 16 kHz
+ * ([us.dikarya.podplayer.core.model.SoundPcm]), the break category it marks and an optional name. Gone with the show.
+ * The source episode has no foreign key: it is only a note of where the sound came from. Not a data class: [pcm] is an
+ * array, and a sound's identity is its id.
+ */
+@Entity(
+    tableName = "sound_templates",
+    foreignKeys = [
+        ForeignKey(entity = FeedEntity::class, parentColumns = ["id"], childColumns = ["feedId"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index(value = ["feedId"])],
+)
+class SoundTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val feedId: Long,
+    val category: BreakCategory,
+    val name: String?,
+    @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val pcm: ByteArray,
+    val lengthMs: Long,
+    val createdAt: Long,
+    val sourceEpisodeId: Long?,
+    val sourceStartMs: Long?,
+) {
+    override fun toString() = "SoundTemplateEntity(id=$id, feedId=$feedId, category=$category, name=$name, lengthMs=$lengthMs)"
+}
+
+/**
+ * One download copy ([completedAt]) searched for one sound (M2-S6, v13): when, how much audio, the CPU time it took,
+ * how many matches, or why it failed. Gone with the download or the sound; a row for an earlier copy is stale.
+ */
+@Entity(
+    tableName = "sound_scans",
+    primaryKeys = ["episodeId", "templateId"],
+    foreignKeys = [
+        ForeignKey(entity = MediaFileEntity::class, parentColumns = ["episodeId"], childColumns = ["episodeId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = SoundTemplateEntity::class, parentColumns = ["id"], childColumns = ["templateId"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index(value = ["templateId"])],
+)
+data class SoundScanEntity(
+    val episodeId: Long,
+    val templateId: Long,
+    val completedAt: Long,
+    val scannedAt: Long,
+    val audioMs: Long,
+    val cpuMs: Long,
+    val matches: Int,
+    val problem: DecodeProblem? = null,
+)
+
+/** Where a sound was found in one download copy (M2-S6, v13), with its score. Gone with the download or the sound. */
+@Entity(
+    tableName = "sound_matches",
+    foreignKeys = [
+        ForeignKey(entity = MediaFileEntity::class, parentColumns = ["episodeId"], childColumns = ["episodeId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = SoundTemplateEntity::class, parentColumns = ["id"], childColumns = ["templateId"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index(value = ["episodeId", "templateId"]), Index(value = ["templateId"])],
+)
+data class SoundMatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val episodeId: Long,
+    val templateId: Long,
+    val completedAt: Long,
+    val startMs: Long,
+    val endMs: Long,
+    val score: Float,
+)

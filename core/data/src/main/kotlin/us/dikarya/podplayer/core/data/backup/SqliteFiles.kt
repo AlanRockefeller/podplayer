@@ -144,6 +144,8 @@ internal object SchemaCheck {
         Triple("ad_skips", "category", BreakCategory.entries.map { it.name }),
         Triple("ad_skips", "source", BreakSource.entries.map { it.name }),
         Triple("ad_skips", "skippedBy", AdSkipTrigger.entries.map { it.name }),
+        Triple("sound_templates", "category", BreakCategory.entries.map { it.name }),
+        Triple("sound_scans", "problem", DecodeProblem.entries.map { it.name }),
     )
 
     /**

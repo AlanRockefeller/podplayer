@@ -14,6 +14,7 @@ import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import us.dikarya.podplayer.core.model.BreakCategory
 import us.dikarya.podplayer.core.model.ChapterSource
 
 /*
@@ -678,4 +679,112 @@ interface LoudnessDao {
            ORDER BY l.measuredAt DESC LIMIT :limit""",
     )
     fun observeAll(limit: Int): Flow<List<LoudnessListRow>>
+}
+
+/** A sound without its PCM, for lists. */
+data class SoundTemplateRow(
+    val id: Long,
+    val feedId: Long,
+    val category: BreakCategory,
+    val name: String?,
+    val lengthMs: Long,
+    val createdAt: Long,
+    val sourceEpisodeId: Long?,
+    val sourceStartMs: Long?,
+)
+
+/** A finished download that still needs searching for one of its show's sounds. */
+data class SoundScanJobRow(val episodeId: Long, val completedAt: Long, val relativePath: String?, val templateId: Long)
+
+/** A match with its episode's title and its sound's name, for the Developer screen. */
+data class SoundMatchListRow(
+    @Embedded val match: SoundMatchEntity,
+    val episodeTitle: String?,
+    val templateName: String?,
+    val category: BreakCategory,
+)
+
+/** A scan with its episode's title and its sound's name, for the Developer screen. */
+data class SoundScanListRow(
+    @Embedded val scan: SoundScanEntity,
+    val episodeTitle: String?,
+    val templateName: String?,
+)
+
+@Dao
+interface SoundTemplateDao {
+    @Insert
+    suspend fun insert(template: SoundTemplateEntity): Long
+
+    @Query("SELECT COUNT(*) FROM sound_templates WHERE feedId = :feedId")
+    suspend fun count(feedId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM feeds WHERE id = :feedId")
+    suspend fun feedExists(feedId: Long): Int
+
+    @Query(
+        """SELECT id, feedId, category, name, lengthMs, createdAt, sourceEpisodeId, sourceStartMs FROM sound_templates
+           WHERE feedId = :feedId ORDER BY createdAt, id""",
+    )
+    fun observeForFeed(feedId: Long): Flow<List<SoundTemplateRow>>
+
+    @Query("SELECT id, feedId, category, name, lengthMs, createdAt, sourceEpisodeId, sourceStartMs FROM sound_templates WHERE id = :id")
+    suspend fun get(id: Long): SoundTemplateRow?
+
+    @Query("SELECT pcm FROM sound_templates WHERE id = :id")
+    suspend fun pcm(id: Long): ByteArray?
+
+    @Query("DELETE FROM sound_templates WHERE id = :id")
+    suspend fun delete(id: Long): Int
+
+    /**
+     * Finished downloads of shows with sounds, paired with each sound not yet searched for in that very copy; newest
+     * downloads first (the likeliest to be played next).
+     */
+    @Query(
+        """SELECT m.episodeId, m.completedAt, m.relativePath, t.id AS templateId FROM media_files m
+           JOIN episodes e ON e.id = m.episodeId
+           JOIN sound_templates t ON t.feedId = e.feedId
+           LEFT JOIN sound_scans s ON s.episodeId = m.episodeId AND s.templateId = t.id AND s.completedAt = m.completedAt
+           WHERE m.state = 'Complete' AND m.completedAt IS NOT NULL AND s.episodeId IS NULL
+           ORDER BY m.completedAt DESC, m.episodeId, t.id LIMIT :limit""",
+    )
+    suspend fun pendingScans(limit: Int): List<SoundScanJobRow>
+
+    @Query("SELECT COUNT(*) FROM media_files WHERE episodeId = :episodeId AND state = 'Complete' AND completedAt = :completedAt")
+    suspend fun isCurrentDownload(episodeId: Long, completedAt: Long): Int
+
+    @Query("SELECT COUNT(*) FROM sound_templates WHERE id = :id")
+    suspend fun templateExists(id: Long): Int
+
+    @Upsert
+    suspend fun upsertScan(scan: SoundScanEntity)
+
+    @Query("DELETE FROM sound_matches WHERE episodeId = :episodeId AND templateId = :templateId")
+    suspend fun clearMatches(episodeId: Long, templateId: Long)
+
+    @Insert
+    suspend fun insertMatches(matches: List<SoundMatchEntity>)
+
+    /** Matches in the download on the phone now (not an earlier copy), in time order. */
+    @Query(
+        """SELECT sm.* FROM sound_matches sm JOIN media_files m ON m.episodeId = sm.episodeId
+           WHERE sm.episodeId = :episodeId AND m.state = 'Complete' AND m.completedAt = sm.completedAt
+           ORDER BY sm.startMs, sm.templateId""",
+    )
+    fun observeMatches(episodeId: Long): Flow<List<SoundMatchEntity>>
+
+    @Query(
+        """SELECT sm.*, e.title AS episodeTitle, t.name AS templateName, t.category AS category FROM sound_matches sm
+           JOIN episodes e ON e.id = sm.episodeId JOIN sound_templates t ON t.id = sm.templateId
+           ORDER BY sm.episodeId DESC, sm.startMs LIMIT :limit""",
+    )
+    fun observeAllMatches(limit: Int): Flow<List<SoundMatchListRow>>
+
+    @Query(
+        """SELECT s.*, e.title AS episodeTitle, t.name AS templateName FROM sound_scans s
+           JOIN episodes e ON e.id = s.episodeId JOIN sound_templates t ON t.id = s.templateId
+           ORDER BY s.scannedAt DESC, s.episodeId, s.templateId LIMIT :limit""",
+    )
+    fun observeScans(limit: Int): Flow<List<SoundScanListRow>>
 }

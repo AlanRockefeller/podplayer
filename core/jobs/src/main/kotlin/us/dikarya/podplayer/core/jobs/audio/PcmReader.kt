@@ -71,6 +71,8 @@ sealed interface PcmResult {
         val bytesRead: Long,
         val wallMs: Long,
         val peakHeapBytes: Long,
+        /** Where the audio handed to the sink starts in the file (0 unless a window was asked for). */
+        val startUs: Long = 0,
     ) : PcmResult
 
     data class Failed(val problem: DecodeProblem, val decoder: String? = null, val wallMs: Long = 0) : PcmResult
@@ -93,9 +95,22 @@ class PcmReader(
     private val heapUsed: () -> Long = { Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } },
     private val log: AppLog? = null,
 ) {
-    fun read(file: File, sink: PcmSink, cancelled: () -> Boolean = { false }): PcmResult {
+    /**
+     * Decodes [file] into [sink]. With a window ([startUs] to [endUs], M2-S6's "Mark ad sound"), only that part reaches
+     * the sink: the reader seeks to it through the container's seek map when it has one (MP3s without a seek table use
+     * constant-bitrate seeking), else decodes from the start and drops what comes before, and stops at [endUs]. Times
+     * come from the samples' own timestamps, so they are as exact as the file's seek map (frames for WAV and MP4,
+     * about a frame for constant-bitrate MP3).
+     */
+    fun read(
+        file: File,
+        sink: PcmSink,
+        cancelled: () -> Boolean = { false },
+        startUs: Long = 0,
+        endUs: Long = Long.MAX_VALUE,
+    ): PcmResult {
         val start = nanoTime()
-        val run = Run(sink, cancelled, start)
+        val run = Run(sink, cancelled, start, startUs.coerceAtLeast(0), endUs)
         fun failed(problem: DecodeProblem) = PcmResult.Failed(problem, run.decoder?.name, (nanoTime() - start) / 1_000_000)
         return try {
             RandomAccessFile(file, "r").use { raf -> run.read(raf) }
@@ -120,9 +135,18 @@ class PcmReader(
 
     private class Stop(val problem: DecodeProblem) : RuntimeException(null, null, false, false)
 
+    /** The window's end was reached: a normal end, not a failure. */
+    private class WindowEnd : RuntimeException(null, null, false, false)
+
     private class Sample(val data: ByteArray, val timeUs: Long)
 
-    private inner class Run(private val sink: PcmSink, private val cancelled: () -> Boolean, private val start: Long) {
+    private inner class Run(
+        private val sink: PcmSink,
+        private val cancelled: () -> Boolean,
+        private val start: Long,
+        private val windowStartUs: Long,
+        private val windowEndUs: Long,
+    ) {
         private val deadline = start + limits.timeLimit.inWholeNanoseconds
         var decoder: PcmDecoder? = null
         private var bytesRead = 0L
@@ -131,6 +155,13 @@ class PcmReader(
         private var sampleRate = 0
         private var channels = 0
         private var blocks = 0
+        private val windowed = windowStartUs > 0 || windowEndUs != Long.MAX_VALUE
+
+        /** The first sample's time since the last seek (null until one is decoded), and decoded time since then. */
+        private var timelineStartUs: Long? = null
+        private var timelineUs = 0.0
+        private var deliveredStartUs: Long? = null
+        private var seekTried = false
         private val heapBaseline = heapUsed()
         private var peakHeap = 0L
         private val output = Output()
@@ -148,12 +179,34 @@ class PcmReader(
                 val us = n * 1_000_000.0 / sampleRate
                 if (durationUs + us > limits.maxDurationUs) throw Stop(DecodeProblem.TooLong)
                 durationUs += us
-                frames += n
-                sink.pcm(block, n)
+                if (windowed) deliverWindowed(block, n, us) else deliver(block, n)
                 if (++blocks % HEAP_SAMPLE_EVERY == 0) samplePeakHeap()
             },
         )
         private val pcmOut: (ByteBuffer, PcmFormat) -> Unit = converter::accept
+
+        private fun deliver(block: FloatArray, n: Int) {
+            frames += n
+            sink.pcm(block, n)
+        }
+
+        /** The part of a block inside the window, by the timeline the samples' timestamps started. */
+        private fun deliverWindowed(block: FloatArray, n: Int, us: Double) {
+            val blockStart = (timelineStartUs ?: 0L) + timelineUs
+            timelineUs += us
+            val blockEnd = blockStart + us
+            if (blockStart >= windowEndUs) throw WindowEnd()
+            if (blockEnd <= windowStartUs) return
+            val from = if (blockStart < windowStartUs) Math.ceil((windowStartUs - blockStart) * sampleRate / 1_000_000.0).toInt().coerceIn(0, n) else 0
+            val to = if (blockEnd > windowEndUs) Math.ceil((windowEndUs - blockStart) * sampleRate / 1_000_000.0).toInt().coerceIn(from, n) else n
+            if (deliveredStartUs == null && to > from) deliveredStartUs = Math.round(blockStart + from * 1_000_000.0 / sampleRate)
+            if (from == 0 && to == n) {
+                deliver(block, n)
+            } else if (to > from) {
+                deliver(block.copyOfRange(from * channels, to * channels), to - from)
+            }
+            if (blockEnd >= windowEndUs) throw WindowEnd()
+        }
 
         fun read(raf: RandomAccessFile): PcmResult {
             val length = raf.length()
@@ -163,10 +216,12 @@ class PcmReader(
             try {
                 extractor.init(output)
                 decodeAll(extractor, raf, length)
+                converter.flush()
+            } catch (_: WindowEnd) {
+                // The window is complete; the rest of the file isn't needed.
             } finally {
                 extractor.release()
             }
-            converter.flush()
             samplePeakHeap()
             sink.end()
             return PcmResult.Done(
@@ -178,6 +233,7 @@ class PcmReader(
                 bytesRead = bytesRead,
                 wallMs = (nanoTime() - start) / 1_000_000,
                 peakHeapBytes = peakHeap,
+                startUs = deliveredStartUs ?: windowStartUs,
             )
         }
 
@@ -213,6 +269,9 @@ class PcmReader(
                         }
                         else -> extractorEnded = true
                     }
+                    if (!seekTried && windowStartUs > 0 && !extractorEnded) {
+                        seekToWindow(extractor, length)?.let { position -> input = inputAt(raf, position, length) }
+                    }
                 }
                 val d = decoder ?: run {
                     val format = output.audioFormat
@@ -232,6 +291,7 @@ class PcmReader(
                 while (true) {
                     val sample = output.peek() ?: break
                     if (!d.queueInput(sample.data, sample.data.size, sample.timeUs)) break
+                    if (timelineStartUs == null) timelineStartUs = sample.timeUs.coerceAtLeast(0)
                     output.pop()
                     progressed = true
                 }
@@ -251,9 +311,30 @@ class PcmReader(
             }
         }
 
+        /**
+         * Once the container has given its seek map: moves the extractor to the last seek point at or before the window's
+         * start and returns the byte position to read from, or null to decode from the start and drop what comes before
+         * (no seek map yet, not seekable, or audio already decoded). Tried once.
+         */
+        private fun seekToWindow(extractor: Extractor, length: Long): Long? {
+            val map = output.seekMap ?: return null
+            seekTried = true
+            if (!map.isSeekable || frames > 0 || timelineStartUs != null) return null
+            val point = map.getSeekPoints(windowStartUs).first
+            if (point.position !in 0..length || point.timeUs < 0 || point.timeUs > windowStartUs) return null
+            extractor.seek(point.position, point.timeUs)
+            output.clear()
+            decoder?.release()
+            decoder = null
+            timelineStartUs = null
+            timelineUs = 0.0
+            return point.position
+        }
+
         /** The first extractor that recognises the file, or null. Each gets a fresh input from the start. */
         private fun sniff(raf: RandomAccessFile, length: Long): Extractor? {
-            val candidates = DefaultExtractorsFactory().createExtractors()
+            // Constant-bitrate seeking gives MP3s without a seek table a seek map, so a window needn't decode from the start.
+            val candidates = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).createExtractors()
             var chosen: Extractor? = null
             try {
                 for (candidate in candidates) {
@@ -310,6 +391,7 @@ class PcmReader(
             var audioFormat: Format? = null
             var sawTracks = false
             var encrypted = false
+            var seekMap: SeekMap? = null
             private var audio: AudioTrack? = null
             private val samples = ArrayDeque<Sample>()
             private var queuedBytes = 0L
@@ -326,6 +408,13 @@ class PcmReader(
                 queuedBytes -= samples.removeFirst().data.size
             }
 
+            /** After a seek: samples read before it are dropped. */
+            fun clear() {
+                samples.clear()
+                queuedBytes = 0
+                audio?.reset()
+            }
+
             override fun track(id: Int, type: Int): TrackOutput {
                 sawTracks = true
                 if (type == C.TRACK_TYPE_AUDIO && audio == null) return AudioTrack().also { audio = it }
@@ -334,12 +423,18 @@ class PcmReader(
 
             override fun endTracks() = Unit
 
-            override fun seekMap(seekMap: SeekMap) = Unit
+            override fun seekMap(seekMap: SeekMap) {
+                this.seekMap = seekMap
+            }
 
             /** Sample bytes arrive first, then the sample's metadata names the last `size` bytes before `offset`. */
             inner class AudioTrack : TrackOutput {
                 private var pending = ByteArray(64 * 1024)
                 private var pendingSize = 0
+
+                fun reset() {
+                    pendingSize = 0
+                }
 
                 override fun format(format: Format) {
                     if (audioFormat == null) audioFormat = format

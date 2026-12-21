@@ -306,4 +306,59 @@ class PcmReaderTest {
         assertTrue(result.wallMs >= 0 && result.peakHeapBytes >= 0)
         assertEquals("raw", result.decoder)
     }
+
+    /** M2-S6: 8 kHz mono 16-bit whose sample n holds n % 30,000, so a sample tells where in the file it came from. */
+    private fun countingWav(seconds: Int): ByteArray =
+        TestWav.build(8_000, 1, FloatArray(8_000 * seconds) { (it % 30_000) / 32_767f })
+
+    private fun sampleIndex(value: Float): Int = Math.round(value * 32_768f)
+
+    @Test
+    fun aWindowGivesOnlyThatPartFromItsStart() {
+        val bytes = countingWav(20)
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(bytes), sink, startUs = 12_500_000, endUs = 14_500_000))
+        assertEquals(16_000.0, sink.samples.size.toDouble(), 1.0)
+        assertEquals(100_000 % 30_000, sampleIndex(sink.samples.first()))
+        assertEquals(((116_000 - 1) % 30_000).toDouble(), sampleIndex(sink.samples.last()).toDouble(), 1.0)
+        assertEquals(12_500_000.0, result.startUs.toDouble(), 125.0)
+        assertTrue(sink.ended)
+        // It seeked: most of the file before the window was never read.
+        assertTrue("read ${result.bytesRead} of ${bytes.size}", result.bytesRead < bytes.size * 0.4)
+    }
+
+    @Test
+    fun aWindowOverTheEndGivesWhatThereIs() {
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(countingWav(5)), sink, startUs = 4_000_000, endUs = 9_000_000))
+        assertEquals(8_000, sink.samples.size)
+        assertEquals(32_000 % 30_000, sampleIndex(sink.samples.first()))
+        assertEquals(4_000_000.0, result.startUs.toDouble(), 125.0)
+        val none = Collect()
+        done(PcmReader().read(fileOf(countingWav(5)), none, startUs = 6_000_000, endUs = 9_000_000))
+        assertEquals(0, none.samples.size)
+    }
+
+    @Test
+    fun aFileWithoutASeekMapIsDecodedFromTheStartAndCut() {
+        // One Matroska cluster and no cues: not seekable. Sample n of the file is n % 32,000, at 8 kHz.
+        val sink = Collect()
+        val result = done(PcmReader().read(fileOf(TestMkv.lacedPcm(200, 800)), sink, startUs = 3_000_000, endUs = 5_000_000))
+        assertEquals(16_000, sink.samples.size)
+        assertEquals(24_000, sampleIndex(sink.samples.first()))
+        assertEquals(3_000_000.0, result.startUs.toDouble(), 125.0)
+    }
+
+    @Test
+    fun anMp3WithoutASeekTableSeeksByItsConstantBitrate() {
+        fakeMp3Decoder()
+        val bytes = TestAudio.mp3(400)
+        val sink = Collect()
+        val whole = done(PcmReader().read(fileOf(bytes), Collect()))
+        val start = whole.durationMs * 1000 * 3 / 4
+        val result = done(PcmReader().read(fileOf(bytes), sink, startUs = start, endUs = start + 1_000_000))
+        assertEquals(start.toDouble(), result.startUs.toDouble(), 30_000.0)
+        assertEquals(44_100.0, sink.samples.size / 2.0, 1_152.0)
+        assertTrue("read ${result.bytesRead} of ${bytes.size}", result.bytesRead < bytes.size / 2)
+    }
 }

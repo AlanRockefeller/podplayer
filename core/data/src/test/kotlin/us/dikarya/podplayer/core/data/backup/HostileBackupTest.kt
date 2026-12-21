@@ -313,6 +313,21 @@ class HostileBackupTest {
                 tamperedDatabase("INSERT INTO ad_skips (episodeId, at, startMs, endMs, category, source, skippedBy) VALUES (1, 0, 0, 20000, 'PaidAd', 'Chapter', 'Telepathy')"),
             ),
         )
+        // M2-S6: a sound's category and a scan's problem.
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO sound_templates (feedId, category, name, pcm, lengthMs, createdAt) SELECT id, 'Jingle', NULL, zeroblob(32000), 1000, 0 FROM feeds LIMIT 1"),
+            ),
+        )
+        refused(
+            RestoreProblem.UnexpectedContent,
+            with(
+                BackupArchive.DATABASE,
+                tamperedDatabase("INSERT INTO sound_scans (episodeId, templateId, completedAt, scannedAt, audioMs, cpuMs, matches, problem) VALUES (1, 1, 0, 0, 0, 0, 0, 'Gremlins')"),
+            ),
+        )
         // Codex review (PR 3): an unknown position-log cause passed, and reading the log back then failed.
         refused(
             RestoreProblem.UnexpectedContent,

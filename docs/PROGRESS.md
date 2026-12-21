@@ -154,7 +154,7 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change. `:core:jobs` already had
   `media3-exoplayer`; `:playback` tests use the existing `media3-test-utils-robolectric` (`ShadowMediaCodecConfig`).
-- PR: (see below)
+- PR: #32.
 
 ### M2-S1 Chapters (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):

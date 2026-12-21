@@ -128,8 +128,9 @@ class LoudnessProcessor(private val gains: LoudnessGains) : BaseAudioProcessor()
         val target = target()
         if (target != rampTarget) {
             // Linear over RAMP_SECONDS from what is audible now: the limiter's hold is folded into the gain, so the
-            // ramp alone leads to the new gain and the limiter's slower release can't outlast it (switching off
-            // while the limiter holds would otherwise leave the sound turned down for another 150 ms or so).
+            // ramp alone leads to the new gain and the limiter's 150 ms release doesn't drag on after it (switching
+            // off while the limiter holds left the sound turned down well past the ramp). A peak during the ramp
+            // can still engage the limiter; once not boosting it lets go within one more ramp's time.
             current *= limiter
             limiter = 1f
             rampTarget = target

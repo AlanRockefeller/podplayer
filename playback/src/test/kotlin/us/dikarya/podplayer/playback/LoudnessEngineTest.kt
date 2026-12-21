@@ -6,13 +6,20 @@
 
 package us.dikarya.podplayer.playback
 
+import android.os.Looper
+import androidx.media3.session.MediaSession
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 
 /**
  * M2-S2: the engine keeps the gain of every episode in the player (the loaded one and the next) in the table the
@@ -61,6 +68,38 @@ class LoudnessEngineTest {
         assertEquals(1.5f, h.gains.gainDb(1))
         h.release()
     }
+
+    /**
+     * A controller (Bluetooth resumption, a car's list) gets its items from the engine and the session prepares
+     * them, without load(): the first episode's gain must be in the table before the items are handed over.
+     */
+    private fun itemsWaitForTheirGain(items: suspend (Harness) -> MediaSession.MediaItemsWithStartPosition?) {
+        val h = Harness()
+        h.store.add(1, file = File("/data/1.mp3"))
+        val firstGain = CompletableDeferred<Float?>()
+        h.store.loudnessFlow = { flow { emit(firstGain.await()) } }
+        h.start()
+        var answer: MediaSession.MediaItemsWithStartPosition? = null
+        h.scope.launch { answer = items(h) }
+        // The main looper alone, without moving its clock: the player's idle() lets the clock run, which would end
+        // the engine's bounded wait.
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull("not handed over while its gain is on its way", answer)
+        firstGain.complete(5f)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNotNull(answer)
+        assertEquals(5f, h.gains.gainDb(1))
+        h.release()
+    }
+
+    @Test
+    fun resumptionItemsComeWithTheirGain() = itemsWaitForTheirGain { h ->
+        h.store.current = 1
+        h.engine.resumptionItems()
+    }
+
+    @Test
+    fun aControllersChoiceComesWithItsGain() = itemsWaitForTheirGain { it.engine.itemsStartingWith(1) }
 
     @Test
     fun anEpisodeThatLeavesThePlayerIsForgotten() {

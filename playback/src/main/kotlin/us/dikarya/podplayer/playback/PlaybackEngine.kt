@@ -458,6 +458,7 @@ class PlaybackEngine(
         val id = startingEpisodeId(queue) ?: return null
         val episode = store.episode(id) ?: return null
         val next = queue.firstOrNull { it != id }?.let { store.episode(it) }
+        awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(
             listOfNotNull(itemFor(episode), next?.let(::itemFor)),
             0,
@@ -474,6 +475,7 @@ class PlaybackEngine(
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         val start = store.startPosition(episode.id)
         if (start > 0) logPosition(episode.id, 0, start, PositionCause.Restore)
+        awaitGain(episode)
         return MediaSession.MediaItemsWithStartPosition(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
     }
 
@@ -578,7 +580,7 @@ class PlaybackEngine(
         nextSaved = next?.let { it.id to store.startPosition(it.id) }
         // A measured download plays at its gain from its first sample (M2-S2): the last suspension before the player
         // gets the item, so nothing between here and setMediaItems can drop the value again.
-        if (loudness != null && episode.localFile != null && id !in brokenFiles) awaitGain(loudness, id)
+        awaitGain(episode)
         if (released) return false
         if (currentId != null && currentId != id) persist()
         // The new id and the new item together, with no suspension between: a Pause in between would save the old
@@ -614,11 +616,16 @@ class PlaybackEngine(
     }
 
     /**
-     * Puts [id]'s gain in [gains] before its file is prepared. The collector in [start] keeps gains current, but
+     * Puts [episode]'s gain in [loudness] before its file is prepared, by us ([load]) or by a controller (the items
+     * from [resumptionItems] and [itemsStartingWith]). The collector in [start] keeps gains current, but
      * asynchronously, and may not have answered for an episode loaded just now. Waits at most [LOUDNESS_WAIT_MS]: a
      * store that doesn't answer delays playback that long and no longer (the collector sets the gain when it comes).
      */
-    private suspend fun awaitGain(gains: LoudnessGains, id: Long) {
+    private suspend fun awaitGain(episode: PlayableEpisode) {
+        val gains = loudness ?: return
+        // Only a downloaded file gets a gain (itemFor plays one unless it failed this session).
+        if (episode.localFile == null || episode.id in brokenFiles) return
+        val id = episode.id
         try {
             val answered = withTimeoutOrNull(LOUDNESS_WAIT_MS) {
                 gains.set(id, store.loudnessGainDb(id).first())

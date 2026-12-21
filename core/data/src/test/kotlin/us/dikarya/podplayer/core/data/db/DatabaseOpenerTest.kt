@@ -475,4 +475,31 @@ class DatabaseOpenerTest {
         assertEquals("damaged", File(dir, "damaged-1.db").readText())
         assertEquals(3, dir.list()!!.count { it.startsWith("replaced-") && it.endsWith(".db") })
     }
+
+    @Test
+    fun aStagedRestoreThatCantBeCheckedNowIsKeptForTheNextStart() = runBlocking {
+        // CodeRabbit review (PR #28): any error opening the staged copy counted as damage, so a good restore that
+        // couldn't be checked at that moment was deleted, marker and all.
+        assumeFalse("root can read any file", System.getProperty("user.name") == "root")
+        libraryWithABackup()
+        val layer = layers.open()
+        layer.awaitRepositories()!!.feeds.subscribe("https://second.example.com/feed", false)
+        assertTrue(layer.restore(layer.backups.candidates().first()) is StageResult.Staged)
+        layer.close()
+        val staged = layers.files.stagedDatabase
+        assertTrue(staged.setReadable(false, false) && staged.setWritable(false, false))
+        try {
+            val blocked = layers.open()
+            assertEquals(DataState.Failed(OpenProblem.CouldNotOpen), blocked.state.first { it !is DataState.Opening })
+            assertTrue("the restore is still pending", layers.files.pendingRestoreMarker.exists())
+            assertTrue(staged.exists())
+            blocked.close()
+        } finally {
+            staged.setReadable(true, false)
+            staged.setWritable(true, false)
+        }
+        val next = layers.open()
+        assertEquals("the restore finished", 1, next.awaitRepositories()!!.feeds.feeds().first().size)
+        next.close()
+    }
 }

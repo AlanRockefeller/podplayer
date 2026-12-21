@@ -53,6 +53,7 @@ val fuzzSeeds = tasks.register<Sync>("fuzzSeeds") {
     from(testingResources.resolve("samples/chapters")) { into("$pkg/ChaptersParserFuzzTestInputs") }
     from(file("src/fuzz/findings/chapters")) { into("$pkg/ChaptersParserFuzzTestInputs") }
     from(testingResources.resolve("corpus/id3")) { into("$pkg/Id3ChapterEndsFuzzTestInputs") }
+    from(file("src/fuzz/findings/id3")) { into("$pkg/Id3ChapterEndsFuzzTestInputs") }
 }
 fuzz.resources.srcDir(fuzzSeeds)
 

@@ -6,7 +6,8 @@ a reviewer reads it to see what was really done.
 ## Current state
 - Milestone: M2, planning (2026-12-20). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
-- Next: M2-S1 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged; the owner's
+- M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
+- Next: M2-S2 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged; the owner's
   M2 planning questions are answered, so nothing gates S1.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
@@ -59,6 +60,69 @@ Plan (written before the code; the session runs unattended in the owner's `/batc
    MP4 fixtures built in code; the loader against MockWebServer (no bulk fetch, validators, limits, failure keeps
    the last good copy); chapter jumps in idle, buffering, playing, paused, ended and error with cause `Chapter`,
    plus the command matrix; the session metadata; the player view model and screen.
+
+- Done: all eight steps, as planned.
+  - `:core:model`: `Chapter`, `ChapterSource`, `ChapterProblem`, `ChapterList` (listed, current, next, previous
+    with a 3 s "restart this chapter first" rule, seek-bar marks), position-log cause `Chapter` (Settings › Logs
+    shows it).
+  - `:core:feed`: `ChapterRules` (one normaliser for both sources) and `ChaptersJson`. Before building the JSON tree a
+    scan outside strings counts nesting depth (32) and structural tokens (100,000), so a 5 MB `[[[[` or a million
+    `{}` is refused without being built; the tree is kotlinx-serialization's, catching its exceptions and stack
+    overflow. Over a limit: `TooLarge`, `TooMany`, `Malformed` or `TooSlow`.
+  - `:core:data`: schema v8 (`chapters`, `chapter_sources`, both cascading with their episode), `Migrations.V7_TO_V8`,
+    `ChapterRepository` (store a read, "not modified", a failure that keeps the last good chapters and, for the same
+    address, the validators; drop a source; the choice recorded in `chosen` on every write); the three new enum
+    columns are in the restore checks.
+  - `:core:jobs`: `FileChapterReader` (Media3 `DefaultExtractorsFactory`, artwork off, reads until the first audio
+    sample; ID3 tag size checked from its header before any extractor runs (16 MiB), 64 MiB read and 10 s limits,
+    out-of-memory and runtime failures caught; `CTOC` reachable from the root table, through nested tables and
+    loops, decides `toc`; `TIT2` title, the first URL link frame as link), `ChapterLoader` (`Jobs.chapters`): `ensure` (feed file
+    when due, then the download's chapters if that download wasn't read yet) and `afterDownload` (file only, from
+    `DownloadRunner`'s new `onComplete`). A change of choice goes to the app log ("Episode 12 now uses 8 chapters
+    from the feed's chapters file"), never an address.
+  - `:playback`: `PlaybackStore.chapters`/`loadChapters` (default no-ops), the engine follows the loaded episode's
+    chapters and loads them when it loads (never the preloaded next one's); `jumpToChapter`/`nextChapter`/
+    `previousChapter` name the episode and are ignored unless it is loaded; custom commands `JUMP_TO_CHAPTER`,
+    `NEXT_CHAPTER`, `PREVIOUS_CHAPTER` (own UI only, like the others). A car's or headset's next/previous stay skips.
+  - Session metadata (checked in the media3-session 1.11.1 classes: the notification reads `player.getMediaMetadata()`
+    title and artist; the platform session's metadata comes from the same call, title/displayTitle and
+    subtitle/artist): `PodPlayer.getMediaMetadata()` returns the item's metadata with artist and subtitle set to the
+    current chapter's title, and a chapter change is sent to the session's listeners as `onMediaMetadataChanged`.
+    The media item is untouched (no reload, no glitch), so our screens, which read the item, keep the show's name.
+  - `:app`: the current chapter under the show's name, chapter marks cut into the seek bar's track (background
+    token), previous/next chapter buttons and a Chapters button beside the sleep timer, only when the episode has
+    chapters; the Chapters sheet lists toc chapters with start time and title ("Chapter 3" when untitled), current
+    one selected, tap to jump. Opening an episode's page loads its chapters (process scope).
+- Tests added: `ChapterListTest`, `ChapterRulesTest`, `ChaptersJsonTest`, `HostileChaptersCorpusTest` (one test per
+  corpus file in `core/testing/.../corpus/chapters/`, plus 10,000 entries, 5 MB of `0,` and of `{}` under 2 s and
+  64 MiB of heap, 100,000-deep nesting, the time limit), the Jazzer target `ChaptersParserFuzzTest`
+  (`./gradlew :core:feed:fuzzChapters`; seeds replayed by `check`, CI fuzzes it 60 s), `FileChapterReaderTest` (ID3
+  v2.4 tags with TIT2, WXXX, APIC, CTOC built in code; an M4A with a QuickTime chapter track and one with Nero
+  `chpl`, built in code; hostile titles and links, a tag declaring 200 MiB, the read and time limits, truncations and
+  random bytes), `ChapterRepositoryTest`, the v8 `MigrationSeeds` entry, two `HostileBackupTest` cases,
+  `ChapterLoaderTest` (MockWebServer: a refresh fetches no chapters; once per week; validators sent; a 503 keeps the
+  last good chapters and retries after an hour; 6 MB, HTML and deep JSON refused; another private host refused with no
+  request; a new address fetched at once without the old validators; five finished downloads make no chapter request;
+  feed over file, logged; a download read once and its chapters dropped with it), `ChapterPlaybackTest` (a jump in
+  idle, buffering, playing, paused, ended and error, logged as `Chapter`; a jump for another episode does nothing;
+  next/previous; only the loaded episode loads chapters; the session's metadata through a real `MediaController`),
+  six chapter commands in `CommandMatrixTest`, `PlayerViewModelTest` and `PlayerScreenUiTest` cases, and
+  `AccessibilityAuditUiTest` cases for the player with chapters and the Chapters sheet's list.
+- Deviations from the spec, and why:
+  - Media3 drops an ID3 `CHAP` whose end is before its start, so a chapter with an end of `0xFFFFFFFF` (read as -1)
+    never reaches us; a `0xFFFFFFFF` start (read as -1) does and is dropped by our rules. Files that use `0xFFFFFFFF`
+    for "no end" lose that chapter. Found by the reader test; not worked around (it would mean parsing ID3 ourselves).
+  - A feed whose `podcast:chapters` type isn't JSON (none other is defined) is skipped rather than fetched.
+  - The chapter's title replaces the show's name on the notification's second line while a chapter is current
+    (Media3's notification has two text lines: title and artist). Without chapters it is the show's name as before.
+- Manual checks for the owner (phone): a Podcasting 2.0 show with chapters (open an episode, play it: the current
+  chapter under the show's name, marks on the seek bar, previous/next chapter, the Chapters sheet; the notification
+  and lock screen show the chapter); a downloaded MP3 with ID3 chapters (download it, play it offline); a jump while
+  paused and after the episode ended; Settings › Logs shows "Chapter" for jumps and the choice line in the app log.
+- Questions for owner: none.
+- Dependencies: `:core:feed` now uses `kotlinx-serialization-json` (allowlisted; the catalog entry already existed and
+  `:core:data` used it). No version or catalog change; no new verification-metadata entry was needed.
+- PR: (below, once opened)
 
 ### M2 planning (2026-12-20)
 Owner: "I have been using it for a month, lets do M2." The sync server goes on the owner's existing host.
@@ -2525,6 +2589,9 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- Chapter images (M2-S1): not decoded; a chapter with an image shows the episode artwork. When added, through the
+  image sandbox like all artwork. Also from M2-S1: chapters on the episode page (only the player shows them), and
+  ID3 chapters whose end is `0xFFFFFFFF` (Media3 drops them).
 - From the review pass (2026-12-01): run `tools/test_podbean_export.py` in CI; a natural episode end logs `Played`
   twice (at 98% and at the end), which would double-count if actions are ever synced; a permitted cold-start Play
   with an empty library starts the service with nothing to play; the clean-up of a kept-aside show can race a load

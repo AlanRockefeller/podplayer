@@ -8,17 +8,23 @@ package us.dikarya.podplayer.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import us.dikarya.podplayer.core.data.repo.Dismissal
 import us.dikarya.podplayer.core.data.repo.Repositories
 import us.dikarya.podplayer.core.model.Episode
 import us.dikarya.podplayer.core.model.Feed
@@ -112,6 +118,42 @@ class HomeViewModel(private val deps: BrowseDeps) : ViewModel() {
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MS), HomeUiState())
+
+    private val dismissed = MutableSharedFlow<Dismissal>(extraBufferCapacity = 8)
+
+    /** Each dismissal from New episodes, for the Undo snackbar (M2-S4). */
+    val dismissals: SharedFlow<Dismissal> = dismissed.asSharedFlow()
+
+    /**
+     * Takes an episode out of New episodes (M2-S4); it stays in its show as it was. Completes with false when nothing
+     * was dismissed (the write failed and was reported, or the library is closed), so a swiped row can come back.
+     */
+    fun dismiss(episodeId: Long): Deferred<Boolean> = viewModelScope.async {
+        var done = false
+        actions.writes.run("Dismiss") {
+            val dismissal = deps.repositories()?.newEpisodes?.dismiss(episodeId)
+            // Null also when it was dismissed already: its row is going either way.
+            done = dismissal != null
+            dismissal?.let { dismissed.emit(it) }
+        }
+        done
+    }
+
+    /**
+     * "Dismiss all": every episode in New episodes from the top row on screen down, older pages not yet loaded
+     * included. An episode that arrives meanwhile is newer than that row, so it isn't dismissed unseen.
+     */
+    fun dismissAll() {
+        val newest = state.value.newEpisodes.firstOrNull()?.episode ?: return
+        actions.writes.launch(viewModelScope, "Dismiss all") {
+            deps.repositories()?.newEpisodes?.dismissAll(through = newest)?.let { dismissed.emit(it) }
+        }
+    }
+
+    /** Puts back exactly what [dismissal] took. */
+    fun undoDismiss(dismissal: Dismissal) {
+        actions.writes.launch(viewModelScope, "Undoing a dismissal") { deps.repositories()?.newEpisodes?.undo(dismissal) }
+    }
 
     fun refresh() = deps.refresh(null)
 

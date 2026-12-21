@@ -8,7 +8,9 @@ package us.dikarya.podplayer.ui.home
 
 import android.app.Application
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -37,8 +39,14 @@ class HomeViewModelTest {
 
     private val env by lazy { BrowseTestEnv(tmp.root) }
 
+    /** Where [collected] collects; cancelled after each test. */
+    private val collectors = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+
     @After
-    fun tearDown() = env.close()
+    fun tearDown() {
+        collectors.cancel()
+        env.close()
+    }
 
     @Test
     fun anEmptyLibraryAsksTheOwnerToFindAShow() {
@@ -191,6 +199,100 @@ class HomeViewModelTest {
 
         vm.refresh()
         assertEquals(listOf<Long?>(null), env.refreshes)
+    }
+
+/** M2-S4 (owner, 2026-12-20): New episodes is where episodes are triaged; a dismissal stays, and can be undone. */
+    @Test
+    fun aDismissedRowLeavesNewEpisodesForGoodAndUndoBringsItBackInPlace(): Unit = runBlocking {
+        val feed = env.show("Alpha", episodes = 3)
+        val (newest, middle, oldest) = env.episodeIds(feed)
+        val vm = HomeViewModel(env.deps)
+        awaitState(vm.state) { it.newEpisodes.size == 3 }
+        val dismissals = collected(vm.dismissals)
+
+        val done = vm.dismiss(middle)
+        eventually { done.isCompleted }
+        assertTrue(done.await())
+        awaitState(vm.state) { s -> s.newEpisodes.map { it.id } == listOf(newest, oldest) }
+        eventually { dismissals.size == 1 }
+        assertEquals(1, dismissals.single().count)
+
+        // Persisted: a new Home (the app opened again) leaves it out too; its show still has it.
+        val again = HomeViewModel(env.deps)
+        awaitState(again.state) { s -> !s.loading && s.newEpisodes.map { it.id } == listOf(newest, oldest) }
+        assertEquals(listOf(newest, middle, oldest), env.episodeIds(feed))
+
+        vm.undoDismiss(dismissals.single())
+        awaitState(vm.state) { s -> s.newEpisodes.map { it.id } == listOf(newest, middle, oldest) }
+    }
+
+    @Test
+    fun startedAndPlayedRowsStayDimmedUntilDismissed(): Unit = runBlocking {
+        val feed = env.show("Alpha", episodes = 3)
+        val (played, started, _) = env.episodeIds(feed)
+        env.repos.playback.setPlayed(played, true)
+        env.repos.playback.savePosition(started, 60_000, 1_800_000)
+        val vm = HomeViewModel(env.deps)
+        val before = awaitState(vm.state) { s -> s.newEpisodes.count { it.started } == 2 }
+        assertEquals(3, before.newEpisodes.size)
+        vm.dismiss(played)
+        vm.dismiss(started)
+        val after = awaitState(vm.state) { it.newEpisodes.size == 1 }
+        assertFalse(after.newEpisodes.single().started)
+        assertTrue("dismissing kept the played mark", env.repos.playback.get(played)!!.played)
+        assertEquals("and the position", 60_000L, env.repos.playback.get(started)!!.positionMs)
+    }
+
+    @Test
+    fun dismissAllEmptiesTheListBeyondTheLoadedPageAndUndoBringsItBack(): Unit = runBlocking {
+        env.show("Alpha", episodes = 70, publishedBase = 1_790_000_000_000L)
+        val vm = HomeViewModel(env.deps)
+        val first = awaitState(vm.state) { it.newEpisodes.size == HomeViewModel.PAGE }
+        val dismissals = collected(vm.dismissals)
+        vm.dismissAll()
+        val empty = awaitState(vm.state) { it.newEpisodes.isEmpty() }
+        assertFalse("nothing older is waiting either", empty.canLoadMore)
+        eventually { dismissals.size == 1 }
+        assertEquals(70, dismissals.single().count)
+        vm.undoDismiss(dismissals.single())
+        val back = awaitState(vm.state) { it.newEpisodes.size == HomeViewModel.PAGE }
+        assertEquals(first.newEpisodes.map { it.id }, back.newEpisodes.map { it.id })
+        assertTrue(back.canLoadMore)
+    }
+
+    @Test
+    fun aRowQueuedFromNewEpisodesStaysThereMarkedQueued(): Unit = runBlocking {
+        val feed = env.show("Alpha", episodes = 2)
+        val (newest, _) = env.episodeIds(feed)
+        val vm = HomeViewModel(env.deps)
+        val state = awaitState(vm.state) { it.newEpisodes.size == 2 }
+        vm.actions.toggleQueue(state.newEpisodes.first { it.id == newest })
+        val queued = awaitState(vm.state) { s -> s.newEpisodes.firstOrNull { it.id == newest }?.queued == true }
+        assertEquals(2, queued.newEpisodes.size)
+        assertEquals(listOf(newest), env.repos.queue.entries().first().map { it.episodeId })
+    }
+
+    @Test
+    fun aDismissalThatCannotBeSavedSaysSoAndKeepsTheRow(): Unit = runBlocking {
+        val feed = env.show("Alpha", episodes = 2)
+        val (newest, _) = env.episodeIds(feed)
+        val vm = HomeViewModel(env.deps)
+        awaitState(vm.state) { it.newEpisodes.size == 2 }
+        val failures = collected(vm.actions.writeFailures)
+        env.beforeRepositories = { throw java.io.IOException("disk full") }
+        val done = vm.dismiss(newest)
+        eventually { done.isCompleted }
+        assertFalse("the row swipes back", done.await())
+        eventually { failures.size == 1 }
+        env.beforeRepositories = {}
+        assertEquals(2, awaitState(vm.state) { !it.loading }.newEpisodes.size)
+    }
+
+    /** Collects [flow] on the main thread (where screens collect) from now on, into the returned list. */
+    private fun <T> collected(flow: kotlinx.coroutines.flow.Flow<T>): List<T> {
+        val items = java.util.Collections.synchronizedList(mutableListOf<T>())
+        collectors.launch { flow.collect { items += it } }
+        return items
     }
 
     @Test

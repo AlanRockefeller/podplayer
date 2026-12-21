@@ -26,7 +26,7 @@ internal const val EPISODE_LIST_COLUMNS =
     "e.id, e.feedId, e.guid, e.title, e.publishedAt, e.firstSeenAt, e.enclosureUrl, e.enclosureType, " +
         "e.enclosureLength, e.durationMs, NULL AS notes, e.imageUrl, e.link, e.season, e.episodeNumber, e.chaptersUrl, " +
         "e.chaptersType, NULL AS extrasJson, e.fingerprint, e.inFeed, e.removedFromFeedAt, e.starred, e.starredAt, " +
-        "e.autoDownloadedAt"
+        "e.autoDownloadedAt, e.dismissedAt"
 
 /** A feed row for lists: every column but the description, categories and extras, which read as null. */
 internal const val FEED_LIST_COLUMNS =
@@ -254,11 +254,35 @@ interface EpisodeDao {
     @Query("SELECT $EPISODE_LIST_COLUMNS FROM episodes e WHERE e.feedId = :feedId ORDER BY e.publishedAt DESC, e.id DESC")
     fun observeForFeed(feedId: Long): Flow<List<EpisodeEntity>>
 
+    /** Home's New episodes (M2-S4): subscribed shows' episodes still in their feed and not dismissed, newest first. */
     @Query(
-        """SELECT $EPISODE_LIST_COLUMNS FROM episodes e JOIN feeds f ON f.id = e.feedId WHERE e.inFeed = 1 AND f.subscribed = 1
+        """SELECT $EPISODE_LIST_COLUMNS FROM episodes e JOIN feeds f ON f.id = e.feedId
+           WHERE e.inFeed = 1 AND f.subscribed = 1 AND e.dismissedAt IS NULL
            ORDER BY e.publishedAt DESC, e.id DESC LIMIT :limit""",
     )
     fun observeLatest(limit: Int): Flow<List<EpisodeEntity>>
+
+    /** The latest dismissal time stored, or null when nothing is dismissed. */
+    @Query("SELECT MAX(dismissedAt) FROM episodes")
+    suspend fun newestDismissal(): Long?
+
+    @Query("UPDATE episodes SET dismissedAt = :at WHERE id = :id AND dismissedAt IS NULL")
+    suspend fun dismiss(id: Long, at: Long): Int
+
+    /**
+     * Dismisses every episode in New episodes listed at or below the row ([publishedAt], [id]) in its order
+     * (newest first, then the higher id): what "Dismiss all" covers.
+     */
+    @Query(
+        """UPDATE episodes SET dismissedAt = :at WHERE dismissedAt IS NULL AND inFeed = 1
+             AND feedId IN (SELECT id FROM feeds WHERE subscribed = 1)
+             AND (publishedAt < :publishedAt OR (publishedAt = :publishedAt AND id <= :id))""",
+    )
+    suspend fun dismissThrough(publishedAt: Long, id: Long, at: Long): Int
+
+    /** Undoes the dismissal made at [at]: those episodes, and only those, are back in New episodes. */
+    @Query("UPDATE episodes SET dismissedAt = NULL WHERE dismissedAt = :at")
+    suspend fun undismiss(at: Long): Int
 
     @Query("SELECT feedId, MAX(publishedAt) AS newest FROM episodes GROUP BY feedId")
     fun observeNewestPerFeed(): Flow<List<FeedNewest>>

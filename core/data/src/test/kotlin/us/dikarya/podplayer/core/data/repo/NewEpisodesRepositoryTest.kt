@@ -1,0 +1,209 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+package us.dikarya.podplayer.core.data.repo
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import us.dikarya.podplayer.core.data.FEED_URL
+import us.dikarya.podplayer.core.data.TestClock
+import us.dikarya.podplayer.core.data.db.PodDatabase
+import us.dikarya.podplayer.core.data.episode
+import us.dikarya.podplayer.core.data.openDatabase
+import us.dikarya.podplayer.core.data.parsedFeed
+import us.dikarya.podplayer.core.model.DownloadState
+import us.dikarya.podplayer.core.model.MediaFile
+
+/**
+ * M2-S4: Home's New episodes is where episodes are triaged (owner, 2026-12-20: no separate Inbox). A dismissed
+ * episode leaves the list, stays in its show as it was, and no refresh brings it back; every dismissal can be undone.
+ */
+@RunWith(AndroidJUnit4::class)
+class NewEpisodesRepositoryTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val clock = TestClock()
+    private lateinit var db: PodDatabase
+    private lateinit var repos: Repositories
+    private var feedId = 0L
+
+    /** Newest first, as Home lists them: ids[0] is "Episode 4". */
+    private lateinit var ids: List<Long>
+
+    @Before
+    fun setUp() = runBlocking {
+        db = openDatabase(File(tmp.root, "test.db"))
+        repos = Repositories(db, clock) { "device-1" }
+        feedId = (repos.feeds.subscribe(FEED_URL, false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..4).map { episode(it) }))
+        ids = repos.episodes.forFeed(feedId).first().map { it.id }
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    private suspend fun listed() = repos.episodes.latest(1_000).first().map { it.id }
+
+    @Test
+    fun dismissingTakesAnEpisodeOutOfNewEpisodesAndUndoPutsItBack() = runBlocking {
+        val dismissal = repos.newEpisodes.dismiss(ids[1])!!
+        assertEquals(1, dismissal.count)
+        assertEquals(listOf(ids[0], ids[2], ids[3]), listed())
+        assertEquals(1, repos.newEpisodes.undo(dismissal))
+        assertEquals(ids, listed())
+    }
+
+    @Test
+    fun aDismissedEpisodeStaysInItsShowAsItWas() = runBlocking {
+        val id = ids[0]
+        repos.playback.savePosition(id, 754_000, 1_800_000)
+        repos.queue.add(id)
+        repos.starred.setStarred(id, true)
+        repos.media.upsert(MediaFile(id, "media/$id.mp3", DownloadState.Complete, 10, 10, 1_800_000, 5), clock.now)
+
+        repos.newEpisodes.dismiss(id)!!
+
+        assertTrue("still in its show", id in repos.episodes.forFeed(feedId).first().map { it.id })
+        val record = repos.playback.get(id)!!
+        assertEquals("its position kept", 754_000L, record.positionMs)
+        assertEquals("still unplayed", false, record.played)
+        assertEquals(listOf(id), repos.queue.entries().first().map { it.episodeId })
+        assertTrue(repos.episodes.get(id)!!.starred)
+        assertEquals(DownloadState.Complete, repos.media.get(id)!!.state)
+    }
+
+    @Test
+    fun startedAndPlayedEpisodesStayListedUntilDismissed() = runBlocking {
+        // M1 decision (owner, 2026-11-18): they stay in place, dimmed; now until the owner dismisses them.
+        repos.playback.setPlayed(ids[0], true)
+        repos.playback.savePosition(ids[1], 60_000, 1_800_000)
+        assertEquals(ids, listed())
+        repos.newEpisodes.dismiss(ids[0])!!
+        repos.newEpisodes.dismiss(ids[1])!!
+        assertEquals(listOf(ids[2], ids[3]), listed())
+        assertTrue("played stays played", repos.playback.get(ids[0])!!.played)
+    }
+
+    @Test
+    fun dismissingTwiceOrAnUnknownEpisodeIsNothingToUndo() = runBlocking {
+        val first = repos.newEpisodes.dismiss(ids[0])!!
+        assertNull(repos.newEpisodes.dismiss(ids[0]))
+        assertNull(repos.newEpisodes.dismiss(999_999))
+        repos.newEpisodes.undo(first)
+        assertEquals(ids, listed())
+    }
+
+    @Test
+    fun eachDismissalHasATimeOfItsOwnSoUndoNeverTouchesAnother() = runBlocking {
+        // The same clock reading for both: Undo of one must leave the other dismissed.
+        val first = repos.newEpisodes.dismiss(ids[0])!!
+        val second = repos.newEpisodes.dismiss(ids[1])!!
+        assertNotEquals(first.at, second.at)
+        repos.newEpisodes.undo(first)
+        assertEquals(listOf(ids[0], ids[2], ids[3]), listed())
+    }
+
+    @Test
+    fun dismissAllTakesEveryListedEpisodeAtOrBelowTheNewestTheOwnerSaw() = runBlocking {
+        val other = (repos.feeds.subscribe("https://other.example.com/rss", false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(other, parsedFeed(listOf(episode(2, guid = "o2", url = "https://cdn.example.com/o2.mp3")), title = "Other"))
+        val shown = repos.episodes.latest(1_000).first()
+        val earlier = repos.newEpisodes.dismiss(ids[3])!!
+
+        // A new episode arrives after the list was shown: it is not dismissed unseen.
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..5).map { episode(it) }))
+        val arrived = repos.episodes.forFeed(feedId).first().first().id
+
+        val all = repos.newEpisodes.dismissAll(through = shown.first())!!
+        assertEquals("both shows' episodes but the one already dismissed", shown.size - 1, all.count)
+        assertEquals(listOf(arrived), listed())
+
+        // Undo of Dismiss all puts back exactly what it took, not the earlier single dismissal.
+        assertEquals(all.count, repos.newEpisodes.undo(all))
+        assertEquals((listOf(arrived) + shown.map { it.id }).filter { it != ids[3] }, listed())
+        repos.newEpisodes.undo(earlier)
+        assertEquals(5 + 1, listed().size)
+    }
+
+    @Test
+    fun dismissAllReachesEpisodesBeyondTheLoadedPagesAndUndoBringsThemAllBack() = runBlocking {
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..70).map { episode(it) }))
+        val newest = repos.episodes.latest(30).first().first()
+        val all = repos.newEpisodes.dismissAll(through = newest)!!
+        assertEquals(70, all.count)
+        assertTrue(listed().isEmpty())
+        repos.newEpisodes.undo(all)
+        assertEquals(70, listed().size)
+    }
+
+    @Test
+    fun dismissAllLeavesAShowKeptAsideAlone() = runBlocking {
+        repos.feeds.keepAside("https://aside.example.com/rss", parsedFeed(listOf(episode(9, guid = "a9", url = "https://cdn.example.com/a9.mp3"))))
+        val newest = repos.episodes.latest(10).first().first()
+        assertEquals(4, repos.newEpisodes.dismissAll(newest)!!.count)
+    }
+
+    @Test
+    fun nothingToDismissIsNothingToUndo() = runBlocking {
+        val newest = repos.episodes.latest(10).first().first()
+        assertNotNull(repos.newEpisodes.dismissAll(newest))
+        assertNull(repos.newEpisodes.dismissAll(newest))
+    }
+
+    @Test
+    fun aDismissalTimeFromAHandMadeBackupDoesNotStopDismissing() = runBlocking {
+        // A restored backup can hold anything; the next dismissal must still work and be undoable.
+        db.openHelper.writableDatabase.execSQL("UPDATE episodes SET dismissedAt = ${Long.MAX_VALUE} WHERE id = ${ids[3]}")
+        val dismissal = repos.newEpisodes.dismiss(ids[0])!!
+        assertEquals(listOf(ids[1], ids[2]), listed())
+        repos.newEpisodes.undo(dismissal)
+        assertTrue(ids[0] in listed())
+    }
+
+    @Test
+    fun noRefreshBringsADismissedEpisodeBack() = runBlocking {
+        // LESSONS "Episode identity": whatever the feed does to the item, it is the same episode, still dismissed.
+        val id = ids[0]
+        repos.newEpisodes.dismiss(id)!!
+        val original = episode(4)
+
+        // Edited and re-posted with a newer date.
+        clock.advance(1_000)
+        repos.feeds.applyRefresh(
+            feedId,
+            parsedFeed((1..3).map { episode(it) } + original.copy(title = "Episode 4 (updated)", notes = "<p>New notes</p>", publishedAt = original.publishedAt!! + 10 * 86_400_000L)),
+        )
+        assertEquals(listOf(ids[1], ids[2], ids[3]), listed())
+
+        // Gone from the feed, then back.
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..3).map { episode(it) }))
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..4).map { episode(it) }))
+        assertEquals(listOf(ids[1], ids[2], ids[3]), listed())
+
+        // A new GUID with the same file, then a host move: the same GUID with a new file address.
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..3).map { episode(it) } + original.copy(guid = "moved-guid")))
+        repos.feeds.applyRefresh(
+            feedId,
+            parsedFeed((1..3).map { episode(it) } + original.copy(guid = "moved-guid", enclosure = original.enclosure!!.copy(url = "https://newhost.example.com/4.mp3"))),
+        )
+        assertEquals("still one row for it", 4, repos.episodes.forFeed(feedId).first().size)
+        assertEquals(listOf(ids[1], ids[2], ids[3]), listed())
+    }
+}

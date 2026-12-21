@@ -67,7 +67,7 @@ abstract class PodDatabase : RoomDatabase() {
          * The schema version. Bumping it needs: the exported schema file (written by the build), a migration
          * from the previous version in [Migrations.ALL], and a seed-and-check in MigrationTest.
          */
-        const val VERSION = 10
+        const val VERSION = 11
 
         const val FILE_NAME = "podplayer.db"
     }
@@ -181,5 +181,13 @@ object Migrations {
         }
     }
 
-    val ALL: List<Migration> = listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10)
+    /** M2-S4: an episode dismissed from Home's New episodes. Nothing is dismissed yet. */
+    val V10_TO_V11 = object : Migration(10, 11) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `episodes` ADD COLUMN `dismissedAt` INTEGER")
+        }
+    }
+
+    val ALL: List<Migration> =
+        listOf(V1_TO_V2, V2_TO_V3, V3_TO_V4, V4_TO_V5, V5_TO_V6, V6_TO_V7, V7_TO_V8, V8_TO_V9, V9_TO_V10, V10_TO_V11)
 }

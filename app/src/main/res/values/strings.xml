@@ -67,7 +67,16 @@
     <string name="home_continue">Continue</string>
     <string name="home_your_shows">Your shows</string>
     <string name="home_new_episodes">New episodes</string>
-    <string name="home_no_new_episodes">Nothing new. Everything here is played.</string>
+    <string name="home_no_new_episodes">Nothing new. Dismissed episodes are still on their show\'s page.</string>
+    <!-- Triage on Home (M2-S4) -->
+    <string name="home_dismiss_all">Dismiss all</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_more_episode">More actions for %1$s</string>
+    <string name="episode_in_queue">In queue</string>
+    <plurals name="home_dismissed">
+        <item quantity="one">%d episode dismissed</item>
+        <item quantity="other">%d episodes dismissed</item>
+    </plurals>
 
     <string name="discover_field">Search or paste a feed address</string>
     <string name="discover_field_hint">Searching asks Apple\'s podcast directory. A feed address is checked before you subscribe.</string>

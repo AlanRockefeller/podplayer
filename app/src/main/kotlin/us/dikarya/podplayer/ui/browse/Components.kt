@@ -160,6 +160,8 @@ fun EpisodeRow(
     modifier: Modifier = Modifier,
     /** Leaves out star and queue (they are on the episode page), so the title gets the room. */
     compact: Boolean = false,
+    /** A compact row's last button (Home's "More actions" menu, M2-S4), drawn after Download. */
+    menu: (@Composable () -> Unit)? = null,
 ) {
     val colors = PodplayerTheme.colors
     Column(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen)) {
@@ -183,7 +185,23 @@ fun EpisodeRow(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(episodeMeta(item, withShow = false), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // A compact row has no queue button, so it says when the episode is queued (M2-S4: a swipe queues).
+                        val meta = episodeMeta(item, withShow = false)
+                        if (compact && item.queued) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(painterResource(R.drawable.ic_queue_added), contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    listOf(stringResource(R.string.episode_in_queue), meta).filter { it.isNotEmpty() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             },
@@ -194,6 +212,7 @@ fun EpisodeRow(
                     Row(horizontalArrangement = Arrangement.spacedBy(-COMPACT_OVERLAP)) {
                         PlayButton(item, actions)
                         DownloadButton(item, actions, onDownload)
+                        menu?.invoke()
                     }
                 } else {
                     StarButton(item, actions)

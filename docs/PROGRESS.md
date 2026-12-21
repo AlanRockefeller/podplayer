@@ -4,12 +4,13 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 to S3 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 to S4 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
 - M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
 - M2-S3 (skip intro and outro) done on branch `m2-s3-skip-intro-outro`; schema is v10.
-- Next: M2-S4 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
+- M2-S4 (inbox on Home: dismiss, swipe, Dismiss all) done on branch `m2-s4-home-triage`; schema is v11.
+- Next: M2-S5 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -22,6 +23,93 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2-S4 Inbox on Home (2026-12-21)
+Plan (written before the code; the session runs unattended in the owner's `/batch`). Owner (2026-12-20): no separate
+Inbox; Home's New episodes is where episodes are triaged.
+1. Storage (`:core:data`, tests first): schema v11, `episodes.dismissedAt` (null = not dismissed); `Migrations.V10_TO_V11`,
+   the v10 seed checks nothing is dismissed after the migration, a v11 seed. A refresh never writes the column
+   (`EpisodeFeedFields` leaves it out, as it does stars), so neither an updated item nor one that leaves the feed and
+   comes back brings a dismissed episode back. It travels with backups as part of the database.
+2. Rules (`:core:data`, tests first): `repos.newEpisodes` (`NewEpisodesRepository`):
+   - `dismiss(id)` and `dismissAll(through)` return a `Dismissal` (its time and how many it took); `undo(dismissal)`
+     puts back exactly those episodes. Each dismissal gets a time no other has (later than the newest stored), so
+     Undo of one never touches another.
+   - "Dismiss all" takes every episode in New episodes listed at or below the newest row the owner saw (by date, then
+     id), so an episode that arrives while the owner taps is not dismissed unseen.
+   - Dismissing touches nothing else: the episode stays in its show, played or unplayed as it was, with its position,
+     queue place, star and download.
+   - `episodes.latest` (Home's list, its only user) leaves dismissed episodes out. Started and played episodes stay
+     in place, dimmed, until dismissed (M1 decision kept).
+3. Home (`:app`, tests first):
+   - `HomeViewModel.dismiss`, `dismissAll`, `undoDismiss` through the screen's `WriteGuard`, and a stream of dismissals
+     for the Undo snackbar ("Episode dismissed" / "N episodes dismissed" · Undo) in the shell's snackbar host.
+   - Each New episodes row: swipe left (end to start) to dismiss, swipe right (start to end) to add to the queue or
+     take it out (the same toggle as the queue button elsewhere); the row snaps back after a queue swipe and stays in
+     the list, marked as queued. Swipe backgrounds use theme tokens and name the action.
+   - Matching buttons: a "More actions" menu on each row (Add to queue / Remove from queue, Dismiss), as the queue
+     screen has, and the same two as TalkBack custom actions on the row, so nothing needs a swipe.
+   - "Dismiss all" beside the New episodes heading while the list has rows, with Undo.
+   - Compact rows show a queued mark (an icon and "In queue" in the date line) now that a swipe can queue.
+4. Tests: `NewEpisodesRepositoryTest` (dismiss, Undo, Dismiss all and its Undo, its cutoff, unique times, nothing
+   else touched, refresh never brings one back: updated item, item gone and back, kept-aside and other shows
+   untouched); v10 and v11 `MigrationTest` seeds; `BackupRoundTripTest` (a dismissal survives backup and restore);
+   `HomeViewModelTest` (dismissed rows leave and stay gone in a new view model, Undo, Dismiss all, a played row
+   dismissable, a swipe-queued row stays marked queued); Compose `HomeTriageUiTest` (swipe left dismisses and the
+   snackbar's Undo brings it back; swipe right queues and the row stays; the custom actions and the menu do both
+   without swiping; Dismiss all with Undo); `AccessibilityAuditUiTest` Home case still passes with the new controls.
+   Then `./gradlew check`, PROGRESS, branch `m2-s4-home-triage`, PR.
+- Done: all four steps.
+  - `:core:data`: schema v11 (`episodes.dismissedAt`, `V10_TO_V11`); `repos.newEpisodes` (`NewEpisodesRepository`:
+    `dismiss`, `dismissAll(through)`, `undo`, returning a `Dismissal` with its own time and count); `episodes.latest`
+    (Home's list) leaves dismissed episodes out. A dismissal travels with backups as part of the database.
+  - `:app`: `HomeViewModel.dismiss` (completes false when nothing was dismissed, so a swiped row comes back),
+    `dismissAll`, `undoDismiss`, `dismissals`; on Home, each New episodes row swipes left to dismiss and right to add
+    to the queue or take it out (it springs back and stays, marked "In queue" with an icon in its date line), has the
+    same two as TalkBack custom actions and in a "More actions" menu, and "Dismiss all" sits beside the heading. The
+    snackbar says "1 episode dismissed" / "N episodes dismissed" with Undo (longer for more than one). The empty list
+    now says "Nothing new. Dismissed episodes are still on their show's page." New icon `ic_done` (Material Symbols
+    `check`, in THIRD_PARTY).
+- Tests added: `NewEpisodesRepositoryTest` (11: dismiss and Undo; nothing else touched (position, unplayed, queue,
+  star, download); started and played listed until dismissed; dismissing twice or an unknown id; every dismissal its
+  own time, so one Undo leaves another; Dismiss all's cutoff (an episode that arrives after the list was shown stays)
+  and its exact Undo; Dismiss all beyond the loaded pages (70 episodes) and back; a kept-aside show untouched; nothing
+  to dismiss; a hand-made backup holding the largest time; no refresh brings one back (edited and re-posted, gone and
+  back, new GUID with the same file, host move)); the v10 and v11 `MigrationTest` seeds; `BackupRoundTripTest` (a
+  dismissal survives backup, wipe and restore); `HomeViewModelTest` (5: a dismissal stays gone in a new view model and
+  Undo puts it back in place; started and played rows dimmed until dismissed, keeping their marks; Dismiss all beyond
+  the first page and its Undo; a queued row stays listed, marked; a failed dismissal is reported and keeps the row);
+  `HomeTriageUiTest` (4, Compose: swipe left dismisses, Undo brings the row back displayed and swipeable again; swipe
+  right queues and the row springs back marked "In queue"; TalkBack actions and the menu do both without swiping;
+  Dismiss all with Undo). `AccessibilityAuditUiTest.home` and `EpisodeRowLayoutUiTest` pass with the new button.
+- Deviations from the plan or the spec, and why:
+  - Home rows gain a third button ("More actions") although the owner trimmed them to Play and Download for title
+    room (2026-11-16): M2.md asks for buttons matching the swipes. It overlaps Download like Download overlaps Play, so
+    the title loses about 36 dp; at large font sizes the buttons move under the title as before. Only Home's rows have
+    it; the show page and other lists are unchanged.
+  - Swipe right toggles: on a row already queued it takes it out, like the queue button elsewhere (the background says
+    which). Every queue change shows on the row; only dismissals get an Undo bar, as M2.md asks.
+  - "Dismiss all" takes every episode in New episodes from the top row on screen down, older pages not yet loaded
+    included (the whole back catalogue of every subscribed show), so the list is empty afterwards. An episode that
+    arrives while the owner taps is newer than that row and stays.
+  - Dismissing doesn't take an episode out of the queue, delete its download or stop auto-download from fetching a
+    new one; it only leaves New episodes (M2.md: "stays in its show, unplayed, with its position").
+  - A new dismissal replaces the snackbar, so Undo is offered for the latest one only (as for stars).
+  - Tests were written before each rule's code but compile only once the API exists, so each first ran against
+    finished code (as in earlier sessions). Two swipe rules were checked by breaking the code on purpose (a saved swipe
+    state, so an undone row came back swiped away; no spring-back after a queue swipe): a test failed each time.
+- Manual checks for the owner (phone):
+  - Swipe a New episodes row left: it goes, "1 episode dismissed · Undo" shows; Undo brings it back in place. Swipe one
+    right: it springs back with "In queue" and the queue icon; swipe right again takes it out.
+  - Pull to refresh, or wait for the next check: dismissed episodes don't come back. Open their show: they're there,
+    unplayed or played as before, with their positions.
+  - "Dismiss all", then Undo within the bar's time: everything is back. Then dismiss all for real and see new episodes
+    arrive over the day ("triage Home for a day", M2.md).
+  - TalkBack on: on a row, the actions menu (swipe up then right, or the TalkBack menu) offers "Add to queue" and
+    "Dismiss"; the "More actions" button offers the same.
+  - Titles on Home rows at your usual font size with the new button, and at 200%: still readable, nothing cut off.
+- Questions for owner: none.
+- Dependencies: none added; no version catalog, Gradle or verification-metadata change.
 
 ### M2-S3 Skip intro and outro (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):
@@ -2881,6 +2969,12 @@ Result:
   Feed URLs may go to the owner's own sync server, stored there as received (owner: the host's other users are
   trusted); CLAUDE.md's feed-URL rule now says so.
 
+- Home triage (M2-S4): dismissals change only through `repos.newEpisodes` (`NewEpisodesRepository`), which gives each
+  one a time no other has, so Undo puts back exactly what it took. `episodes.dismissedAt` is never written by a
+  refresh (`EpisodeFeedFields` leaves it out). `episodes.latest` is Home's New episodes and leaves dismissed episodes
+  out; nothing else filters on it. A Home row's swipe state is plain `remember`, not saveable, so a row that comes
+  back after Undo is in place.
+
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
@@ -2946,6 +3040,9 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet
+  to see what was dismissed or bring back one after its Undo bar is gone, except from its show (where it plays as
+  usual); auto-download still fetches a new episode the owner dismissed before it finished downloading.
 - Skip intro and outro (M2-S3): Undo is offered only in the app; a notification, widget or Android Auto Undo button
   could come later (a custom session command those controllers would need to be allowed).
 - Chapter images (M2-S1): not decoded; a chapter with an image shows the episode artwork. When added, through the

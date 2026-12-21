@@ -79,7 +79,7 @@ class PodPlayer internal constructor(private val exo: ExoPlayer, private val eng
     override fun seekToNextMediaItem() = engine.requestSeekToItem(exo.currentMediaItemIndex + 1)
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-        if (positionMs == C.TIME_UNSET) engine.requestSeekToItem(mediaItemIndex) else super.seekTo(mediaItemIndex, positionMs)
+        if (positionMs == C.TIME_UNSET) engine.requestSeekToItem(mediaItemIndex) else engine.requestSeekTo(mediaItemIndex, positionMs)
     }
 
     // A controller's additions go to the database queue, the source of truth for Up Next (CLAUDE.md); the player

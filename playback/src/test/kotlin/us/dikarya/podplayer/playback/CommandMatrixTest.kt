@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.model.Chapter
+import us.dikarya.podplayer.core.model.ShowSkips
 
 /**
  * LESSONS "State-dependent actions": every command in every player state. Each pair gets a fresh engine, so a
@@ -69,6 +70,9 @@ class CommandMatrixTest {
         "nextChapter" to { it.nextChapter(1) },
         "previousChapter" to { it.previousChapter(1) },
         "nextChapterOfAnotherEpisode" to { it.nextChapter(2) },
+        // M2-S3: Undo of the skip on offer (an intro or an outro skip, where the state made one), and a stale one.
+        "undoSkip" to { it.undoSkip(it.skipNotice.value?.serial ?: 1) },
+        "undoStaleSkip" to { it.undoSkip(-1) },
     )
 
     /** Puts a fresh [h] into [state]. Setup can fail too (an error that never comes): the caller releases [h]. */
@@ -77,6 +81,8 @@ class CommandMatrixTest {
         h.store.add(2)
         h.store.add(3, durationMs = 10_000)
         h.store.setChapters(1, listOf(Chapter(0, title = "One"), Chapter(8_000, title = "Two"), Chapter(12_000, title = "Three")))
+        // Intro and outro skips on, so every command also meets an episode that skipped (M2-S3).
+        h.store.setSkips(1, ShowSkips(introSeconds = 2, outroSeconds = 3))
         when (state) {
             State.NothingLoaded -> h.start()
             State.LoadedNotStarted -> {

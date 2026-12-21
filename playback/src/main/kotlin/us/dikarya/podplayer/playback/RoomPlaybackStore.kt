@@ -26,6 +26,7 @@ import us.dikarya.podplayer.core.model.LoudnessGain
 import us.dikarya.podplayer.core.model.MediaFile
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
+import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.core.net.scrubUrls
 
 /**
@@ -111,6 +112,12 @@ class RoomPlaybackStore(
         repos()?.playback?.setPlayed(id, true)
     }
 
+    override suspend fun markUnplayed(id: Long) {
+        repos()?.playback?.setPlayed(id, false)
+    }
+
+    override suspend fun playedNow(id: Long): Boolean = repos()?.playback?.get(id)?.played ?: false
+
     override fun queue(): Flow<List<Long>> = flow {
         val repos = repos() ?: return@flow emit(emptyList())
         emitAll(repos.queue.entries().map { entries -> entries.map { it.episodeId } }.distinctUntilChanged())
@@ -183,6 +190,12 @@ class RoomPlaybackStore(
             LoudnessGain.gainDb(measured?.integratedLufs, measured?.channels ?: 0, on, show.off, show.offsetDb)
         }
         emitAll(gains.distinctUntilChanged())
+    }
+
+    override fun skips(id: Long): Flow<ShowSkips> = flow {
+        val repos = repos() ?: return@flow emit(ShowSkips())
+        val feedId = repos.episodes.get(id)?.feedId ?: return@flow emit(ShowSkips())
+        emitAll(repos.feedSettings.skips(feedId))
     }
 
     private companion object {

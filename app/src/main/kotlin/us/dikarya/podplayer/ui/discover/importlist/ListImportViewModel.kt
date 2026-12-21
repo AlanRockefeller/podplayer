@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -109,17 +110,23 @@ class ListImportViewModel(private val deps: BrowseDeps) : ViewModel() {
     /** Reading or parsing a picked file or pasted import file; whatever the owner does next replaces it. */
     private var reading: Job? = null
 
+    // Before [state], so its first value already holds a shared list (the importer opened empty on CI otherwise).
+    init {
+        takeSharedText()
+    }
+
+    /**
+     * What the screen shows. The screen's own text and rows show at once: the subscribed addresses (a library query)
+     * join when they come, and until then none counts as subscribed. Waiting for that query first left the field
+     * empty for a moment after a share, and swallowed what the owner typed meanwhile (ShareIntoAppUiTest on CI).
+     */
     val state: StateFlow<ListImportUiState> = combine(
         local,
         deps.online,
         // Every address of a subscribed show, the ones its feed moved from too (UI1-4).
-        deps.withRepositories<Map<String, Long>>(emptyMap()) { repos -> repos.feeds.subscribedUrls() },
+        deps.withRepositories<Map<String, Long>>(emptyMap()) { repos -> repos.feeds.subscribedUrls() }.onStart { emit(emptyMap()) },
     ) { state, online, subscribed -> state.copy(online = online, subscribedUrls = subscribed) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ListImportUiState())
-
-    init {
-        takeSharedText()
-    }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, local.value.copy(online = deps.online.value))
 
     /**
      * Text shared into the app waits in [BrowseDeps.sharedText]; it is taken once. While an import subscribes it

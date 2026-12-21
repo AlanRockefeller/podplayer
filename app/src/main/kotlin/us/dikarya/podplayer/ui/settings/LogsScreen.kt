@@ -79,6 +79,9 @@ private fun PositionCause.label(): Int = when (this) {
     PositionCause.Unexplained -> R.string.logs_cause_unexplained
     PositionCause.SilentRecovery -> R.string.logs_cause_silent_recovery
     PositionCause.Chapter -> R.string.logs_cause_chapter
+    PositionCause.SkipIntro -> R.string.logs_cause_skip_intro
+    PositionCause.SkipOutro -> R.string.logs_cause_skip_outro
+    PositionCause.UndoSkip -> R.string.logs_cause_undo_skip
 }
 
 @StringRes

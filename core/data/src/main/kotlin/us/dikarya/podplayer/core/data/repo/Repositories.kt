@@ -36,6 +36,7 @@ import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PositionChange
 import us.dikarya.podplayer.core.model.QueueEntry
 import us.dikarya.podplayer.core.model.ShowLoudness
+import us.dikarya.podplayer.core.model.ShowSkips
 import us.dikarya.podplayer.core.model.assertInvariant
 import us.dikarya.podplayer.core.net.Validators
 import us.dikarya.podplayer.core.net.scrubUrls
@@ -290,6 +291,30 @@ class FeedSettingsRepository internal constructor(private val db: PodDatabase, p
 
     private fun FeedSettingsEntity?.loudness() =
         if (this == null) ShowLoudness() else ShowLoudness(loudnessOff, LoudnessGain.clampOffset(loudnessOffsetDb))
+
+    /** The show's intro and outro skips (M2-S3), held to 0–300 s each: a restored backup can hold anything. */
+    fun skips(feedId: Long): Flow<ShowSkips> = db.feedSettings().observe(feedId).map { it.skips() }.distinctUntilChanged()
+
+    suspend fun skipsNow(feedId: Long): ShowSkips = db.feedSettings().get(feedId).skips()
+
+    /** Each value is held to 0–300 s. Does nothing for a show that's gone. */
+    suspend fun setSkips(feedId: Long, skips: ShowSkips) = db.withTransaction {
+        if (db.feeds().get(feedId) == null) return@withTransaction
+        val old = db.feedSettings().get(feedId) ?: FeedSettingsEntity(feedId)
+        val clamped = skips.normalized()
+        db.feedSettings().upsert(old.copy(skipIntroSeconds = clamped.introSeconds, skipOutroSeconds = clamped.outroSeconds))
+    }
+
+    /** Changes one or both skips from what is stored now, in one transaction (two quick changes both land). */
+    suspend fun updateSkips(feedId: Long, change: (ShowSkips) -> ShowSkips) = db.withTransaction {
+        if (db.feeds().get(feedId) == null) return@withTransaction
+        val old = db.feedSettings().get(feedId) ?: FeedSettingsEntity(feedId)
+        val new = change(old.skips()).normalized()
+        db.feedSettings().upsert(old.copy(skipIntroSeconds = new.introSeconds, skipOutroSeconds = new.outroSeconds))
+    }
+
+    private fun FeedSettingsEntity?.skips() =
+        if (this == null) ShowSkips() else ShowSkips(skipIntroSeconds, skipOutroSeconds).normalized()
 
     /** Out-of-range speeds are clamped; NaN or null clears the override. */
     suspend fun setSpeed(feedId: Long, speed: Float?) = db.withTransaction {

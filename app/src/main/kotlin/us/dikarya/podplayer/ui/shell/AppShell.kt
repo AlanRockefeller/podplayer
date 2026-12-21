@@ -77,6 +77,7 @@ import us.dikarya.podplayer.ui.player.MiniPlayerBar
 import us.dikarya.podplayer.ui.player.MiniPlayerViewModel
 import us.dikarya.podplayer.ui.player.PlayerScreen
 import us.dikarya.podplayer.ui.player.PlayerViewModel
+import us.dikarya.podplayer.ui.player.SkipUndoBar
 import us.dikarya.podplayer.ui.queue.QueueScreen
 import us.dikarya.podplayer.ui.queue.QueueViewModel
 import us.dikarya.podplayer.ui.settings.LicensesScreen
@@ -214,6 +215,7 @@ fun AppShell(themeMode: ThemeMode, onThemeModeChange: (ThemeMode) -> Unit, brows
 
     CompositionLocalProvider(LocalSnackbars provides snackbars) {
     DownloadFailureBar(browse)
+    SkipUndoBar(browse.playback)
     Scaffold(
         snackbarHost = { SnackbarHost(snackbars) },
         topBar = {

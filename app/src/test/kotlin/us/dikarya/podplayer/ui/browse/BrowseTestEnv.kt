@@ -37,6 +37,7 @@ import us.dikarya.podplayer.core.net.FetchResult
 import us.dikarya.podplayer.core.net.NetError
 import us.dikarya.podplayer.playback.PlaybackControls
 import us.dikarya.podplayer.playback.PlaybackUiState
+import us.dikarya.podplayer.playback.SkipOffer
 import us.dikarya.podplayer.playback.SleepUi
 import us.dikarya.podplayer.ui.discover.AppleSearch
 import us.dikarya.podplayer.ui.discover.FeedPreviewer
@@ -50,6 +51,14 @@ import us.dikarya.podplayer.ui.discover.importlist.Pacer
 class FakePlayback : PlaybackControls {
     override val state = MutableStateFlow(PlaybackUiState(connected = true))
     val commands = mutableListOf<String>()
+
+    /** M2-S3: the session's Undo offer; a test sets it as the session would. */
+    override val skipOffer = MutableStateFlow<SkipOffer?>(null)
+
+    override fun undoSkip(serial: Long) {
+        commands += "undo skip $serial"
+        if (skipOffer.value?.serial == serial) skipOffer.value = null
+    }
 
     override fun connect() = Unit
 

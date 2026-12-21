@@ -4,11 +4,12 @@ Claude Code updates this file at the end of every session. Keep entries short an
 a reviewer reads it to see what was really done.
 
 ## Current state
-- Milestone: M2, in progress (S1 and S2 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
+- Milestone: M2, in progress (S1 to S3 done, 2026-12-21). M1 is closed on the owner's word after a month of daily use; the plan is
   `docs/milestones/M2.md`; the owner's planning questions are answered (see "Decisions").
 - M2-S1 (chapters) done on branch `m2-s1-chapters`; schema is v8.
 - M2-S2 (decoded audio and loudness) done on branch `m2-s2-decoded-audio-loudness`; schema is v9.
-- Next: M2-S3 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
+- M2-S3 (skip intro and outro) done on branch `m2-s3-skip-intro-outro`; schema is v10.
+- Next: M2-S4 to M2-S7 (`/batch`, owner, 2026-12-21; M2.md says how phone checks fit a batch). The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #30 (2026-12-21).
 
 ## Session log
@@ -21,6 +22,135 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2-S3 Skip intro and outro (2026-12-21)
+Plan (written before the code; the session runs unattended in the owner's `/batch`):
+1. Rules (`:core:model`, tests first): `ShowSkips` (intro and outro seconds, each held to 0–300) and `SkipRules`:
+   the intro's end is the place to start from, none when the intro is 0 or the windows overlap (intro + outro ≥ the
+   length); the outro's start, none when the outro is 0, the length is unknown or the windows overlap. New position-log
+   causes `SkipIntro`, `SkipOutro` and `UndoSkip` (the last one so the log shows an Undo; M2-S5's ad Undo reuses it),
+   with labels in Settings › Logs.
+2. Storage (`:core:data`): schema v10, `feed_settings` gains `skipIntroSeconds` and `skipOutroSeconds` (0 by
+   default); `Migrations.V9_TO_V10`, the v9 seed checks the defaults, a v10 seed; `FeedSettingsRepository.skips/setSkips`
+   (clamped on write and on read, since a restored backup can hold anything; a show that's gone is a no-op). The
+   settings travel with backups as part of the database.
+3. Engine (`:playback`, tests first, one test per rule; real ExoPlayer with fake media as in the other engine tests):
+   - `PlaybackStore` gives each episode's show skips (`PlayableEpisode.skips`, read with the episode, and a live flow
+     for the loaded episode's show); `markUnplayed` and `playedNow` for Undo.
+   - Intro: an episode is "armed" when it is loaded at 0 (never at a saved position); the first time it starts
+     playing (our load with Play, Play from any controller, the next episode starting after one ends) it jumps to
+     the intro's end if still at 0. Any seek disarms it, so a seek to 0 never skips; a resume never does either.
+     The overlap check uses the engine's length at that moment; with no length known the intro is still skipped.
+   - Outro: while playing, crossing the outro's start ends the episode there, as if it had ended: played, out of
+     Up Next, the next one starts (its own intro skip applies), and the "end of episode" sleep timer stops at that
+     boundary as usual. Needs the player's own length (a feed's length alone never cuts audio) and uses the longer
+     of the player's and the library's. A seek or resume that lands inside the outro plays it (only crossing it
+     while playing skips). The last episode in Up Next ends there (paused at its end, as today).
+   - Each skip is logged with its cause and offers Undo for 10 s (engine-owned: a serial number and an expiry on the
+     engine's handler; cleared by a seek, another episode, or release). Undo of an intro skip goes back to 0:00.
+     Undo of an outro skip (M2.md): the skipped episode comes back where the skip happened with its played mark as
+     it was just before the skip (an episode past 98% was already marked played then and stays so) and its
+     position, at the head of Up Next; the episode that had started goes back to the next place in Up Next at the
+     position it had before; play or pause stays as it is. After Undo the outro isn't skipped again in that load.
+     When an outro skip starts an episode whose intro is skipped too, the outro's Undo is the one offered (it
+     undoes both).
+   - Session: the offer goes into the session extras; an own-UI-only `UNDO_SKIP` command with the serial (a stale
+     snackbar can't undo a newer skip). `CommandMatrixTest` gains Undo in every state.
+4. UI (`:app`): the show page gets "Skip intro" and "Skip outro" menus (Off, 5 s … 5 min) beside Loudness; a
+   shell-wide snackbar "Skipped intro · Undo" / "Skipped outro · Undo" shown exactly while the session offers it.
+   `PlaybackControls` gains the offer as its own flow (so it doesn't start position polling) and `undoSkip`.
+5. Tests listed per step above, plus `RoomPlaybackStoreTest` cases, `ShowViewModelTest` cases, a Compose test for
+   the snackbar, and a session-extras round trip. Then `./gradlew check`, PROGRESS, branch, PR.
+- Done: all five steps.
+  - `:core:model`: `ShowSkips` (intro and outro seconds, each held to 0–300 s) and `SkipRules` (`introEnd`,
+    `outroStart`); causes `SkipIntro`, `SkipOutro`, `UndoSkip`.
+  - `:core:data`: schema v10 (`feed_settings.skipIntroSeconds`, `skipOutroSeconds`, 0 by default; `V9_TO_V10`);
+    `FeedSettingsRepository.skips`, `skipsNow`, `setSkips` and `updateSkips` (one field changed in one
+    transaction), held to range on write and on read.
+  - `:playback`: `PlaybackStore.skips(id)` (a live flow of the episode's show's skips), `markUnplayed`, `playedNow`;
+    the engine rules as planned (intro armed only when loaded at its start and skipped when it first starts playing;
+    outro skipped only when crossed while playing and the player knows the length); `skipNotice` (the offer) and
+    `undoSkip(serial)`; the offer in the session extras and an own-UI-only `UNDO_SKIP` command;
+    `PlaybackControls.skipOffer` and `undoSkip`.
+  - `:app`: the show page's "Skip intro" and "Skip outro" menus (Off, 5, 10, 15, 20, 30, 45 s, 1, 1 min 30 s, 2, 3,
+    4, 5 min) beside Loudness; `SkipUndoBar` in the app shell ("Skipped intro" / "Skipped outro" with Undo, shown
+    while the session offers it, on any screen); Settings › Logs labels for the three new causes.
+- Tests added: `SkipRulesTest` (8); `SkipIntroOutroTest` (24, real ExoPlayer with fake media: intro on a start
+  from the beginning, never on resume or after a seek to 0, only once playing, on the next episode after one ends,
+  not on a next episode started before; the 10 s offer, a stale Undo, another episode ending the offer, overlapping
+  windows, no outro for an unknown length or a length only the feed claims, outro to the next episode, the last
+  episode ending at its outro, a seek into the outro playing it, the end-of-episode sleep timer stopping at the
+  outro; outro Undo bringing the episode back with its position, mark and Up Next place, the started episode keeping
+  its earlier position, past 98% staying played, no Undo after 10 s, Undo on the last episode, outro into an intro
+  skip offering the outro's Undo); `LibraryRepositoriesTest` (2); the v9 and v10 `MigrationTest` seeds;
+  `RoomPlaybackStoreTest` (2); `PlaybackServiceTest`, `SessionCallbackTest`, `PlaybackClientTest` (1 each: the
+  offer round-trips through the session extras, only our screens can Undo, the client sees the offer and sends
+  Undo); `CommandMatrixTest` gains Undo and a stale Undo in every state; `ShowViewModelTest` (1);
+  `SkipUiTest` (2, Compose: the bar shows and goes with the offer and Undo names it; the show page's menus store
+  the skips). `StarUiTest` and `PullToRefreshUiTest` now scroll to, or wait for, what the two new menus pushed
+  below the fold of their small test screen.
+- Deviations from the plan or the spec, and why:
+  - An owner seek does not end the Undo offer (the plan said it would): the spec says the snackbar offers Undo
+    "for 10 s", and a seek right after a skip (to hear what was skipped, say) is when Undo is most wanted. The offer
+    ends after 10 s, when another episode loads, or on release; the serial keeps a stale tap from undoing a newer
+    skip.
+  - The skips come as a live flow per episode (`PlaybackStore.skips(id)`) for the loaded and next episodes, not as a
+    field read with the episode, so a change on the show page applies to the episode already playing.
+  - Undo of an outro skip keeps play or pause as it is, except: on the last episode in Up Next (which the skip left
+    paused at its end) it plays on if it was playing before the skip; when the end-of-episode sleep timer stopped
+    at the outro, it stays paused and the timer stays off.
+  - Un-marking played on Undo writes no episode action, as the app's own "mark unplayed" does today.
+  - The extra cause `UndoSkip` (not in the spec) makes an Undo visible in the position log; M2-S5's ad Undo can reuse it.
+  - Undo is offered only in the app (the snackbar), not as a notification, Android Auto or widget button. Added to "Later".
+  - Tests were written before each rule's code, but in Kotlin they compile only once the API exists, so each first
+    ran against finished code (as in earlier sessions). Three rules were checked by breaking the code on purpose
+    (seek not disarming the intro, outro without the player's length, saves of the started episode not held during
+    Undo): the tests failed each time.
+- Manual checks for the owner (phone):
+  - On one show, set Skip intro to 30 s and Skip outro to 1 min. Play a new episode from its start: it starts at
+    0:30, and "Skipped intro · Undo" shows for about 10 s; Undo goes back to 0:00.
+  - Resume an episode you've started, or seek back to 0:00: no intro skip.
+  - Let an episode play into its last minute: it ends there and the next one in Up Next starts (its intro skipped if
+    its show has one). Undo brings the first back where it was, unplayed if it was before, first in Up Next, and the
+    second goes back to second at its old position.
+  - With the "end of episode" sleep timer on, playback stops at the outro.
+  - Bluetooth or car controls during a skip: playback keeps going as expected and the notification follows.
+  - The show page with its three menus (Loudness, Skip intro, Skip outro): the first episodes should still show on the
+    first screen on the phone (the small Robolectric test screen needed a scroll).
+- Questions for owner: none.
+- Dependencies: none added; no version catalog, Gradle or verification-metadata change.
+- PR: #33.
+- Review fixes (Codex and CodeRabbit on #33, 2026-12-21). Each has a test in `SkipIntroOutroTest` that failed for the
+  finding's reason before the fix:
+  1. Undo of an outro skip reloads at the skip position the player reached, not held to the feed's length (a file
+     longer than its feed says): `undoOfAnOutroSkipPastTheFeedsLengthGoesBackToTheSkip`.
+  2. A Pause while Undo reloads the episode wins (the Pause count is taken when Undo is tapped):
+     `aPauseWhileUndoReloadsTheEpisodeWins`.
+  3. Only a start at exactly 0:00 arms the intro skip; a saved 500 ms is a resume, on load and on the move to the
+     next episode. The 1 s tolerance stays only for a play callback that comes a moment late:
+     `aSavedPositionJustPastTheStartIsAResume`, `aNextEpisodeSavedJustPastItsStartResumes`.
+  4. Undo puts back the started episode's played mark with its position (it can cross 98% within the 10 s):
+     `undoPutsBackTheStartedEpisodesPlayedMarkToo`.
+  5. A controller's seek to an explicit position in another item (`seekTo(index, 0)`) plays that episode's intro;
+     the move to an item's default position still skips a never-started episode's intro:
+     `aControllersSeekToTheStartOfTheNextEpisodePlaysItsIntro`, plus
+     `aControllersMoveToTheNextEpisodeWithoutAPositionStillSkipsItsIntro` (passed before too; guards that path).
+  6. CodeRabbit's second pass on these fixes: while Undo waits for its writes, the started episode's 98% mark is
+     held too, so it can't land after Undo put back its position and unplayed mark:
+     `theStartedEpisodeCrossingNinetyEightPercentWhileUndoWaitsStaysUnplayed`.
+  - Manual check for the owner: from a watch or car, "play from the start" of the next item plays its intro.
+- Test fixes (CI run 50800502131 failed although `check` passed here):
+  - `SkipIntroOutroTest` (3 tests) and `LoudnessStartTest` used Media3's auto-advancing fake clock, which the player's
+    thread moves on by itself, in real time, while the test thread checks. In one `idle()` the main looper kept
+    running the engine's ticks as the player's thread posted them, so seconds of playback could pass before a check
+    (the 10 s Undo offer expired; positions left their windows). In `LoudnessStartTest`, Media3's wake and Wi-Fi
+    lock managers post a message 1 s ahead; when the clock jumped to it, it moved Robolectric's clock too and the
+    engine's 500 ms wait for the gain (a coroutine timeout) ran out before the check. Both now use a clock that moves
+    only when the test moves it (`manualClock`, `advanceClockUntil`, `Harness.advanceUntil`), and the skip tests
+    check exact positions instead of 4 s drift windows. Reproduced here only with the test JVM pinned to one busy
+    core: 4 of 10 runs failed before, 0 of 12 after.
+  - `ShareIntoAppUiTest` (red on main since 2026-12-21): the list importer's state waited for a library query
+    before showing the shared text it already held; fixed in `ListImportViewModel` with a unit test (own commit).
 
 ### M2-S2 Decoded audio and loudness (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):
@@ -2816,6 +2946,8 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- Skip intro and outro (M2-S3): Undo is offered only in the app; a notification, widget or Android Auto Undo button
+  could come later (a custom session command those controllers would need to be allowed).
 - Chapter images (M2-S1): not decoded; a chapter with an image shows the episode artwork. When added, through the
   image sandbox like all artwork. Also from M2-S1: chapters on the episode page (only the player shows them), and
   ID3 chapters whose end is `0xFFFFFFFF` (Media3 drops them).
@@ -2880,8 +3012,6 @@ Result:
 - `itunes:new-feed-url` (a feed that moved without a 301) is not in SPEC §4's field list and isn't parsed yet.
 - RSS 1.0 (RDF) feeds, Atom `xml:base` relative URLs, and `feed://`/`pcast://` URLs in OPML and Discover
   (convert to https?) if a real subscription needs them.
-- Flaky on CI: `ShareIntoAppUiTest > aListSharedWhileTheAppIsOpenOpensTheImporterFilledIn` (AssertionError at
-  `ShareIntoAppUiTest.kt:66`; twice on #31, once on a docs-only PR; older than M2-S1, left unchanged in #31).
 
 ## Known issues
 <!-- Bugs found but not yet fixed, with how to reproduce. -->

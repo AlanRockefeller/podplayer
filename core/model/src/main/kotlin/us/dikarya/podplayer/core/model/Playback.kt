@@ -76,6 +76,15 @@ enum class PositionCause {
 
     /** The owner jumped to a chapter: from the chapter list, or the next or previous chapter button (M2-S1). */
     Chapter,
+
+    /** The episode started from the beginning and its show's intro was skipped (M2-S3). */
+    SkipIntro,
+
+    /** The show's outro was reached, so the episode ended there and the next one started (M2-S3). */
+    SkipOutro,
+
+    /** The owner undid a skip: back to where it began (M2-S3). */
+    UndoSkip,
 }
 
 /** One row of the position log. [episodeId] has no foreign key: the log outlives an unsubscribe. */

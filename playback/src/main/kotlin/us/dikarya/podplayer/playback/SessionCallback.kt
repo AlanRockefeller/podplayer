@@ -88,6 +88,7 @@ class SessionCallback(
             Commands.JUMP_TO_CHAPTER -> engine.jumpToChapter(args.getLong(Commands.ARG_EPISODE_ID, -1), args.getLong(Commands.ARG_START_MS, -1))
             Commands.NEXT_CHAPTER -> engine.nextChapter(args.getLong(Commands.ARG_EPISODE_ID, -1))
             Commands.PREVIOUS_CHAPTER -> engine.previousChapter(args.getLong(Commands.ARG_EPISODE_ID, -1))
+            Commands.UNDO_SKIP -> engine.undoSkip(args.getLong(Commands.ARG_SERIAL, -1))
             else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
         }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -168,8 +169,12 @@ class SessionCallback(
         /** M2-S1: [ARG_EPISODE_ID]; ignored unless that episode is the loaded one. */
         const val NEXT_CHAPTER = "us.dikarya.podplayer.NEXT_CHAPTER"
         const val PREVIOUS_CHAPTER = "us.dikarya.podplayer.PREVIOUS_CHAPTER"
+
+        /** M2-S3: [ARG_SERIAL] names the skip offer; ignored unless that offer is still the one on offer. */
+        const val UNDO_SKIP = "us.dikarya.podplayer.UNDO_SKIP"
         val ALL = listOf(
             PLAY_EPISODE, SET_SPEED, SLEEP_MINUTES, SLEEP_END_OF_EPISODE, SLEEP_CANCEL, JUMP_TO_CHAPTER, NEXT_CHAPTER, PREVIOUS_CHAPTER,
+            UNDO_SKIP,
         )
 
         const val ARG_EPISODE_ID = "episode_id"
@@ -182,6 +187,7 @@ class SessionCallback(
         /** Optional with [SET_SPEED] for a show: the show it is for, instead of the loaded episode's. */
         const val ARG_FEED_ID = "feed_id"
         const val ARG_MINUTES = "minutes"
+        const val ARG_SERIAL = "serial"
     }
 
     companion object {

@@ -14,12 +14,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.Clock
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.drm.DrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.test.utils.ExoPlayerTestRunner
 import androidx.media3.test.utils.FakeAudioRenderer
 import androidx.media3.test.utils.FakeClock
+import androidx.media3.test.utils.FakeMediaPeriod
 import androidx.media3.test.utils.FakeMediaSource
 import androidx.media3.test.utils.FakeTimeline
 import androidx.media3.test.utils.robolectric.RobolectricUtil
@@ -41,6 +43,7 @@ import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
+import us.dikarya.podplayer.core.model.ShowSkips
 
 internal fun appContext(): Context = ApplicationProvider.getApplicationContext()
 
@@ -54,12 +57,13 @@ private var activePlayer: ExoPlayer? = null
  */
 internal fun idle() {
     val player = activePlayer
-    if (player != null) {
-        TestPlayerRunHelper.advance(player).untilPendingCommandsAreFullyHandled()
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ZERO)
-    } else {
-        shadowOf(Looper.getMainLooper()).idle()
-    }
+    if (player != null) idle(player) else shadowOf(Looper.getMainLooper()).idle()
+}
+
+/** [idle] for [player]: its thread handles what it was sent, then the main looper what came back. */
+internal fun idle(player: ExoPlayer) {
+    TestPlayerRunHelper.advance(player).untilPendingCommandsAreFullyHandled()
+    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ZERO)
 }
 
 /**
@@ -67,6 +71,33 @@ internal fun idle() {
  * which a loaded machine (other builds at once) can use up before a few seconds of fake playback have run.
  */
 internal const val WAIT_MS = 60_000L
+
+/**
+ * A fake clock that moves only when the test moves it ([Harness.advanceUntil], [advanceClockUntil]). Media3's
+ * auto-advancing clock lets the player's thread move fake time on by itself, in real time, while the test thread
+ * reads and checks (and any of its clock's messages moves Robolectric's clock too, which coroutine timeouts read):
+ * how far it got depended on how the threads were scheduled, and tests passed here and failed on the CI runner. On
+ * this clock nothing moves between two steps, so a test reads exactly the state at a known fake time.
+ */
+internal fun manualClock(): FakeClock = FakeClock(false)
+
+/** How far one step of [advanceClockUntil] moves fake time: Media3 does its playback work every 10 ms. */
+internal const val STEP_MS = 10L
+
+/**
+ * For [player] on a [manualClock]: moves [clock] on in [STEP_MS] steps, each followed by [idle] (everything due
+ * runs, on the player's thread and the main looper), until [condition] holds. Fails after [maxMs] of fake time.
+ */
+internal fun advanceClockUntil(player: ExoPlayer, clock: FakeClock, maxMs: Long = 60 * 60_000L, condition: () -> Boolean) {
+    idle(player)
+    var spent = 0L
+    while (!condition()) {
+        if (spent >= maxMs) throw AssertionError("not reached after $maxMs ms of fake time")
+        clock.advanceTime(STEP_MS)
+        idle(player)
+        spent += STEP_MS
+    }
+}
 
 /** Media3's run helper for [player], with [WAIT_MS] to wait. */
 internal fun waitFor(player: ExoPlayer) = TestPlayerRunHelper.run(player).withTimeoutMs(WAIT_MS)
@@ -99,6 +130,24 @@ internal class FakePlaybackStore : PlaybackStore {
     /** Replaces [loudness] when set: e.g. a gain whose first value is slow to come (the real store reads Room). */
     var loudnessFlow: ((Long) -> Flow<Float?>)? = null
 
+    /** M2-S3: each show's intro and outro skips, by feed id, as the show page stores them. */
+    private val showSkips = mutableMapOf<Long, MutableStateFlow<ShowSkips>>()
+
+    fun setSkips(feedId: Long, skips: ShowSkips) {
+        showSkips.getOrPut(feedId) { MutableStateFlow(ShowSkips()) }.value = skips
+    }
+
+    override fun skips(id: Long): Flow<ShowSkips> {
+        val feedId = episodes[id]?.feedId ?: return MutableStateFlow(ShowSkips())
+        return showSkips.getOrPut(feedId) { MutableStateFlow(ShowSkips()) }
+    }
+
+    override suspend fun markUnplayed(id: Long) {
+        played -= id
+    }
+
+    override suspend fun playedNow(id: Long): Boolean = id in played
+
     /** Artwork [fetchArtwork] produces (a sandbox cache URI in the app), by episode id. */
     val fetchableArtwork = mutableMapOf<Long, Uri>()
     val artworkFetches = mutableListOf<Long>()
@@ -116,7 +165,7 @@ internal class FakePlaybackStore : PlaybackStore {
     /** Adds an episode; [file] makes it a completed download. [artworkUri] is artwork already cached. */
     fun add(
         id: Long,
-        durationMs: Long = 600_000,
+        durationMs: Long? = 600_000,
         feedId: Long = 1,
         file: File? = null,
         approvedHost: String? = null,
@@ -277,6 +326,13 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
      */
     val playerDurations = mutableMapOf<Long, Long>()
 
+    /**
+     * Episode ids whose stream has no known length (M2-S3): the player never learns it, whatever the library says.
+     * The fake media holds ten minutes of samples (a shorter run stalls near its end: with no length, the player
+     * can't tell the last sample from a slow network).
+     */
+    val unknownLength = mutableSetOf<Long>()
+
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val source = ItemSource.of(mediaItem) ?: error("an item without our tag reached the player")
         val id = source.episodeId
@@ -284,6 +340,17 @@ internal class TestSources(private val store: FakePlaybackStore) : MediaSource.F
         created += id to fromFile
         if (source.partial != null) spliced += id
         val durationMs = playerDurations[id] ?: store.episodes[id]?.durationMs ?: 600_000
+        if (id in unknownLength) {
+            val unknown = FakeTimeline(
+                FakeTimeline.TimelineWindowDefinition.Builder()
+                    .setUid(mediaItem.mediaId + "/" + fromFile)
+                    .setDurationUs(androidx.media3.common.C.TIME_UNSET)
+                    .setMediaItem(mediaItem)
+                    .build(),
+            )
+            val samples = FakeMediaPeriod.TrackDataFactory.samplesWithRateDurationAndKeyframeInterval(0, 10f, 600_000_000, 1)
+            return FakeMediaSource(unknown, DrmSessionManager.DRM_UNSUPPORTED, samples, ExoPlayerTestRunner.AUDIO_FORMAT)
+        }
         val timeline = FakeTimeline(
             FakeTimeline.TimelineWindowDefinition.Builder()
                 .setUid(mediaItem.mediaId + "/" + fromFile)
@@ -379,6 +446,9 @@ internal class Harness(
         idle()
         return this
     }
+
+    /** With a [manualClock]: plays on (fake time moves in steps) until [condition] holds; see [advanceClockUntil]. */
+    fun advanceUntil(condition: () -> Boolean) = advanceClockUntil(player, clock, condition = condition)
 
     /**
      * Plays until at least [positionMs], then pauses. Not exact: the fake clock advances by itself while a test

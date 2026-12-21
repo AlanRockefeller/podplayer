@@ -193,7 +193,7 @@ data class PlaybackRecordEntity(
     val updatedAt: Long,
 )
 
-/** Per-show settings. Skip intro/outro and ad-skip settings join later (M2); loudness joined in M2-S2. */
+/** Per-show settings. Ad-skip settings join later (M2); loudness joined in M2-S2, intro and outro skips in M2-S3. */
 @Entity(
     tableName = "feed_settings",
     foreignKeys = [
@@ -213,6 +213,10 @@ data class FeedSettingsEntity(
     @ColumnInfo(defaultValue = "0") val loudnessOff: Boolean = false,
     /** Added to the levelling's gain, −6 to +6 dB (M2-S2, v9). */
     @ColumnInfo(defaultValue = "0") val loudnessOffsetDb: Float = 0f,
+    /** Seconds skipped at the start of an episode that starts from the beginning, 0 to 300 (M2-S3, v10). */
+    @ColumnInfo(defaultValue = "0") val skipIntroSeconds: Int = 0,
+    /** Seconds before the end where an episode counts as ended, 0 to 300 (M2-S3, v10). */
+    @ColumnInfo(defaultValue = "0") val skipOutroSeconds: Int = 0,
 )
 
 /** Append-only history for M2 sync. Deleting the episode keeps the action (episodeId becomes null). */

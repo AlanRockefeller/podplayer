@@ -16,6 +16,7 @@ import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
+import us.dikarya.podplayer.core.model.ShowSkips
 
 /** Everything the player needs to know about one episode. */
 data class PlayableEpisode(
@@ -117,6 +118,12 @@ interface PlaybackStore {
 
     suspend fun markPlayed(id: Long)
 
+    /** Takes the played mark off [id], keeping its position (M2-S3: Undo of an outro skip). */
+    suspend fun markUnplayed(id: Long)
+
+    /** Whether [id] is marked played now. */
+    suspend fun playedNow(id: Long): Boolean
+
     /** The queue's episode ids, in order. */
     fun queue(): Flow<List<Long>>
 
@@ -164,4 +171,7 @@ interface PlaybackStore {
      * show's Loudness setting and the global switch; null when none applies. Changes as any of those change.
      */
     fun loudnessGainDb(id: Long): Flow<Float?> = flowOf(null)
+
+    /** M2-S3: the intro and outro skips of [id]'s show (none for an unknown episode), as they change. */
+    fun skips(id: Long): Flow<ShowSkips> = flowOf(ShowSkips())
 }

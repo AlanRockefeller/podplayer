@@ -107,6 +107,15 @@ interface PlaybackControls {
     fun nextChapter(episodeId: Long)
 
     fun previousChapter(episodeId: Long)
+
+    /**
+     * M2-S3: the skip whose Undo the session offers now ("Skipped intro · Undo"), or null. Its own flow, apart from
+     * [state], so a screen showing it doesn't make the position poll run.
+     */
+    val skipOffer: StateFlow<SkipOffer?>
+
+    /** Undoes the skip of offer [serial]; the session ignores it once that offer is gone. */
+    fun undoSkip(serial: Long)
 }
 
 /**
@@ -124,6 +133,8 @@ class PlaybackClient(
     private var connecting = false
     private val mutable = MutableStateFlow(PlaybackUiState())
     override val state: StateFlow<PlaybackUiState> = mutable.asStateFlow()
+    private val offer = MutableStateFlow<SkipOffer?>(null)
+    override val skipOffer: StateFlow<SkipOffer?> = offer.asStateFlow()
 
     /** The connection being made, so [release] can end it before it completes. */
     private var connection: ListenableFuture<MediaController>? = null
@@ -148,6 +159,7 @@ class PlaybackClient(
                     // The poll stops here, so a reconnect starts exactly one.
                     main.removeCallbacks(poll)
                     mutable.value = PlaybackUiState()
+                    offer.value = null
                 }
             })
             .buildAsync()
@@ -184,6 +196,7 @@ class PlaybackClient(
         controller = null
         pending = null
         mutable.value = PlaybackUiState()
+        offer.value = null
     }
 
     /** The last command sent before the session connected (a tap right after the app opened). */
@@ -246,6 +259,10 @@ class PlaybackClient(
 
     override fun previousChapter(episodeId: Long) = custom(SessionCallback.Commands.PREVIOUS_CHAPTER) {
         putLong(SessionCallback.Commands.ARG_EPISODE_ID, episodeId)
+    }
+
+    override fun undoSkip(serial: Long) = custom(SessionCallback.Commands.UNDO_SKIP) {
+        putLong(SessionCallback.Commands.ARG_SERIAL, serial)
     }
 
     private fun custom(action: String, args: Bundle.() -> Unit) {
@@ -317,6 +334,7 @@ class PlaybackClient(
             failed = stoppedOnError(c),
             seekable = canSeekIn(c),
         )
+        offer.value = PlaybackService.skipOfferFrom(extras)
     }
 
     companion object {

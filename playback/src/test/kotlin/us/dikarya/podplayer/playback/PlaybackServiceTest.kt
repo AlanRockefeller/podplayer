@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -92,6 +93,21 @@ class PlaybackServiceTest {
         controller.destroy()
         idle()
         assertEquals("the position is saved when the service ends", 61_000L, store.positions[1])
+    }
+
+    /** M2-S3: a skip's Undo offer travels to our screens in the session extras and back out unchanged. */
+    @Test
+    fun aSkipOfferRoundTripsThroughTheSessionExtras() {
+        for (offer in listOf(SkipOffer(SkipKind.Intro, 7, 3), SkipOffer(SkipKind.Outro, 12, 99))) {
+            assertEquals(offer, PlaybackService.skipOfferFrom(PlaybackService.skipExtras(offer)))
+        }
+        assertNull(PlaybackService.skipOfferFrom(PlaybackService.skipExtras(null)))
+        assertNull("no offer in other extras", PlaybackService.skipOfferFrom(PlaybackService.sleepExtras(SleepTimerState.Off)))
+        val junk = Bundle().apply {
+            putInt(PlaybackService.EXTRA_SKIP_KIND, 42)
+            putLong(PlaybackService.EXTRA_SKIP_SERIAL, 1)
+        }
+        assertNull("an unknown kind is no offer", PlaybackService.skipOfferFrom(junk))
     }
 
     @Test

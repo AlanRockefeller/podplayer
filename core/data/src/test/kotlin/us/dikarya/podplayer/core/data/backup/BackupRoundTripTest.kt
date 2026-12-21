@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 import us.dikarya.podplayer.core.data.DAY
 import us.dikarya.podplayer.core.data.DataState
 import us.dikarya.podplayer.core.data.FEED_URL
+import us.dikarya.podplayer.core.data.OpenProblem
 import us.dikarya.podplayer.core.data.TestClock
 import us.dikarya.podplayer.core.data.TestLayers
 import us.dikarya.podplayer.core.data.db.MediaFileEntity
@@ -295,5 +296,37 @@ class BackupRoundTripTest {
         // Still offered when the library is damaged and Settings can't be reached.
         assertTrue(layer.backups.candidates().any { it.name == export.name })
         layer.close()
+    }
+
+    @Test
+    fun aRestoreThatCantClearTheLoadedEpisodeIsFinishedAtTheNextStart() = runBlocking {
+        // CodeRabbit review (PR #28): clearing the loaded episode went through the best-effort write, so when it
+        // failed the restore was still marked finished, and the old id could win over the restored Up Next for good.
+        val first = layers.open()
+        val repos = first.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe(FEED_URL, false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, parsedFeed((1..2).map { episode(it) }))
+        assertNull(first.backups.backupNow().problem)
+        first.device.setCurrentEpisodeId(repos.episodes.forFeed(feedId).first().first().id)
+        clock.advance(60_000)
+        assertTrue(first.restore(first.backups.candidates().first()) is StageResult.Staged)
+        first.close()
+        // Only the clear writes to the settings folder now, and it can't.
+        layers.files.stagedSettings.delete()
+        val settingsDir = layers.files.deviceSettingsFile.parentFile!!
+        assertTrue(settingsDir.setWritable(false, false))
+        try {
+            val blocked = layers.open()
+            assertEquals(DataState.Failed(OpenProblem.CouldNotOpen), blocked.state.first { it !is DataState.Opening })
+            assertTrue("the restore isn't finished", layers.files.pendingRestoreMarker.exists())
+            blocked.close()
+        } finally {
+            settingsDir.setWritable(true, false)
+        }
+        val next = layers.open()
+        next.awaitRepositories()!!
+        assertNull(next.device.currentEpisodeId())
+        assertFalse(layers.files.pendingRestoreMarker.exists())
+        next.close()
     }
 }

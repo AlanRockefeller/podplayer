@@ -105,6 +105,15 @@ class DeviceSettings(
     }
 
     /**
+     * Forgets the loaded episode when a restore is applied: its id belongs to the replaced library. Unlike
+     * [setCurrentEpisodeId] this throws when the write fails, so the restore isn't marked finished and the next start
+     * clears it again (CodeRabbit review, PR #28).
+     */
+    suspend fun clearCurrentEpisodeForRestore() {
+        store.edit { it.remove(CURRENT_EPISODE) }
+    }
+
+    /**
      * When auto-downloads last stopped because downloads reached the storage limit (SPEC §9), or null while they
      * run. Device-only: storage belongs to this phone.
      */

@@ -78,4 +78,11 @@ class DeviceSettingsTest {
         val folder = runCatching { device.setBackupFolder("content://tree/backups", "Backups") }
         assertTrue(folder.exceptionOrNull() is IOException)
     }
+
+    @Test
+    fun theRestoreClearOfTheLoadedEpisodeReportsAFailedWrite() = runBlocking {
+        // CodeRabbit review (PR #28): a restore must not be marked finished while the old loaded episode is kept.
+        val device = DeviceSettings(FullDiskStore())
+        assertTrue(runCatching { device.clearCurrentEpisodeForRestore() }.exceptionOrNull() is IOException)
+    }
 }

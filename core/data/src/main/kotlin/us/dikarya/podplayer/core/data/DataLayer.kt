@@ -234,9 +234,9 @@ class DataLayer(
                 applied.settingsJson?.let { if (!settings.restore(it)) log.w(TAG, "The restored settings couldn't be read") }
                 val reconciled = repositories.media.reconcileWithDisk(paths)
                 // The loaded episode's id belongs to the replaced library; kept, it would win over the restored Up Next
-                // whenever a restored episode has that id (audit BAK-8). Cleared before finish(), so an interrupted
-                // finish clears it again.
-                device.setCurrentEpisodeId(null)
+                // whenever a restored episode has that id (audit BAK-8). Cleared before finish() and with a write that
+                // throws on failure, so the marker stays until it is done and the next start clears it again.
+                device.clearCurrentEpisodeForRestore()
                 PendingRestore.finish(files)
                 log.i(
                     TAG,

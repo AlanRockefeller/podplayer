@@ -118,6 +118,7 @@ Inbox; Home's New episodes is where episodes are triaged.
   - Titles on Home rows at your usual font size with the new button, and at 200%: still readable, nothing cut off.
 - Questions for owner: none.
 - Dependencies: none added; no version catalog, Gradle or verification-metadata change.
+- PR: #34.
 
 ### M2-S3 Skip intro and outro (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`):

@@ -426,6 +426,7 @@
     <string name="logs_ad_undone">Undone at %1$s</string>
     <!-- M2-S7: %4$s is the name of the sound the owner taught. -->
     <string name="logs_ad_break_sound">%1$s to %2$s · %3$s · from the sound %4$s</string>
+    <string name="logs_ad_break_sounds">%1$s to %2$s · %3$s · from the sounds %4$s</string>
     <string name="logs_ad_break_sound_unnamed">%1$s to %2$s · %3$s · from a sound you marked</string>
     <string name="logs_ad_break_sound_gone">%1$s to %2$s · %3$s · from a sound since deleted</string>
     <string name="logs_not_an_ad">Not an ad</string>

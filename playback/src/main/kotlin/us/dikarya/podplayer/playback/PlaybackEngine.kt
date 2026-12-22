@@ -325,6 +325,12 @@ class PlaybackEngine(
      */
     private var landedAt: Long? = null
 
+    /**
+     * The loaded episode's download took over from its stream after playback had started: from then on, a sound break that
+     * appears where playback is plays, in the first seconds too ([adInputsChanged]).
+     */
+    private var tookOver = false
+
     /** While the owner's finger is on our seek bar, no ad or outro skip; it ends on its own at this time. */
     private var scrubbingUntil: Long? = null
 
@@ -913,6 +919,7 @@ class PlaybackEngine(
         if (introTo != null) start = introTo
         // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
         landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
+        tookOver = false
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -1080,6 +1087,7 @@ class PlaybackEngine(
             introArmed = null
             outroKeptFor = null
             landedAt = null
+            tookOver = false
             outroFromMs = null
             // An outro skip's move to another episode than this one is over (it was handled, or never came).
             if (movingUndo?.next != id) endMove()
@@ -1138,7 +1146,11 @@ class PlaybackEngine(
         updateWakeMode()
         // PR #37 review: sound breaks count only while the download plays ([playingDownload]); one that now appears where
         // playback is (the file took over inside it) plays, like late chapters, and one that went away goes.
-        if ((ItemSource.of(item)?.file != null) != wasFile) adInputsChanged(id)
+        val isFile = ItemSource.of(item)?.file != null
+        if (isFile != wasFile) {
+            tookOver = isFile && at > 0
+            adInputsChanged(id)
+        }
     }
 
     /**
@@ -1487,17 +1499,27 @@ class PlaybackEngine(
      * Episode [id]'s chapters or show settings changed. Breaks that appear where playback already is never jump (late
      * chapters, or the mode turned on during a break): that break plays, as after a seek into it. An episode waiting
      * paused at 0:00 still skips a break there when it starts.
+     *
+     * In the first seconds ([LATE_START_GRACE_MS]) chapters that come late still skip. Sound breaks don't once the file
+     * took over from a playing stream ([tookOver]), even where a chapter marks the break too: the owner is already hearing
+     * it. The store may deliver them a moment after the switch, so this holds for the rest of the load.
      */
     private fun adInputsChanged(id: Long) {
         if (id != currentId || player.mediaItemCount == 0) return
         val position = player.currentPosition
         // The first seconds of an episode started from its beginning: its chapters are usually fetched just now.
-        val early = landedAt == null && position < LATE_START_GRACE_MS
-        if (!early && (player.playWhenReady || position > 0)) {
+        val early = landedAt == null && position < LATE_START_GRACE_MS && !(tookOver && inSoundBreak(id, position))
+        if (!early && (tookOver || player.playWhenReady || position > 0)) {
             val span = AdBreaks.spanAt(currentPlan(), position)
             if (span != null && landedAt?.let { it in span } != true) landedAt = position
         }
         if (early) maybeSkipAd() else updateAdNotice()
+    }
+
+    /** Whether [id]'s sounds alone, without its chapters, mark a break at [position] that Auto-skip would skip. */
+    private fun inSoundBreak(id: Long, position: Long): Boolean {
+        val plan = AdBreaks.plan(emptyList(), adSoundsById[id] ?: emptyList(), durationForRules(), adConfigById[id] ?: AdSkipConfig())
+        return AdBreaks.spanAt(plan, position)?.offer == BreakOffer.Skip
     }
 
     private fun isDisabled(id: Long, span: AdSpan) = adDisabled[id]?.contains(span.startMs) == true
@@ -1798,6 +1820,7 @@ class PlaybackEngine(
             else -> armIntro(newId, player.currentPosition)
         }
         // M2-S5: like the intro, a break at its start is skipped; a resume or an explicit position plays the break there.
+        tookOver = false
         landedAt = when {
             explicitStart -> player.currentPosition
             endedNaturally -> saved.takeIf { it > 0 }

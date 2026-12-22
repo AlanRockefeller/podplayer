@@ -570,8 +570,9 @@ class LogRepository internal constructor(private val db: PodDatabase, private va
 
 /**
  * PR #37 review: the sounds an ad skip covered, stored as ids joined by commas (`ad_skips.templateIds`). Read back
- * with limits, since a restored backup can hold anything there: at most [SoundTemplateRules.MAX_TEMPLATES_PER_SHOW]
- * ids, each a positive number; anything else is left out.
+ * with limits, since a restored backup can hold anything there: at most [SoundTemplateRules.MAX_TEMPLATES_IN_USE]
+ * ids, each a positive number; anything else is left out. No skip covers more: [SoundTemplateRepository.breaks] lets no
+ * more sounds than that start one.
  */
 internal object SoundIds {
     private const val MAX_DIGITS = 19
@@ -581,7 +582,7 @@ internal object SoundIds {
     fun decode(stored: String?): List<Long> {
         if (stored.isNullOrEmpty()) return emptyList()
         return stored.splitToSequence(',')
-            .take(SoundTemplateRules.MAX_TEMPLATES_PER_SHOW)
+            .take(SoundTemplateRules.MAX_TEMPLATES_IN_USE)
             .mapNotNull { part -> part.trim().takeIf { it.length <= MAX_DIGITS }?.toLongOrNull()?.takeIf { it > 0 } }
             .distinct()
             .toList()

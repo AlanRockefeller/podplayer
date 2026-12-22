@@ -104,6 +104,13 @@ object SoundTemplateRules {
     /** Matching every download against more would cost more CPU than the ROADMAP target allows. */
     const val MAX_TEMPLATES_PER_SHOW = 20
 
+    /**
+     * The most of a show's sounds that start breaks. A restored backup can hold more than [MAX_TEMPLATES_PER_SHOW]; the
+     * oldest this many start breaks (any can end one). One skip can cover all of these, so a skip's stored sounds are
+     * read up to this many too: a correction never misses one that made the skip.
+     */
+    const val MAX_TEMPLATES_IN_USE = 100
+
     /** One sound in one episode: more than this is a hostile or broken file, or a sound that is everywhere. */
     const val MAX_MATCHES_PER_SCAN = 100
 

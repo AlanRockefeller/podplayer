@@ -27,6 +27,7 @@ import us.dikarya.podplayer.core.data.episode
 import us.dikarya.podplayer.core.data.openDatabase
 import us.dikarya.podplayer.core.data.parsedFeed
 import us.dikarya.podplayer.core.model.AdBreak
+import us.dikarya.podplayer.core.model.AdBreaks
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.AdSkipTrigger
 import us.dikarya.podplayer.core.model.BreakCategory
@@ -267,11 +268,82 @@ class SoundRulesRepositoryTest {
     }
 
     @Test
+    fun aSkipOfMoreSoundsThanAShowCanBeTaughtCorrectsEveryOne() = runBlocking {
+        // A restored backup can hold more sounds for a show than add() allows; their overlapping breaks skip as one.
+        val taught = List(SoundTemplateRules.MAX_TEMPLATES_PER_SHOW) { added("s$it") }
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT INTO sound_templates (feedId, category, name, pcm, lengthMs, createdAt, rule, threshold, corrections) " +
+                "SELECT feedId, category, 'restored', pcm, lengthMs, createdAt, rule, threshold, corrections FROM sound_templates WHERE id = ${taught[0]}",
+        )
+        val all = sounds.forShow(feedId).first().map { it.id }
+        assertEquals(SoundTemplateRules.MAX_TEMPLATES_PER_SHOW + 1, all.size)
+        complete(at = 100)
+        for (id in all) assertTrue(sounds.setRule(id, SoundBreakRule(SoundRuleKind.StartAndEnd)))
+        val job = sounds.pendingScans().single { it.episodeId == one }
+        // 21 breaks of 30 s, one every 20 s.
+        sounds.storeScan(
+            job,
+            all.mapIndexed { i, id ->
+                val at = i * 20_000L
+                SoundScanOutcome(id, listOf(SoundMatch(one, id, at, at + 1_500, 0.9f), SoundMatch(one, id, at + 28_500, at + 30_000, 0.9f)), 3_600_000, 1, null)
+            },
+        )
+        val span = AdBreaks.spans(sounds.breaks(one).first(), setOf(BreakCategory.PaidAd)).single()
+        assertEquals("one skip over every sound's break", all.toSet(), span.templateIds.toSet())
+        val skip = repos.logs.addAdSkip(
+            AdSkipRecord(
+                episodeId = one, at = 0, startMs = span.startMs, endMs = span.endMs, category = span.category, source = span.source,
+                trigger = AdSkipTrigger.Auto, templateId = span.templateId, templateIds = span.templateIds,
+            ),
+        )
+        assertEquals(span.templateIds, repos.logs.adSkips(10).first().single().sounds)
+        assertTrue(sounds.correctSkip(skip) is CorrectionResult.Counted)
+        assertEquals("each counted once", List(all.size) { 1 }, all.map { sounds.get(it)!!.corrections })
+    }
+
+    @Test
+    fun onlyAsManySoundsAsASkipCanStoreMarkBreaks() = runBlocking {
+        val first = added("s")
+        val limit = SoundTemplateRules.MAX_TEMPLATES_IN_USE
+        repeat(limit) {
+            db.openHelper.writableDatabase.execSQL(
+                "INSERT INTO sound_templates (feedId, category, name, pcm, lengthMs, createdAt, rule, threshold, corrections) " +
+                    "SELECT feedId, category, name, pcm, lengthMs, createdAt, rule, threshold, corrections FROM sound_templates WHERE id = $first",
+            )
+        }
+        val all = sounds.forShow(feedId).first().map { it.id }
+        assertEquals(limit + 1, all.size)
+        complete(at = 100)
+        for (id in all) assertTrue(sounds.setRule(id, SoundBreakRule(SoundRuleKind.StartAndEnd)))
+        val job = sounds.pendingScans().single { it.episodeId == one }
+        sounds.storeScan(
+            job,
+            all.map { id -> SoundScanOutcome(id, listOf(SoundMatch(one, id, 0, 1_500, 0.9f), SoundMatch(one, id, 28_500, 30_000, 0.9f)), 3_600_000, 1, null) },
+        )
+        assertEquals("the oldest ones", all.take(limit), sounds.breaks(one).first().map { it.templateId })
+
+        // The newest still ends an older sound's break (PR #38 review): without it, that break would run on 10 minutes.
+        val newest = all.last()
+        assertTrue(sounds.setRule(first, SoundBreakRule(SoundRuleKind.UntilNextOrMinutes, minutes = 10)))
+        assertTrue(sounds.setRule(newest, SoundBreakRule()))
+        sounds.storeScan(
+            job,
+            all.map { id ->
+                val at = mapOf(first to 60_000L, newest to 90_000L)[id]
+                SoundScanOutcome(id, listOfNotNull(at?.let { SoundMatch(one, id, it, it + 1_500, 0.9f) }), 3_600_000, 1, null)
+            },
+        )
+        assertEquals(listOf(60_000L to 91_500L), sounds.breaks(one).first().map { it.startMs to it.endMs })
+        assertTrue(sounds.setRule(first, SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = newest)))
+        assertEquals(listOf(60_000L to 91_500L), sounds.breaks(one).first().map { it.startMs to it.endMs })
+    }
+
+    @Test
     fun storedSoundIdsAreReadWithLimits() {
         assertEquals(listOf(5L, 6L), SoundIds.decode("5,6,5"))
         assertEquals(listOf(6L), SoundIds.decode(" x,,-3,0, 6 ,99999999999999999999"))
         assertEquals(emptyList<Long>(), SoundIds.decode(null))
-        assertEquals((1L..SoundTemplateRules.MAX_TEMPLATES_PER_SHOW.toLong()).toList(), SoundIds.decode((1..500).joinToString(",")))
+        assertEquals((1L..SoundTemplateRules.MAX_TEMPLATES_IN_USE.toLong()).toList(), SoundIds.decode((1..500).joinToString(",")))
         assertEquals(null, SoundIds.encode(emptyList()))
         assertEquals("5,6", SoundIds.encode(listOf(5, 6, 5)))
     }

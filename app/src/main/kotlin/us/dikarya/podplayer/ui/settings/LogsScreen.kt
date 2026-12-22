@@ -208,20 +208,23 @@ private fun Entry(entry: LogEntry, tab: LogTab, onNotAnAd: (Long) -> Unit) {
                 val from = clockText(adSkip.startMs)
                 val to = clockText(adSkip.endMs)
                 val category = stringResource(adSkip.category.label())
-                val sound = entry.soundName
+                val sounds = entry.soundNames
+                val named = sounds.filter { it.isNotBlank() }
                 val brk = when {
-                    adSkip.templateId == null -> stringResource(R.string.logs_ad_break, from, to, category)
-                    sound == null -> stringResource(R.string.logs_ad_break_sound_gone, from, to, category)
-                    sound.isBlank() -> stringResource(R.string.logs_ad_break_sound_unnamed, from, to, category)
-                    else -> stringResource(R.string.logs_ad_break_sound, from, to, category, sound)
+                    adSkip.sounds.isEmpty() -> stringResource(R.string.logs_ad_break, from, to, category)
+                    sounds.isEmpty() -> stringResource(R.string.logs_ad_break_sound_gone, from, to, category)
+                    named.isEmpty() -> stringResource(R.string.logs_ad_break_sound_unnamed, from, to, category)
+                    named.size == 1 -> stringResource(R.string.logs_ad_break_sound, from, to, category, named.single())
+                    else -> stringResource(R.string.logs_ad_break_sounds, from, to, category, named.joinToString(", "))
                 }
                 Text(brk, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                 adSkip.undoneAt?.let { Text(stringResource(R.string.logs_ad_undone, formatTime(context, it)), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary) }
-                // M2-S7: a sound's skip can be corrected once, here or by Undo; a chapter's skip has no sound to correct.
+                // M2-S7: a sound's skip can be corrected once, here or by Undo, while any of its sounds is left; a chapter's
+                // skip has no sound to correct.
                 val corrected = adSkip.correctedAt
                 if (corrected != null) {
                     Text(stringResource(R.string.logs_ad_corrected, formatTime(context, corrected)), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
-                } else if (adSkip.templateId != null && sound != null) {
+                } else if (sounds.isNotEmpty()) {
                     val description = stringResource(R.string.logs_not_an_ad_description)
                     TextButton(
                         onClick = { onNotAnAd(adSkip.id) },

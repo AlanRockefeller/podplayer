@@ -58,8 +58,11 @@ data class LogEntry(
     val updatedEpisodes: Int = 0,
     /** M2-S5: an ad skip (Skips tab). */
     val adSkip: AdSkipRecord? = null,
-    /** M2-S7: the skip came from a sound the owner taught: its name ("" unnamed), or null when it was deleted since. */
-    val soundName: String? = null,
+    /**
+     * M2-S7: the skip came from sounds the owner taught: the names ("" unnamed) of those not deleted since, in the
+     * skip's order. While any is left, "Not an ad" can still correct it, as `correctSkip` does (PR #37 review).
+     */
+    val soundNames: List<String> = emptyList(),
 )
 
 sealed interface ExportState {
@@ -159,9 +162,9 @@ class LogsViewModel(private val deps: SettingsDeps) : ViewModel() {
             repos.logs.adSkips(ROWS).map { rows ->
                 val titles = episodeTitles(repos, rows.map { it.episodeId })
                 val sounds = HashMap<Long, String?>()
-                for (id in rows.mapNotNull { it.templateId }.distinct()) sounds[id] = repos.soundTemplates.get(id)?.let { it.name.orEmpty() }
+                for (id in rows.flatMap { it.sounds }.distinct()) sounds[id] = repos.soundTemplates.get(id)?.let { it.name.orEmpty() }
                 rows.map {
-                    LogEntry(at = it.at, text = it.category.name, subject = titles[it.episodeId], adSkip = it, soundName = it.templateId?.let(sounds::get))
+                    LogEntry(at = it.at, text = it.category.name, subject = titles[it.episodeId], adSkip = it, soundNames = it.sounds.mapNotNull(sounds::get))
                 }
             }
         }

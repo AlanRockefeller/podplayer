@@ -159,11 +159,16 @@ class SoundTemplateRepository internal constructor(private val db: PodDatabase, 
 
     /**
      * M2-S7: the breaks in [episodeId]'s download on the phone now, from its matches and its show's rules
-     * ([SoundBreaks.breaks]), as either changes. None for an episode that isn't in the library.
+     * ([SoundBreaks.breaks]), as either changes. None for an episode that isn't in the library. Of a show with more
+     * sounds than [SoundTemplateRules.MAX_TEMPLATES_IN_USE] (a restored backup), only the oldest that many start breaks.
      */
     fun breaks(episodeId: Long): Flow<List<AdBreak>> = flow {
         val feedId = dao.feedOfEpisode(episodeId) ?: return@flow emit(emptyList())
-        emitAll(combine(matches(episodeId), forShow(feedId)) { matches, sounds -> SoundBreaks.breaks(matches, sounds) })
+        emitAll(combine(matches(episodeId), forShow(feedId)) { matches, sounds ->
+            // Every sound can still end a break: leaving an end out would make a skip longer (PR #38 review).
+            val starters = sounds.take(SoundTemplateRules.MAX_TEMPLATES_IN_USE).mapTo(HashSet()) { it.id }
+            SoundBreaks.breaks(matches, sounds).filter { it.templateId in starters }
+        })
     }.distinctUntilChanged()
 
     /**

@@ -105,9 +105,9 @@ object SoundTemplateRules {
     const val MAX_TEMPLATES_PER_SHOW = 20
 
     /**
-     * The most of a show's sounds that mark breaks. A restored backup can hold more than [MAX_TEMPLATES_PER_SHOW]; the
-     * oldest this many all work, and one skip can cover every one of them, so a skip's stored sounds are read up to
-     * this many too: a correction never misses one that made the skip.
+     * The most of a show's sounds that start breaks. A restored backup can hold more than [MAX_TEMPLATES_PER_SHOW]; the
+     * oldest this many start breaks (any can end one). One skip can cover all of these, so a skip's stored sounds are
+     * read up to this many too: a correction never misses one that made the skip.
      */
     const val MAX_TEMPLATES_IN_USE = 100
 

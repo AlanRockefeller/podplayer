@@ -1501,14 +1501,14 @@ class PlaybackEngine(
      * paused at 0:00 still skips a break there when it starts.
      *
      * In the first seconds ([LATE_START_GRACE_MS]) chapters that come late still skip. Sound breaks don't once the file
-     * took over from a playing stream ([tookOver]): the owner is already hearing that break. The store may deliver them a
-     * moment after the switch, so this holds for the rest of the load.
+     * took over from a playing stream ([tookOver]), even where a chapter marks the break too: the owner is already hearing
+     * it. The store may deliver them a moment after the switch, so this holds for the rest of the load.
      */
     private fun adInputsChanged(id: Long) {
         if (id != currentId || player.mediaItemCount == 0) return
         val position = player.currentPosition
         // The first seconds of an episode started from its beginning: its chapters are usually fetched just now.
-        val early = landedAt == null && position < LATE_START_GRACE_MS && (!tookOver || inChapterBreak(id, position))
+        val early = landedAt == null && position < LATE_START_GRACE_MS && !(tookOver && inSoundBreak(id, position))
         if (!early && (tookOver || player.playWhenReady || position > 0)) {
             val span = AdBreaks.spanAt(currentPlan(), position)
             if (span != null && landedAt?.let { it in span } != true) landedAt = position
@@ -1516,9 +1516,11 @@ class PlaybackEngine(
         if (early) maybeSkipAd() else updateAdNotice()
     }
 
-    /** Whether [id]'s chapters alone, without its sounds, mark a break at [position]. */
-    private fun inChapterBreak(id: Long, position: Long): Boolean =
-        AdBreaks.spanAt(AdBreaks.plan(adChaptersById[id] ?: emptyList(), emptyList(), durationForRules(), adConfigById[id] ?: AdSkipConfig()), position) != null
+    /** Whether [id]'s sounds alone, without its chapters, mark a break at [position] that Auto-skip would skip. */
+    private fun inSoundBreak(id: Long, position: Long): Boolean {
+        val plan = AdBreaks.plan(emptyList(), adSoundsById[id] ?: emptyList(), durationForRules(), adConfigById[id] ?: AdSkipConfig())
+        return AdBreaks.spanAt(plan, position)?.offer == BreakOffer.Skip
+    }
 
     private fun isDisabled(id: Long, span: AdSpan) = adDisabled[id]?.contains(span.startMs) == true
 

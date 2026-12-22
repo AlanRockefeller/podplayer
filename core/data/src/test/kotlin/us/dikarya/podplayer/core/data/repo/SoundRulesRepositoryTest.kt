@@ -321,6 +321,21 @@ class SoundRulesRepositoryTest {
             all.map { id -> SoundScanOutcome(id, listOf(SoundMatch(one, id, 0, 1_500, 0.9f), SoundMatch(one, id, 28_500, 30_000, 0.9f)), 3_600_000, 1, null) },
         )
         assertEquals("the oldest ones", all.take(limit), sounds.breaks(one).first().map { it.templateId })
+
+        // The newest still ends an older sound's break (PR #38 review): without it, that break would run on 10 minutes.
+        val newest = all.last()
+        assertTrue(sounds.setRule(first, SoundBreakRule(SoundRuleKind.UntilNextOrMinutes, minutes = 10)))
+        assertTrue(sounds.setRule(newest, SoundBreakRule()))
+        sounds.storeScan(
+            job,
+            all.map { id ->
+                val at = mapOf(first to 60_000L, newest to 90_000L)[id]
+                SoundScanOutcome(id, listOfNotNull(at?.let { SoundMatch(one, id, it, it + 1_500, 0.9f) }), 3_600_000, 1, null)
+            },
+        )
+        assertEquals(listOf(60_000L to 91_500L), sounds.breaks(one).first().map { it.startMs to it.endMs })
+        assertTrue(sounds.setRule(first, SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = newest)))
+        assertEquals(listOf(60_000L to 91_500L), sounds.breaks(one).first().map { it.startMs to it.endMs })
     }
 
     @Test

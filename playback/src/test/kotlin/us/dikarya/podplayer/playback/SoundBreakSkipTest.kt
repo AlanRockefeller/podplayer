@@ -343,6 +343,33 @@ class SoundBreakSkipTest {
     }
 
     @Test
+    fun aSoundPreRollWhereTheFileTookOverPlaysThoughAChapterMarksItToo() {
+        // PR #38 review: whichever comes first, the chapters or the sound breaks.
+        fileTakesOverEarly()
+        h.store.setChapters(1, listOf(Chapter(0, title = "Sponsor"), Chapter(40_000, title = "Hello")))
+        idle()
+        downloaded()
+        h.store.setSoundBreaks(1, listOf(sound(0, 31_500)))
+        idle()
+        h.engine.sessionPlayer.play()
+        idle()
+        playUntil(8_000)
+        assertTrue("no jump where the file took over: ${at()}", adSkips(1).isEmpty())
+        assertEquals("with Skip ad", 0L, h.engine.adBreak.value?.startMs)
+    }
+
+    @Test
+    fun aSoundThatOnlyOffersTheNextChimeLeavesAnEarlyChapterItsSkip() {
+        fileTakesOverEarly()
+        h.store.setChapters(1, listOf(Chapter(0, title = "Sponsor"), Chapter(40_000, title = "Hello")))
+        h.store.setSoundBreaks(1, listOf(sound(0, 60_000, BreakOffer.NextChime)))
+        downloaded()
+        h.engine.sessionPlayer.play()
+        playUntil(40_000)
+        assertEquals(listOf(40_000L), adSkips(1).map { it.toMs })
+    }
+
+    @Test
     fun aCorrectionThatRemovesTheNextEpisodesPreRollIsFollowedBeforeItStarts() {
         h.store.add(1, durationMs = 60_000, feedId = 1)
         h.store.add(2, durationMs = 1_200_000, feedId = 2, file = file("2.mp3"))

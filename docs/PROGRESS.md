@@ -37,16 +37,23 @@ a reviewer reads it to see what was really done.
     also in the first 5 s and also when the store delivers it a moment later. The 5 s grace stays for chapters, and an
     episode waiting at 0:00 still skips its sound pre-roll.
   - Corrections: a skip's stored sounds are read up to 100 (`SoundTemplateRules.MAX_TEMPLATES_IN_USE`), not 20, and
-    `SoundTemplateRepository.breaks` uses at most a show's 100 oldest sounds, so no skip covers a sound that its
-    correction then misses. No schema change; adding a sound still stops at 20.
-- Tests added (those marked * were seen failing on the unfixed code for the finding's reason; the others guard what had to stay):
+    only a show's 100 oldest sounds start breaks (any can end one), so no skip covers a sound that its correction then
+    misses. No schema change; adding a sound still stops at 20.
+- Review fixes (CodeRabbit on #38; both tests seen failing first): the 100-sound limit left out newer sounds as ends too,
+  so an older sound's break could run on (to 660 s instead of 91.5 s); and a sound break where the file took over plays
+  whichever comes first, it or a chapter marking the same place.
+- Tests added (* seen failing on the unfixed code for the finding's reason; the others guard what had to stay):
   - `SoundRulesUiTest` +2: `aSkipOfSeveralSoundsCanBeCorrectedWhileAnyOfThemIsLeft`*, `aSkipOfSeveralSoundsNamesThemAll`*.
-  - `SoundBreakSkipTest` +5: `aFileThatTakesOverInsideAPreRollInTheFirstSecondsPlaysIt`*,
-    `soundBreaksThatComeJustAfterTheFileTookOverDontJumpEither`*, `aFileThatTakesOverBeforeTheEpisodeStartedStillSkipsItsPreRoll`,
-    `chaptersThatComeEarlyStillSkipTheirPreRollAfterTheFileTookOver`, `aChapterPreRollWaitingToBeSkippedStillIsWhenTheFileTakesOver`.
+  - `SoundBreakSkipTest` +7: `aFileThatTakesOverInsideAPreRollInTheFirstSecondsPlaysIt`*,
+    `soundBreaksThatComeJustAfterTheFileTookOverDontJumpEither`*,
+    `aSoundPreRollWhereTheFileTookOverPlaysThoughAChapterMarksItToo`*,
+    `aFileThatTakesOverBeforeTheEpisodeStartedStillSkipsItsPreRoll`,
+    `chaptersThatComeEarlyStillSkipTheirPreRollAfterTheFileTookOver`,
+    `aChapterPreRollWaitingToBeSkippedStillIsWhenTheFileTakesOver`,
+    `aSoundThatOnlyOffersTheNextChimeLeavesAnEarlyChapterItsSkip`.
   - `SoundRulesRepositoryTest` +2: `aSkipOfMoreSoundsThanAShowCanBeTaughtCorrectsEveryOne`* (21 sounds),
     `onlyAsManySoundsAsASkipCanStoreMarkBreaks` (seen failing with the new limit removed); the stored-ids test expects 100.
-- Deviations from the spec, and why: of a restored show with more than 100 sounds, the newer ones mark no breaks (the
+- Deviations from the spec, and why: of a restored show with more than 100 sounds, the newer ones start no breaks (the
   app itself never saves more than 20). A stored skip naming more than 100 sounds is still read only up to 100.
 - Manual checks for the owner (phone): stream an episode whose show has sounds, download it, and pause in the first 5 s
   of a sound pre-roll as the download finishes: on Play the break plays, with "Skip ad".

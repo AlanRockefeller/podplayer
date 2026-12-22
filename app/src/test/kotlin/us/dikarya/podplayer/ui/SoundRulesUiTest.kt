@@ -164,6 +164,52 @@ class SoundRulesUiTest {
         compose.waitInRealTime { compose.onAllNodesWithText(context.getString(R.string.logs_ad_corrected, "|").substringBefore("|"), substring = true).fetchSemanticsNodes().size == 1 }
     }
 
+    /** A sound skip of 92 s from [startMs] that covered [sounds]. */
+    private fun soundSkip(episode: Long, startMs: Long, vararg sounds: Long) = runBlocking {
+        browse.repos.logs.addAdSkip(
+            AdSkipRecord(
+                episodeId = episode, at = 1, startMs = startMs, endMs = startMs + 92_000, category = BreakCategory.PaidAd, source = BreakSource.SoundTemplate,
+                trigger = AdSkipTrigger.Auto, templateId = sounds.first(), templateIds = sounds.toList(),
+            ),
+        )
+    }
+
+    @Test
+    fun aSkipOfSeveralSoundsCanBeCorrectedWhileAnyOfThemIsLeft() {
+        val feed = browse.show("Alpha", episodes = 1)
+        val episode = browse.episodeIds(feed).single()
+        val bell = sound(feed, "Bell")
+        val gong = sound(feed, "Gong")
+        soundSkip(episode, 300_000, bell, gong)
+        soundSkip(episode, 900_000, bell)
+        runBlocking { browse.repos.soundTemplates.delete(bell) }
+        val vm = LogsViewModel(env.deps)
+        compose.setContent { PodplayerTheme(DarkTokens) { LogsScreen(vm) } }
+        compose.onNodeWithText(context.getString(R.string.logs_tab_skips)).performClick()
+        val paid = context.getString(R.string.ad_category_paid)
+        // The only sound of the 15:00 skip is gone: it says so and has nothing to correct.
+        compose.waitInRealTime { shown(context.getString(R.string.logs_ad_break_sound_gone, "15:00", "16:32", paid)) }
+        // The first sound of the 5:00 skip is gone, the second isn't: named, and correctable (PR #37 review).
+        assertEquals(true, shown(context.getString(R.string.logs_ad_break_sound, "5:00", "6:32", paid, "Gong")))
+        val notAnAd = context.getString(R.string.logs_not_an_ad)
+        assertEquals(1, compose.onAllNodesWithText(notAnAd).fetchSemanticsNodes().size)
+        compose.onNodeWithText(notAnAd).performClick()
+        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(gong)!!.threshold } == 0.65f }
+        compose.waitInRealTime { !shown(notAnAd) }
+    }
+
+    @Test
+    fun aSkipOfSeveralSoundsNamesThemAll() {
+        val feed = browse.show("Alpha", episodes = 1)
+        val episode = browse.episodeIds(feed).single()
+        soundSkip(episode, 300_000, sound(feed, "Bell"), sound(feed, "Gong"))
+        val vm = LogsViewModel(env.deps)
+        compose.setContent { PodplayerTheme(DarkTokens) { LogsScreen(vm) } }
+        compose.onNodeWithText(context.getString(R.string.logs_tab_skips)).performClick()
+        compose.waitInRealTime { compose.onAllNodesWithText(context.getString(R.string.logs_not_an_ad)).fetchSemanticsNodes().size == 1 }
+        assertEquals(true, compose.onAllNodesWithText("Bell, Gong", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
     @Test
     fun aNotAnAdThatFailsSaysSoAndCanBeTriedAgain() {
         val feed = browse.show("Alpha", episodes = 1)

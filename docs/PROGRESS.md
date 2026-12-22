@@ -14,8 +14,9 @@ a reviewer reads it to see what was really done.
 - M2-S6 (sound templates: capture and matching) done on branch `m2-s6-sound-templates`; schema is v13.
 - M2-S7 (sound templates: break rules and corrections, funding links) done on branch `m2-s7-break-rules`; schema is v15
   (v15 from the PR #37 review fixes).
+- Three findings left open on PR #37 are fixed on branch `fix-m2-s7-review-followups` (2026-12-21; no schema change).
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
-- Build status: `main` green in CI after #30 (2026-12-21).
+- Build status: `main` green in CI after #37 (2026-12-21).
 
 ## Session log
 <!-- Newest first. Copy this block for each session. -->
@@ -27,6 +28,32 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### Fix: three review findings left open on PR #37 (2026-12-21)
+- Done:
+  - Skips log: a skip's sounds are looked up from all it covered, not only the first. It names those not deleted ("from
+    the sounds Bell, Gong"), and "Not an ad" stays while any is left. With none left it says the sound was deleted.
+  - Engine: when a finished download takes over from a stream that had started (past 0:00), a sound break there plays,
+    also in the first 5 s and also when the store delivers it a moment later. The 5 s grace stays for chapters, and an
+    episode waiting at 0:00 still skips its sound pre-roll.
+  - Corrections: a skip's stored sounds are read up to 100 (`SoundTemplateRules.MAX_TEMPLATES_IN_USE`), not 20, and
+    `SoundTemplateRepository.breaks` uses at most a show's 100 oldest sounds, so no skip covers a sound that its
+    correction then misses. No schema change; adding a sound still stops at 20.
+- Tests added (those marked * were seen failing on the unfixed code for the finding's reason; the others guard what had to stay):
+  - `SoundRulesUiTest` +2: `aSkipOfSeveralSoundsCanBeCorrectedWhileAnyOfThemIsLeft`*, `aSkipOfSeveralSoundsNamesThemAll`*.
+  - `SoundBreakSkipTest` +5: `aFileThatTakesOverInsideAPreRollInTheFirstSecondsPlaysIt`*,
+    `soundBreaksThatComeJustAfterTheFileTookOverDontJumpEither`*, `aFileThatTakesOverBeforeTheEpisodeStartedStillSkipsItsPreRoll`,
+    `chaptersThatComeEarlyStillSkipTheirPreRollAfterTheFileTookOver`, `aChapterPreRollWaitingToBeSkippedStillIsWhenTheFileTakesOver`.
+  - `SoundRulesRepositoryTest` +2: `aSkipOfMoreSoundsThanAShowCanBeTaughtCorrectsEveryOne`* (21 sounds),
+    `onlyAsManySoundsAsASkipCanStoreMarkBreaks` (seen failing with the new limit removed); the stored-ids test expects 100.
+- Deviations from the spec, and why: of a restored show with more than 100 sounds, the newer ones mark no breaks (the
+  app itself never saves more than 20). A stored skip naming more than 100 sounds is still read only up to 100.
+- Manual checks for the owner (phone): stream an episode whose show has sounds, download it, and pause in the first 5 s
+  of a sound pre-roll as the download finishes: on Play the break plays, with "Skip ad".
+- Local check: the first `./gradlew check` failed only on `EpisodeMergeEquivalenceTest` (see "Later"; code this branch
+  doesn't touch); a rerun passed.
+- Questions for owner: none.
+- PR: #38.
 
 ### M2-S7 Sound templates: break rules and corrections (2026-12-21)
 Plan (written before the code; the session runs unattended in the owner's `/batch`). Read first: M2.md S7, the M2-S5 and
@@ -3626,6 +3653,8 @@ Result:
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
+- `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
+  time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet
   to see what was dismissed or to put one back in New episodes once its Undo bar is gone. Its show page still lists
   it, and it can be played from there, but it can't be returned to New episodes from that page. Auto-download still

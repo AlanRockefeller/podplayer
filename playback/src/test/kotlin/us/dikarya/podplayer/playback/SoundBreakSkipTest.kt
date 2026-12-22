@@ -255,6 +255,93 @@ class SoundBreakSkipTest {
         assertNull("screens are told the stream plays", h.engine.playingDownloadOf.value)
     }
 
+    /** Episode 1 streams from its start; at 2 s it pauses and its finished download takes over. */
+    private fun fileTakesOverEarly() {
+        h.store.add(1, durationMs = 1_200_000)
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
+        h.start()
+        h.engine.playEpisode(1)
+        playUntil(2_000)
+        h.engine.sessionPlayer.pause()
+        idle()
+    }
+
+    private fun downloaded() {
+        h.store.add(1, durationMs = 1_200_000, file = file("1.mp3"))
+        idle()
+        assertEquals("the file took over", 1L, h.engine.playingDownloadOf.value)
+    }
+
+    @Test
+    fun aFileThatTakesOverInsideAPreRollInTheFirstSecondsPlaysIt() {
+        fileTakesOverEarly()
+        h.store.setSoundBreaks(1, listOf(sound(0, 31_500)))
+        downloaded()
+        assertTrue("within the grace for late chapters: ${at()}", at() in 1L until PlaybackEngine.LATE_START_GRACE_MS)
+        assertEquals("Skip ad is offered", 0L, h.engine.adBreak.value?.startMs)
+        h.engine.sessionPlayer.play()
+        idle()
+        playUntil(8_000)
+        assertTrue("no jump where the file took over: ${at()}", adSkips(1).isEmpty())
+        assertEquals(0L, h.engine.adBreak.value?.startMs)
+    }
+
+    @Test
+    fun soundBreaksThatComeJustAfterTheFileTookOverDontJumpEither() {
+        fileTakesOverEarly()
+        downloaded()
+        h.engine.sessionPlayer.play()
+        idle()
+        playUntil(3_000)
+        // Room delivers the matches a moment after the file started playing.
+        h.store.setSoundBreaks(1, listOf(sound(0, 31_500)))
+        idle()
+        assertTrue("within the grace for late chapters: ${at()}", at() < PlaybackEngine.LATE_START_GRACE_MS)
+        playUntil(8_000)
+        assertTrue("no jump: ${at()}", adSkips(1).isEmpty())
+        assertEquals(0L, h.engine.adBreak.value?.startMs)
+    }
+
+    @Test
+    fun aFileThatTakesOverBeforeTheEpisodeStartedStillSkipsItsPreRoll() {
+        h.store.add(1, durationMs = 1_200_000)
+        h.store.setAdSkip(1, AdSkipConfig(AdSkipMode.AutoSkip))
+        h.store.queue.value = listOf(1)
+        h.start()
+        idle()
+        assertEquals("waiting at its start", "1", h.player.currentMediaItem?.mediaId)
+        assertEquals(0L, at())
+        downloaded()
+        h.store.setSoundBreaks(1, listOf(sound(0, 31_500)))
+        idle()
+        h.engine.sessionPlayer.play()
+        playUntil(31_500)
+        assertEquals(listOf(31_500L), adSkips(1).map { it.toMs })
+    }
+
+    @Test
+    fun chaptersThatComeEarlyStillSkipTheirPreRollAfterTheFileTookOver() {
+        fileTakesOverEarly()
+        downloaded()
+        h.engine.sessionPlayer.play()
+        idle()
+        h.store.setChapters(1, listOf(Chapter(0, title = "Sponsor"), Chapter(40_000, title = "Hello")))
+        playUntil(40_000)
+        assertEquals(listOf(40_000L), adSkips(1).map { it.toMs })
+    }
+
+    @Test
+    fun aChapterPreRollWaitingToBeSkippedStillIsWhenTheFileTakesOver() {
+        fileTakesOverEarly()
+        // They came while paused in the first seconds, so the break is skipped when playback goes on, file or stream.
+        h.store.setChapters(1, listOf(Chapter(0, title = "Sponsor"), Chapter(40_000, title = "Hello")))
+        idle()
+        downloaded()
+        h.engine.sessionPlayer.play()
+        playUntil(40_000)
+        assertEquals(listOf(40_000L), adSkips(1).map { it.toMs })
+    }
+
     @Test
     fun aCorrectionThatRemovesTheNextEpisodesPreRollIsFollowedBeforeItStarts() {
         h.store.add(1, durationMs = 60_000, feedId = 1)

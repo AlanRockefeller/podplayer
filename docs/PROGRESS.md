@@ -42,6 +42,8 @@ a reviewer reads it to see what was really done.
 - Tests added: `ShowLayoutUiTest` +1 (360 × 495 dp, a long title, three lines of description; seen failing with the old
   page), `AccessibilityAuditUiTest` +1 (the sheet's content; its tests with ad sounds check the sheet now). The tests of
   the settings open the sheet first.
+- PR review (Codex): a setting that couldn't be saved said so in the shell's snackbar, which the open sheet covers. It
+  now says so in the sheet. Test: `SkipUiTest` +1, seen failing first.
 - Deviations from the spec, and why: none; SPEC §12 now names the sheet.
 - Manual checks for the owner (phone): a show page shows an episode without scrolling; "Show settings" opens, and each
   setting changes there; TalkBack reads the sheet's title and closes it.

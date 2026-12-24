@@ -44,6 +44,8 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.ui.platform.LocalResources
 import us.dikarya.podplayer.ui.browse.LocalSnackbars
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.foundation.selection.toggleable
@@ -106,14 +108,16 @@ import us.dikarya.podplayer.ui.theme.PodplayerTheme
 fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val download = rememberDownloadStarter(viewModel.actions)
-    StarUndoBar(viewModel.actions)
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    val sheetSnackbars = remember { SnackbarHostState() }
+    // The open settings sheet covers the shell's snackbar, so a setting that couldn't be saved says so in the sheet.
+    StarUndoBar(viewModel.actions, failuresIn = if (settingsOpen) sheetSnackbars else LocalSnackbars.current)
     UnsubscribeFailureBar(viewModel)
     LaunchedEffect(state.gone) { if (state.gone) onGone() }
     if (state.loading) return Loading()
     val feed = state.feed ?: return
     var link by remember { mutableStateOf<RichStyle.Link?>(null) }
     var confirmUnsubscribe by rememberSaveable { mutableStateOf(false) }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val colors = PodplayerTheme.colors
 
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle(false)
@@ -210,7 +214,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
     }
 
     link?.let { LinkConfirmDialog(it) { link = null } }
-    if (settingsOpen) ShowSettingsSheet(viewModel) { settingsOpen = false }
+    if (settingsOpen) ShowSettingsSheet(viewModel, sheetSnackbars) { settingsOpen = false }
     if (confirmUnsubscribe) {
         AlertDialog(
             onDismissRequest = { confirmUnsubscribe = false },
@@ -230,9 +234,12 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
 /** "Show settings" (owner, 2026-12-24): opened whole, so everything in it is seen at once where it fits. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShowSettingsSheet(viewModel: ShowViewModel, onDismiss: () -> Unit) {
+private fun ShowSettingsSheet(viewModel: ShowViewModel, snackbars: SnackbarHostState, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        ShowSettingsContent(viewModel)
+        Box(Modifier.fillMaxWidth()) {
+            ShowSettingsContent(viewModel)
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter))
+        }
     }
 }
 

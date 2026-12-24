@@ -7,18 +7,24 @@
 package us.dikarya.podplayer.ui
 
 import android.app.Application
+import android.database.sqlite.SQLiteFullException
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -82,6 +88,37 @@ class SkipUiTest {
         compose.waitInRealTime { env.playback.commands.contains("undo skip 8") }
         compose.waitInRealTime { !shown(outro) }
         assertEquals(listOf("undo skip 8"), env.playback.commands)
+    }
+
+    /** Codex review, PR #47: the shell's snackbar is under the open sheet, so a failed save has to say so in the sheet. */
+    @Test
+    fun aFailedSettingSaysSoInTheOpenSheetAndOnThePageOnceItCloses() {
+        val feed = env.show("Alpha", episodes = 1)
+        val vm = ShowViewModel(env.deps, feed)
+        val shell = SnackbarHostState()
+        compose.setContent {
+            PodplayerTheme(DarkTokens) {
+                CompositionLocalProvider(LocalSnackbars provides shell) { ShowScreen(vm, onOpenEpisode = {}, onGone = {}) }
+            }
+        }
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
+        val label = context.getString(R.string.show_skip_intro, context.getString(R.string.skip_off))
+        compose.waitInRealTime { shown(label) }
+        env.beforeRepositories = { throw SQLiteFullException("disk full") }
+        compose.onNodeWithText(label).performClick()
+        compose.onNodeWithText(context.getString(R.string.skip_seconds, 30)).performClick()
+        val failed = context.getString(R.string.write_failed)
+        compose.waitInRealTime { shown(failed) || shell.currentSnackbarData != null }
+        assertEquals("the message under the sheet", null, shell.currentSnackbarData?.visuals?.message)
+        assertTrue(shown(failed))
+
+        // The sheet's handle; the snackbar has a Dismiss action too, and is a live region.
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
+            .performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitInRealTime { !shown(label) }
+        vm.setIntroSkip(30)
+        compose.waitInRealTime { shell.currentSnackbarData?.visuals?.message == failed }
     }
 
     @Test

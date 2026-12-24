@@ -41,11 +41,12 @@ fun StarButton(item: EpisodeItem, actions: EpisodeActions) {
  * Shows "Starred" or "Removed from Starred" with Undo after each change [actions] makes, and a plain message when one
  * of [actions]' writes failed. A newer change replaces
  * the bar; Undo puts the old state back exactly (an unstar gets its old star time, so the list order is kept).
+ * [failuresIn] shows the failed writes: an open sheet's own snackbar, since a sheet covers the shell's.
  */
 @Composable
-fun StarUndoBar(actions: EpisodeActions) {
+fun StarUndoBar(actions: EpisodeActions, failuresIn: SnackbarHostState = LocalSnackbars.current) {
     // Every screen with episode rows shows this bar, so it also says when one of their writes failed (UI2-1).
-    WriteFailureBar(actions.writeFailures)
+    WriteFailureBar(actions.writeFailures, failuresIn)
     val snackbars = LocalSnackbars.current
     val resources = LocalResources.current
     LaunchedEffect(actions, snackbars) {

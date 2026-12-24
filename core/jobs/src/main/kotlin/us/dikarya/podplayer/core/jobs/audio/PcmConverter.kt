@@ -10,6 +10,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Turns PCM bytes in any of Media3's PCM encodings into interleaved floats in -1..1, in blocks of [blockFrames]
@@ -33,6 +34,7 @@ internal class PcmConverter(
     private var format: PcmFormat? = null
     private var block = FloatArray(0)
     private var filled = 0
+    private val shorts = ShortArray(SHORTS)
     private val carry = ByteArray(8)
     private var carried = 0
     private var bytesPerSample = 2
@@ -58,6 +60,11 @@ internal class PcmConverter(
                 put(decode(ByteBuffer.wrap(carry, 0, bytesPerSample), 0, encoding))
                 carried = 0
             }
+        }
+        when (encoding) {
+            C.ENCODING_PCM_16BIT -> putShorts(buffer, ByteOrder.LITTLE_ENDIAN)
+            C.ENCODING_PCM_16BIT_BIG_ENDIAN -> putShorts(buffer, ByteOrder.BIG_ENDIAN)
+            C.ENCODING_PCM_FLOAT -> putFloats(buffer)
         }
         var position = buffer.position()
         val end = buffer.limit()
@@ -111,15 +118,48 @@ internal class PcmConverter(
 
     private fun put(value: Float) {
         block[filled++] = value
+        handOverIfFull()
+    }
+
+    private fun handOverIfFull() {
         if (filled == block.size) {
             filled = 0
             handOver(blockFrames)
         }
     }
 
+    /**
+     * Every whole 16-bit sample left in [buffer]. This and [putFloats] take what codecs give, in bulk: byte by byte it
+     * was a sixth of a sound search's time on the phone (2026-12-23).
+     */
+    private fun putShorts(buffer: ByteBuffer, order: ByteOrder) {
+        val source = buffer.duplicate().order(order).asShortBuffer()
+        buffer.position(buffer.position() + source.remaining() * 2)
+        while (source.hasRemaining()) {
+            val n = minOf(source.remaining(), shorts.size, block.size - filled)
+            source.get(shorts, 0, n)
+            for (i in 0 until n) block[filled + i] = shorts[i] / 32768f
+            filled += n
+            handOverIfFull()
+        }
+    }
+
+    private fun putFloats(buffer: ByteBuffer) {
+        val source = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        buffer.position(buffer.position() + source.remaining() * 4)
+        while (source.hasRemaining()) {
+            val n = minOf(source.remaining(), block.size - filled)
+            source.get(block, filled, n)
+            filled += n
+            handOverIfFull()
+        }
+    }
+
     companion object {
         /** Timestamps this far past the end of the audio so far are a gap; less is jitter (Matroska's are whole ms). */
         const val GAP_US = 10_000.0
+
+        private const val SHORTS = 4_096
 
         val SUPPORTED = setOf(
             C.ENCODING_PCM_8BIT,

@@ -19,8 +19,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter
+import androidx.media3.extractor.MpegAudioUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 
 /** The PCM a decoder handed over: [encoding] is one of Media3's `C.ENCODING_PCM_*`. */
 data class PcmFormat(val sampleRate: Int, val channels: Int, val encoding: Int)
@@ -34,7 +36,10 @@ interface PcmDecoder {
     /** For the Developer screen: the platform codec's name, or "raw". */
     val name: String
 
-    /** Offers one compressed sample; false when the decoder has no room yet (drain, then offer it again). */
+    /**
+     * Offers one compressed sample; false when the decoder has no room yet (drain, then offer it again). A decoder may
+     * hold a sample back to join it with the next, until [queueEndOfStream].
+     */
     fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean
 
     /** Ends the input; false when the decoder has no room yet. */
@@ -121,26 +126,100 @@ internal class RawPcmDecoder private constructor(private val format: PcmFormat) 
  * `SynchronousMediaCodecAdapter` drives it. On Android 10+ software codecs run in the system's media codec process,
  * not in the app. The output format (channels, rate, encoding) is read from the codec, never assumed from the
  * extractor, and may change mid-stream.
+ *
+ * Each buffer handed to the codec costs up to 0.9 ms on the phone, however little audio is in it (phone check,
+ * 2026-12-23), so MP3 frames, which say themselves where they end, go several to a buffer: up to [JOIN_FRAMES], as many
+ * as the codec's buffer holds, and never where [PcmConverter] could find a gap in their timestamps. The first
+ * [ALONE_FRAMES] go alone: a decoder gives nothing for its first frame, and the audio of frames joined to it would come
+ * out under its time, too early. Other formats keep one sample a buffer.
  */
 internal class MediaCodecPcmDecoder private constructor(
     override val name: String,
     private val adapter: MediaCodecAdapter,
+    private val joinsFrames: Boolean,
 ) : PcmDecoder {
     private val info = MediaCodec.BufferInfo()
     private var format: PcmFormat? = null
+    private val header = MpegAudioUtil.Header()
+
+    /** Frames sent alone so far. */
+    private var alone = 0
+
+    /** The input buffer being filled with frames, not yet handed to the codec (null: none), and what is in it. */
+    private var openBuffer: ByteBuffer? = null
+    private var openIndex = 0
+    private var openTimeUs = 0L
+    private var openFrames = 0
+
+    /** How long the audio in the open buffer lasts. */
+    private var openUs = 0.0
+
+    /** Where the last frame ends by its own timestamp; null before the first. */
+    private var endUs: Double? = null
+
+    /**
+     * The furthest the timestamps can be ahead of the audio so far as [PcmConverter] counts it, whichever frame it
+     * started at (a decoder may hold the first ones back). Past [PcmConverter.GAP_US] it may find a gap, so that frame's
+     * time must reach it; after any frame it is at most that far behind.
+     */
+    private var aheadUs = 0.0
 
     override fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean = guard {
+        val frameUs = if (joinsFrames) frameUs(data, size) else 0.0
+        val ahead = maxOf(0.0, aheadUs + timeUs - (endUs ?: timeUs.toDouble()))
+        openBuffer?.let { open ->
+            // Far back in time is no gap, but the buffer has only one timestamp.
+            val follows = ahead <= PcmConverter.GAP_US + ROUNDING_US && abs(timeUs - (openTimeUs + openUs)) <= PcmConverter.GAP_US
+            if (frameUs > 0 && follows && size <= open.remaining()) {
+                open.put(data, 0, size)
+                openUs += frameUs
+                accepted(timeUs, frameUs, ahead)
+                if (++openFrames == JOIN_FRAMES) queueOpen()
+                return@guard true
+            }
+            queueOpen()
+        }
         val index = adapter.dequeueInputBufferIndex()
         if (index < 0) return@guard false
         val buffer = adapter.getInputBuffer(index) ?: throw DecoderFailure("no input buffer")
         buffer.clear()
         if (size > buffer.remaining()) throw DecoderFailure("sample of $size bytes is larger than the codec's buffer")
         buffer.put(data, 0, size)
-        adapter.queueInputBuffer(index, 0, size, timeUs, 0)
+        openIndex = index
+        openBuffer = buffer
+        openTimeUs = timeUs
+        openFrames = 1
+        openUs = frameUs
+        accepted(timeUs, frameUs, ahead)
+        if (frameUs <= 0) {
+            queueOpen()
+        } else if (alone < ALONE_FRAMES) {
+            alone++
+            queueOpen()
+        }
         true
     }
 
+    private fun accepted(timeUs: Long, frameUs: Double, ahead: Double) {
+        endUs = timeUs + frameUs
+        aheadUs = minOf(ahead, PcmConverter.GAP_US)
+    }
+
+    /** Hands the open buffer to the codec. */
+    private fun queueOpen() {
+        val size = openBuffer?.position() ?: return
+        openBuffer = null
+        adapter.queueInputBuffer(openIndex, 0, size, openTimeUs, 0)
+    }
+
+    /** How long the MPEG audio frame in [data] lasts, or 0 when it doesn't start with a frame's header. */
+    private fun frameUs(data: ByteArray, size: Int): Double {
+        if (size < HEADER_BYTES || !header.setForHeaderData(ByteBuffer.wrap(data).getInt(0))) return 0.0
+        return header.samplesPerFrame * 1_000_000.0 / header.sampleRate
+    }
+
     override fun queueEndOfStream(): Boolean = guard {
+        queueOpen()
         val index = adapter.dequeueInputBufferIndex()
         if (index < 0) return@guard false
         adapter.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -209,6 +288,17 @@ internal class MediaCodecPcmDecoder private constructor(
     }
 
     companion object {
+        /** About 0.2 s of audio at 44.1 kHz. */
+        private const val JOIN_FRAMES = 8
+
+        private const val ALONE_FRAMES = 4
+
+        /** Timestamps are whole microseconds, so each can be this much later than the frame before it ends. */
+        private const val ROUNDING_US = 1.0
+
+        /** An MPEG audio frame's header. */
+        private const val HEADER_BYTES = 4
+
         fun create(format: Format, maxInputBytes: Int): PcmDecoder? {
             val mime = format.sampleMimeType ?: return null
             val info = try {
@@ -232,7 +322,7 @@ internal class MediaCodecPcmDecoder private constructor(
             } catch (e: RuntimeException) {
                 throw DecoderFailure("codec didn't start", e)
             }
-            return MediaCodecPcmDecoder(info.name, adapter)
+            return MediaCodecPcmDecoder(info.name, adapter, joinsFrames = mime == MimeTypes.AUDIO_MPEG)
         }
     }
 }

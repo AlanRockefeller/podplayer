@@ -50,7 +50,7 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
   apps, open it again: it is at the same place.
 - Questions for owner: none.
-- PR: #PRNUM.
+- PR: #46.
 
 ### M2 phone checks after #41, #42 and #43 (2026-12-24)
 - Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over

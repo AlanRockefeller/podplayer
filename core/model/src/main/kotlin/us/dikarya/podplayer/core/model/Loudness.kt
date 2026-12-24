@@ -85,7 +85,7 @@ enum class DecodeProblem {
     /** The file couldn't be opened or read. */
     Unreadable,
 
-    /** No extractor recognised it. */
+    /** No extractor recognised it, or the one that did found no audio data in it. */
     Unrecognized,
 
     /** Recognised, but no audio track. */
@@ -94,7 +94,7 @@ enum class DecodeProblem {
     /** The phone has no decoder for its audio format. */
     NoDecoder,
 
-    /** The decoder refused the audio or failed part-way. */
+    /** The decoder refused the audio, failed part-way or gave nothing back. */
     DecoderFailed,
 
     /** Over the byte limit, or one part of it too large to hold. */

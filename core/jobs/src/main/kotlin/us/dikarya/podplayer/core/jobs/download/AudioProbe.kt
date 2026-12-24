@@ -103,11 +103,11 @@ class AudioProbe(
     private fun probe(raf: RandomAccessFile, deadline: Long): ProbeResult {
         val length = raf.length()
         if (length == 0L) return ProbeResult.Rejected(ProbeProblem.Unrecognized)
-        val extractor = sniff(raf, length, deadline) ?: return ProbeResult.Rejected(ProbeProblem.Unrecognized)
+        val (extractor, sniffed) = sniff(raf, length, deadline) ?: return ProbeResult.Rejected(ProbeProblem.Unrecognized)
         try {
             val output = Output()
             extractor.init(output)
-            var input = inputAt(raf, 0, length)
+            var input = sniffed
             val seek = PositionHolder()
             while (!output.complete()) {
                 checkTime(deadline)
@@ -135,18 +135,24 @@ class AudioProbe(
         }
     }
 
-    /** The first extractor that recognises the file, or null. Each one gets a fresh input from the start. */
-    private fun sniff(raf: RandomAccessFile, length: Long, deadline: Long): Extractor? {
+    /**
+     * The first extractor that recognises the file, with the input it sniffed, or null. Each candidate gets a fresh
+     * input from the start, and the chosen one must go on with its own: sniffing may move the input (Media3's MP3
+     * extractor skips the ID3 tag) and the extractor remembers that it did. Given a new input from byte 0 it counted
+     * the tag's bytes as audio.
+     */
+    private fun sniff(raf: RandomAccessFile, length: Long, deadline: Long): Pair<Extractor, ExtractorInput>? {
         val candidates = DefaultExtractorsFactory()
             // MP3, ADTS and AMR without a seek table still get a duration, from their bit rate.
             .setConstantBitrateSeekingEnabled(true)
             .createExtractors()
-        var chosen: Extractor? = null
+        var chosen: Pair<Extractor, ExtractorInput>? = null
         for (candidate in candidates) {
             if (chosen == null) {
                 checkTime(deadline)
+                val input = inputAt(raf, 0, length)
                 val recognised = try {
-                    candidate.sniff(inputAt(raf, 0, length))
+                    candidate.sniff(input)
                 } catch (_: IOException) {
                     false
                 } catch (_: RuntimeException) {
@@ -160,7 +166,8 @@ class AudioProbe(
                     throw e
                 }
                 if (recognised) {
-                    chosen = candidate
+                    input.resetPeekPosition()
+                    chosen = candidate to input
                     continue
                 }
             }

@@ -176,6 +176,29 @@ internal object TestAudio {
 
     fun mp3DurationMs(frames: Int): Long = frames * 1152L * 1000 / 44_100
 
+    /** Where [numberedMp3] writes a frame's number (two bytes, big-endian). */
+    const val FRAME_NUMBER_AT = 200
+
+    /** As [mp3], with each frame's number in its (otherwise empty) audio data, so decoded audio tells which frame it was. */
+    fun numberedMp3(frames: Int): ByteArray = mp3(frames).also { out ->
+        val size = out.size / frames
+        repeat(frames) {
+            out[it * size + FRAME_NUMBER_AT] = (it ushr 8).toByte()
+            out[it * size + FRAME_NUMBER_AT + 1] = it.toByte()
+        }
+    }
+
+    /** An ID3v2.4 tag of [bytes] bytes in all, nearly all of it a cover picture (APIC), as podcast hosts write them. */
+    fun id3WithPicture(bytes: Int): ByteArray {
+        fun syncSafe(v: Int) = byteArrayOf((v ushr 21 and 0x7F).toByte(), (v ushr 14 and 0x7F).toByte(), (v ushr 7 and 0x7F).toByte(), (v and 0x7F).toByte())
+        val about = byteArrayOf(0) + "image/jpeg".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 3, 0)
+        val picture = ByteArray(bytes - 20 - about.size) { 0x55 }
+        val tag = "ID3".toByteArray(Charsets.US_ASCII) + byteArrayOf(4, 0, 0) + syncSafe(bytes - 10) +
+            "APIC".toByteArray(Charsets.US_ASCII) + syncSafe(bytes - 20) + byteArrayOf(0, 0) + about + picture
+        check(tag.size == bytes)
+        return tag
+    }
+
     /** 16-bit mono PCM at 8 kHz. */
     fun wav(millis: Int): ByteArray {
         val dataBytes = 8_000 * 2 * millis / 1000

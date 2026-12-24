@@ -15,6 +15,8 @@ a reviewer reads it to see what was really done.
 - M2-S7 (sound templates: break rules and corrections, funding links) done on branch `m2-s7-break-rules`; schema is v15
   (v15 from the PR #37 review fixes).
 - Three findings left open on PR #37 are fixed on branch `fix-m2-s7-review-followups` (2026-12-21; no schema change).
+- The M2 phone checks started on 2026-12-23; the first found a file-reading bug, fixed on branch
+  `fix-extractor-input-after-sniff` (no schema change).
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #37 (2026-12-21).
 
@@ -28,6 +30,42 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### Fix: MP3s behind a cover picture read wrongly, and the loudness phone check (2026-12-23)
+- Phone check (M2-S2, Galaxy S24 Ultra, debug build of 5f0f00c), read from the database and the app log:
+
+  | Episode | LUFS (ffmpeg on the same file) | Length | Speed | Peak heap |
+  | --- | --- | --- | --- | --- |
+  | 73553 | −16.6 (−16.6) | 4,177 s | 14× | 30 MiB |
+  | 73243 | −17.0 (−17.0) | 3,497 s | 13× | 16 MiB |
+  | 74377 | −14.0 (−14.0) | 1,556 s | 17× | 25 MiB |
+
+  All with `c2.sec.mp3.decoder.mpeg`, no failures. Levels and heap are fine; the speed misses the 50× target (see
+  "Later").
+- Found: episode 72905 was logged as "no measurable loudness (silent)" after 1,325 ms. The file isn't silent (−17.6
+  LUFS by ffmpeg) and Samsung's decoder isn't to blame: `PcmReader` handed it no audio. The file starts with a 248 KB
+  ID3 tag, nearly all cover picture. The extractor that recognised it was then given a new input from byte 0, but
+  Media3's MP3 extractor skips the tag while sniffing and expects to carry on from there. From byte 0:
+  - a tag over 128 KiB: no audio found at all, and the empty result was stored as silence (no levelling; a sound search
+    would have found nothing);
+  - a smaller tag: decoded, but its bytes counted as audio, so times were late by tag size ÷ bit rate (up to about 8 s
+    at 128 kbit/s): "Mark ad sound" would capture the wrong moment and matches be stored late;
+  - `AudioProbe` had the same mistake: 72905's length was stored as 62:13, not 62:01.
+- Done: `PcmReader` and `AudioProbe` go on with the input the chosen extractor sniffed (its peek position reset), as
+  ExoPlayer does. A whole-file read that gives no audio is a failure (`Unrecognized`, or `DecoderFailed` when the
+  decoder was given audio and returned none), not silence; a window may still be empty.
+- Tests added (each seen failing on the unfixed code for the finding's reason):
+  - `PcmReaderTest` +3: `anMp3BehindACoverPictureIsReadWholeAndOnTime` and
+    `aWindowOfAnMp3BehindACoverPictureHoldsTheAudioAtThatTime` (tags of 1,000, 100,000 and 300,000 bytes; frames carry
+    their number, so the test knows which audio it got), `aFileThatGivesNoAudioIsAFailureNotSilence`.
+  - `AudioProbeTest` +1: `aCoverPictureDoesNotCountAsAudio`.
+- Not changed: `FileChapterReader` restarts from byte 0 in the same way. It reads only the tag, which the extractor
+  keeps from sniffing, so its chapters aren't affected (from reading the code; no test of its own).
+- Deviations from the spec, and why: none. Lengths stored for earlier downloads stay as they are.
+- Manual checks for the owner (phone): download an episode with a large cover picture in its file (Opening Arguments):
+  the Developer screen shows its LUFS, not "silent".
+- Questions for owner: none.
+- PR: #39.
 
 ### Fix: three review findings left open on PR #37 (2026-12-21)
 - Done:
@@ -3647,6 +3685,10 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
+- Loudness speed (phone check, 2026-12-23): 13 to 17× real time against the 50× target. `PcmReader` gives the decoder
+  one MP3 frame per buffer. A standalone benchmark on the same phone and decoder (first 625 s of a 128 kbit/s MP3) ran
+  at about 50× that way and about 340× with 8 frames per buffer (same decoded length; not compared sample by sample).
+  What takes the app from 50× to 14× isn't measured yet.
 - Sound templates (M2-S6): matching while streaming (over what ExoPlayer has buffered) once the phone's
   "CPU per hour of audio" on the Developer screen is known to leave room for a second decode during playback; one
   shared decode for loudness and sound matching if those numbers show the two decodes cost too much; "Mark ad sound"

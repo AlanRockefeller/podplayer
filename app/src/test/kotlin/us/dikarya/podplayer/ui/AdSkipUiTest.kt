@@ -67,6 +67,7 @@ import us.dikarya.podplayer.ui.settings.SettingsTestEnv
 import us.dikarya.podplayer.ui.settings.SettingsViewModel
 import us.dikarya.podplayer.ui.settings.TAG_SETTINGS_LIST
 import us.dikarya.podplayer.ui.show.ShowScreen
+import us.dikarya.podplayer.ui.show.TAG_SHOW_SETTINGS
 import us.dikarya.podplayer.ui.show.ShowViewModel
 import us.dikarya.podplayer.ui.theme.DarkTokens
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
@@ -238,6 +239,8 @@ class AdSkipUiTest {
         val feed = browse.show("Alpha", episodes = 1)
         val vm = ShowViewModel(browse.deps, feed)
         compose.setContent { PodplayerTheme(DarkTokens) { ShowScreen(vm, onOpenEpisode = {}, onGone = {}) } }
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
         val off = context.getString(R.string.ad_skip_off)
         val default = context.getString(R.string.ad_skip_default, off)
         val label = context.getString(R.string.show_ad_skip, default)

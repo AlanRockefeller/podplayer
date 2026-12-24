@@ -33,6 +33,9 @@ import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.LocalSnackbars
 import us.dikarya.podplayer.ui.player.SkipUndoBar
 import us.dikarya.podplayer.ui.show.ShowScreen
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import us.dikarya.podplayer.ui.show.TAG_SHOW_SETTINGS
 import us.dikarya.podplayer.ui.show.ShowViewModel
 import us.dikarya.podplayer.ui.theme.DarkTokens
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
@@ -88,6 +91,8 @@ class SkipUiTest {
         compose.setContent {
             PodplayerTheme(DarkTokens) { ShowScreen(vm, onOpenEpisode = {}, onGone = {}) }
         }
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
         val off = context.getString(R.string.skip_off)
         val introOff = context.getString(R.string.show_skip_intro, off)
         compose.waitInRealTime { shown(introOff) }

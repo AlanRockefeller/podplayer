@@ -17,7 +17,7 @@ a reviewer reads it to see what was really done.
 - Three findings left open on PR #37 are fixed on branch `fix-m2-s7-review-followups` (2026-12-21; no schema change).
 - The M2 phone checks were run on 2026-12-23, apart from those that need the owner. The first found a file-reading
   bug, fixed in #39. Slow loudness and sound search are fixed for MP3 (#41), and both targets are met in the app on the
-  phone (2026-12-24). Open: AAC is still slow, and the show page's first screen has no episodes.
+  phone (2026-12-24). Open: AAC is still slow.
 - A sound's matches mark a break from 0.80 up instead of 0.60 (#43, 2026-12-24; no schema change).
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #37 (2026-12-21).
@@ -32,6 +32,21 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### The show's settings move into a sheet (2026-12-24)
+- Done (owner's OK, 2026-12-24): a "Show settings" button on the show page opens a sheet with speed, loudness, intro, outro,
+  ad skipping, "Download new episodes" and the show's ad sounds. The page keeps refresh, share, sort, "Starred only",
+  Unsubscribe and, for a show kept aside, Subscribe. The first episode now shows whole on the first screen at the default
+  text size, where none did (phone checks of 2026-12-23).
+- Full ad sounds: the message now says to delete one in the show's settings.
+- Tests added: `ShowLayoutUiTest` +1 (360 × 495 dp, a long title, three lines of description; seen failing with the old
+  page), `AccessibilityAuditUiTest` +1 (the sheet's content; its tests with ad sounds check the sheet now). The tests of
+  the settings open the sheet first.
+- Deviations from the spec, and why: none; SPEC §12 now names the sheet.
+- Manual checks for the owner (phone): a show page shows an episode without scrolling; "Show settings" opens, and each
+  setting changes there; TalkBack reads the sheet's title and closes it.
+- Questions for owner: none.
+- PR: #PRNUM.
 
 ### M2 phone checks after #41, #42 and #43 (2026-12-24)
 - Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over
@@ -3778,11 +3793,7 @@ Result:
   - Answered the same day: fix `PcmReader`'s speed (done); try sounds from two or three more shows before changing the
     default match threshold (0.60); move the loudness and sound sections above the feeds on the Developer screen.
   - Answered 2026-12-24: the match threshold is 0.80 (#43 merged).
-  - The show page's first screen shows no episodes. Cause: everything above the list is 620 dp tall for Ship It Weekly,
-    and about 495 dp of it fit above the mini player. The title and description take 305 dp; the settings, buttons and
-    "Download new episodes" row take 315 dp. Suggested: one "Show settings" button in the row with refresh, share and
-    sort opens a sheet with speed, loudness, intro, outro, ad skipping, "Download new episodes" and the show's sounds.
-    That leaves about 360 dp above the list, so the first episode shows whole. OK?
+  - Answered 2026-12-24: the show's settings move into a "Show settings" sheet (done, see the session log).
   - `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` fails now and then on CI (see
     "Later"): fix the test?
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:

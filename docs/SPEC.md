@@ -208,7 +208,8 @@ OPML: same XML safety rules; import adds feeds with a preview and confirmation; 
   turns it into a subscription, keeping what was played. Housekeeping removes a kept-aside show once it was opened
   and played more than a week ago and none of its episodes is queued, downloaded, starred, started and unfinished,
   or loaded in the player.
-- Library: subscriptions grid (list toggle); show page with episodes, sort, per-show speed.
+- Library: subscriptions grid (list toggle); show page with episodes and sort; what applies to that show only
+  (speed, loudness, skips, automatic downloads, ad sounds) is in its "Show settings" sheet (owner, 2026-12-24).
 - Episode page: sanitized notes, play, queue, download, mark played. The artwork, show, date, share and star sit in
   one compact row; the title takes the full width below, four lines at first with More (owner, 2026-11-18).
 - Copy or share a link (owner, 2026-11-18): a share icon on the episode page (the episode's item link, else the

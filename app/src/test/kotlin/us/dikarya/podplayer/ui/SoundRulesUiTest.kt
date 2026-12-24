@@ -55,6 +55,8 @@ import us.dikarya.podplayer.ui.settings.LogsScreen
 import us.dikarya.podplayer.ui.settings.LogsViewModel
 import us.dikarya.podplayer.ui.settings.SettingsTestEnv
 import us.dikarya.podplayer.ui.show.ShowScreen
+import androidx.compose.ui.test.onAllNodesWithTag
+import us.dikarya.podplayer.ui.show.TAG_SHOW_SETTINGS
 import us.dikarya.podplayer.ui.show.ShowViewModel
 import us.dikarya.podplayer.ui.show.TAG_SOUND_RULE
 import us.dikarya.podplayer.ui.theme.DarkTokens
@@ -91,6 +93,8 @@ class SoundRulesUiTest {
         val bell = sound(feed, "Bell")
         val gong = sound(feed, "Gong")
         compose.setContent { PodplayerTheme(DarkTokens) { ShowScreen(remember { ShowViewModel(browse.deps, feed) }, onOpenEpisode = {}, onGone = {}) } }
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
         val none = context.getString(R.string.show_sound_rule, context.getString(R.string.sound_rule_none))
         compose.waitInRealTime { compose.onAllNodesWithText(none).fetchSemanticsNodes().size == 2 }
 
@@ -131,6 +135,8 @@ class SoundRulesUiTest {
         val note = context.resources.getQuantityString(R.plurals.show_sound_switched, 3, 3)
         // Undo and "Not an ad" both count (PR #37 review).
         assertEquals("Corrected 3 times, so its breaks now wait for Skip ad.", note)
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
         compose.waitInRealTime { shown(note) }
         compose.onNodeWithText(context.getString(R.string.show_sound_skip_again)).performScrollTo().performClick()
         compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.buttonOnlySince } == null }

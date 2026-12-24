@@ -25,15 +25,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarDuration
@@ -47,6 +51,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,11 +101,10 @@ import us.dikarya.podplayer.ui.notes.LinkConfirmDialog
 import us.dikarya.podplayer.ui.notes.toAnnotatedString
 import us.dikarya.podplayer.ui.theme.PodplayerTheme
 
-/** A show's page (SPEC §12): header, per-show speed, episodes with sort; refresh and unsubscribe. */
+/** A show's page (SPEC §12): header, the show's settings in a sheet, episodes with sort; refresh and unsubscribe. */
 @Composable
 fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val sounds by viewModel.sounds.collectAsStateWithLifecycle()
     val download = rememberDownloadStarter(viewModel.actions)
     StarUndoBar(viewModel.actions)
     UnsubscribeFailureBar(viewModel)
@@ -109,6 +113,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
     val feed = state.feed ?: return
     var link by remember { mutableStateOf<RichStyle.Link?>(null) }
     var confirmUnsubscribe by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val colors = PodplayerTheme.colors
 
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle(false)
@@ -150,11 +155,11 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SpeedPicker(state.showSpeed, state.globalSpeed, viewModel::setShowSpeed)
-                    LoudnessPicker(state.loudness, viewModel::setLoudness)
-                    SkipPicker(R.string.show_skip_intro, state.skips.introSeconds, viewModel::setIntroSkip)
-                    SkipPicker(R.string.show_skip_outro, state.skips.outroSeconds, viewModel::setOutroSkip)
-                    AdSkipPicker(state.adSkipMode, state.defaultAdSkipMode, viewModel::setAdSkipMode)
+                    // The show's settings are in a sheet: here they left no episode on the first screen of the owner's
+                    // phone (M2 phone checks, 2026-12-23).
+                    OutlinedButton(onClick = { settingsOpen = true }, modifier = Modifier.heightIn(min = 48.dp).testTag(TAG_SHOW_SETTINGS)) {
+                        Text(stringResource(R.string.show_settings), maxLines = 1, softWrap = false)
+                    }
                     IconButton(onClick = viewModel::refresh) {
                         Icon(painterResource(R.drawable.ic_refresh), contentDescription = stringResource(R.string.action_refresh_show))
                     }
@@ -180,19 +185,12 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
                         }
                     }
                 }
-                if (feed.subscribed) {
-                    AutoDownloadRow(state.autoDownload, viewModel::setAutoDownload)
-                } else {
+                if (!feed.subscribed) {
                     // Kept aside to play from a preview (SPEC §12): not in the library until subscribed.
                     Text(stringResource(R.string.show_not_subscribed), style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                     Button(onClick = viewModel::subscribe, modifier = Modifier.testTag(TAG_SHOW_SUBSCRIBE)) {
                         Text(stringResource(R.string.action_subscribe))
                     }
-                }
-                // A kept-aside show's episodes can be downloaded and marked too, so its sounds (and their Delete) show
-                // either way (Codex, PR 36).
-                if (sounds.isNotEmpty()) {
-                    ShowSounds(sounds, viewModel::deleteSound, viewModel::setSoundRule, viewModel::skipSoundByItselfAgain)
                 }
             }
             HorizontalDivider()
@@ -212,6 +210,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
     }
 
     link?.let { LinkConfirmDialog(it) { link = null } }
+    if (settingsOpen) ShowSettingsSheet(viewModel) { settingsOpen = false }
     if (confirmUnsubscribe) {
         AlertDialog(
             onDismissRequest = { confirmUnsubscribe = false },
@@ -225,6 +224,46 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
             },
             dismissButton = { TextButton(onClick = { confirmUnsubscribe = false }) { Text(stringResource(R.string.cancel)) } },
         )
+    }
+}
+
+/** "Show settings" (owner, 2026-12-24): opened whole, so everything in it is seen at once where it fits. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShowSettingsSheet(viewModel: ShowViewModel, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        ShowSettingsContent(viewModel)
+    }
+}
+
+/** What applies to this show only: speed, loudness, skips, automatic downloads and its taught sounds. */
+@Composable
+internal fun ShowSettingsContent(viewModel: ShowViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val sounds by viewModel.sounds.collectAsStateWithLifecycle()
+    val feed = state.feed ?: return
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(R.string.show_settings),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            SpeedPicker(state.showSpeed, state.globalSpeed, viewModel::setShowSpeed)
+            LoudnessPicker(state.loudness, viewModel::setLoudness)
+            SkipPicker(R.string.show_skip_intro, state.skips.introSeconds, viewModel::setIntroSkip)
+            SkipPicker(R.string.show_skip_outro, state.skips.outroSeconds, viewModel::setOutroSkip)
+            AdSkipPicker(state.adSkipMode, state.defaultAdSkipMode, viewModel::setAdSkipMode)
+        }
+        if (feed.subscribed) AutoDownloadRow(state.autoDownload, viewModel::setAutoDownload)
+        // A kept-aside show's episodes can be downloaded and marked too, so its sounds (and their Delete) show either
+        // way (Codex, PR 36).
+        if (sounds.isNotEmpty()) {
+            ShowSounds(sounds, viewModel::deleteSound, viewModel::setSoundRule, viewModel::skipSoundByItselfAgain)
+        }
     }
 }
 
@@ -364,6 +403,7 @@ private fun SoundRulePicker(sound: SoundTemplate, name: String, names: Map<Long,
     }
 }
 
+const val TAG_SHOW_SETTINGS = "show-settings"
 const val TAG_SHOW_SOUNDS = "show-sounds"
 
 /** Followed by the sound's id. */

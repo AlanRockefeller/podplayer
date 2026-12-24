@@ -47,6 +47,8 @@ import us.dikarya.podplayer.ui.player.TAG_MARK_SOUND
 import us.dikarya.podplayer.ui.player.TAG_MARK_SOUND_SAVE
 import us.dikarya.podplayer.ui.player.TAG_MARK_SOUND_WAVEFORM
 import us.dikarya.podplayer.ui.show.ShowScreen
+import androidx.compose.ui.test.onAllNodesWithTag
+import us.dikarya.podplayer.ui.show.TAG_SHOW_SETTINGS
 import us.dikarya.podplayer.ui.show.ShowViewModel
 import us.dikarya.podplayer.ui.show.TAG_SHOW_AUTO_DOWNLOAD
 import us.dikarya.podplayer.ui.theme.DarkTokens
@@ -130,6 +132,8 @@ class SoundTemplatesUiTest {
         compose.setContent {
             PodplayerTheme(DarkTokens) { ShowScreen(remember { ShowViewModel(env.deps, feed) }, onOpenEpisode = {}, onGone = {}) }
         }
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
         compose.waitInRealTime { shown("Bell") }
         compose.onNodeWithText(context.getString(R.string.show_sound_details, context.getString(R.string.ad_category_paid), "1.5")).assertExists()
         compose.onNodeWithText(context.getString(R.string.show_sound_unnamed, 2)).assertExists()
@@ -153,6 +157,8 @@ class SoundTemplatesUiTest {
             PodplayerTheme(DarkTokens) { ShowScreen(remember { ShowViewModel(env.deps, feed) }, onOpenEpisode = {}, onGone = {}) }
         }
         compose.waitInRealTime { shown(context.getString(R.string.show_not_subscribed)) }
+        compose.waitInRealTime { compose.onAllNodesWithTag(TAG_SHOW_SETTINGS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
         compose.waitInRealTime { shown("Bell") }
         // Automatic downloads stay for subscribed shows only.
         compose.onNodeWithTag(TAG_SHOW_AUTO_DOWNLOAD).assertDoesNotExist()

@@ -90,6 +90,7 @@ import us.dikarya.podplayer.ui.settings.SettingsTestEnv
 import us.dikarya.podplayer.ui.settings.SettingsViewModel
 import us.dikarya.podplayer.ui.shell.AppShell
 import us.dikarya.podplayer.ui.show.ShowScreen
+import us.dikarya.podplayer.ui.show.ShowSettingsContent
 import us.dikarya.podplayer.ui.show.ShowViewModel
 import us.dikarya.podplayer.ui.starred.StarredScreen
 import us.dikarya.podplayer.ui.starred.StarredViewModel
@@ -192,7 +193,10 @@ class AccessibilityAuditUiTest {
 
     @Test fun show() = audit { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
 
-    /** M2-S6: the Mark ad sound screen (waveform, trim, categories, name, Save) and a show page with sounds. */
+    /** The "Show settings" sheet's content, without taught sounds and (below) with them. */
+    @Test fun showSettings() = audit { ids -> ShowSettingsContent(remember { ShowViewModel(browse, ids.first) }) }
+
+    /** M2-S6: the Mark ad sound screen (waveform, trim, categories, name, Save) and a show's settings with sounds. */
     @Test fun markSound() = audit(seed = { ids ->
         env.browse.capture = { id, _ ->
             val pcm = FloatArray(us.dikarya.podplayer.core.model.SoundTemplateRules.msToSamples(10_000)) { ((it % 40) - 20) / 40f }
@@ -208,7 +212,7 @@ class AccessibilityAuditUiTest {
                 )
             }
         }
-    }) { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
+    }) { ids -> ShowSettingsContent(remember { ShowViewModel(browse, ids.first) }) }
 
     @Test fun episode() = audit { ids -> EpisodeScreen(remember { EpisodeViewModel(browse, ids.second) }, onOpenShow = {}) }
 
@@ -231,7 +235,7 @@ class AccessibilityAuditUiTest {
                 sounds.correctSkip(skip)
             }
         }
-    }) { ids -> ShowScreen(remember { ShowViewModel(browse, ids.first) }, onOpenEpisode = {}, onGone = {}) }
+    }) { ids -> ShowSettingsContent(remember { ShowViewModel(browse, ids.first) }) }
 
     /** M2-S7: "Skip to next chime" on the player for an unpaired sound. */
     @Test fun playerWithNextChime() = audit(seed = { ids ->

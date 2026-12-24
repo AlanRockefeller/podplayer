@@ -935,6 +935,20 @@ class PlaybackEngineTest {
         assertEquals(0L, runBlocking { h.store.startPosition(1) })
     }
 
+    /** Codex review, PR #46: a controller's own position in the next episode is a place too, 0:00 as well. */
+    @Test
+    fun aControllersPositionInAPlayedEpisodeIsKept() {
+        for (to in listOf(300_000L, 0L)) {
+            val store = FakePlaybackStore().apply { add(1); add(2); played += 2L; positions[2] = 100_000; queue.value = listOf(1, 2) }
+            val h = harness(store).start()
+            h.engine.sessionPlayer.seekTo(1, to)
+            idle()
+            assertEquals(2L, store.current)
+            h.release()
+            assertEquals("put at $to", to, runBlocking { store.startPosition(2) })
+        }
+    }
+
     /** Marked by mistake and unmarked while it sits paused in the player: its position is saved again when it is left. */
     @Test
     fun aPlayedMarkTakenBackWhilePausedKeepsThePosition() {

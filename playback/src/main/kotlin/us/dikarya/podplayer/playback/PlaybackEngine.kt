@@ -1785,7 +1785,10 @@ class PlaybackEngine(
             rebuilding = false
         }
         adopt(newId, null)
-        placedAt.set(newId to player.currentPosition)
+        val at = player.currentPosition
+        placedAt.set(newId to at)
+        // Any other start is the stored position; this one is saved at once, as in load() (Codex review, PR #46).
+        if (explicitStart) handoff.submit(persistScope) { store.savePosition(newId, at, null) }
         nextKnown?.takeIf { it.first == newId }?.let { currentKnownMs = it.second }
         nextKnown = null
         val chosenByController = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED

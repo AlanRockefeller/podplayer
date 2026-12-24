@@ -159,7 +159,14 @@ class PcmReader(
     ) {
         private val deadline = start + limits.timeLimit.inWholeNanoseconds
         var decoder: PcmDecoder? = null
+
+        /** Bytes the extractors took (not what was read ahead of them into [fileBuffer]). */
         private var bytesRead = 0L
+
+        /** The file is read in pieces of this size: an extractor asks for a few bytes at a time. */
+        private val fileBuffer = ByteArray(FILE_BUFFER_BYTES)
+        private var fileBufferAt = 0
+        private var fileBufferEnd = 0
         private var frames = 0L
         private var durationUs = 0.0
         private var sampleRate = 0
@@ -258,12 +265,14 @@ class PcmReader(
             var extractorEnded = false
             var endQueued = false
             var lastProgress = nanoTime()
+            var idle = 0L
             while (true) {
-                val now = nanoTime()
-                if (now - deadline > 0) throw Stop(DecodeProblem.TooSlow)
-                if (cancelled()) throw Stop(DecodeProblem.Cancelled)
+                checkStopped()
                 var progressed = false
-                if (!extractorEnded && output.wantsMore()) {
+                // As much as is read ahead before each turn of the decoder: asking it for room and output costs far more
+                // than reading a frame (phone check, 2026-12-23).
+                while (!extractorEnded && output.wantsMore()) {
+                    if (progressed) checkStopped()
                     val result = try {
                         extractor.read(input, seek)
                     } catch (stop: Stop) {
@@ -318,12 +327,19 @@ class PcmReader(
                 if (drained and PcmDecoder.DRAINED_END != 0) return
                 if (drained != 0) progressed = true
                 if (progressed) {
-                    lastProgress = now
+                    lastProgress = nanoTime()
+                    idle = 0
                 } else {
-                    if (now - lastProgress > limits.stallLimit.inWholeNanoseconds) throw DecoderFailure("decoder stopped answering")
-                    Thread.sleep(1)
+                    if (nanoTime() - lastProgress > limits.stallLimit.inWholeNanoseconds) throw DecoderFailure("decoder stopped answering")
+                    idle = (idle + 1).coerceAtMost(MAX_IDLE_MS)
+                    Thread.sleep(idle)
                 }
             }
+        }
+
+        private fun checkStopped() {
+            if (nanoTime() - deadline > 0) throw Stop(DecodeProblem.TooSlow)
+            if (cancelled()) throw Stop(DecodeProblem.Cancelled)
         }
 
         /**
@@ -385,19 +401,22 @@ class PcmReader(
 
         private fun inputAt(raf: RandomAccessFile, position: Long, length: Long): ExtractorInput {
             raf.seek(position)
+            // Only the newest input is read (each candidate's sniffing ends before the next one's), so they share this.
+            fileBufferAt = 0
+            fileBufferEnd = 0
             val reader = DataReader { buffer, offset, count ->
-                if (count == 0) {
-                    0
-                } else {
-                    val n = raf.read(buffer, offset, count)
-                    if (n < 0) {
-                        C.RESULT_END_OF_INPUT
-                    } else {
-                        bytesRead += n
-                        if (bytesRead > limits.maxBytes) throw Stop(DecodeProblem.TooLarge)
-                        n
-                    }
+                if (count == 0) return@DataReader 0
+                if (fileBufferAt == fileBufferEnd) {
+                    fileBufferAt = 0
+                    fileBufferEnd = raf.read(fileBuffer).coerceAtLeast(0)
+                    if (fileBufferEnd == 0) return@DataReader C.RESULT_END_OF_INPUT
                 }
+                val n = minOf(count, fileBufferEnd - fileBufferAt)
+                fileBuffer.copyInto(buffer, offset, fileBufferAt, fileBufferAt + n)
+                fileBufferAt += n
+                bytesRead += n
+                if (bytesRead > limits.maxBytes) throw Stop(DecodeProblem.TooLarge)
+                n
             }
             return DefaultExtractorInput(reader, position, length)
         }
@@ -522,5 +541,9 @@ class PcmReader(
         private const val READ_AHEAD_BYTES = 4L * 1024 * 1024
         private const val PENDING_SLACK = 64 * 1024
         private const val HEAP_SAMPLE_EVERY = 16
+        private const val FILE_BUFFER_BYTES = 64 * 1024
+
+        /** The longest wait before asking a busy decoder again, in milliseconds. */
+        private const val MAX_IDLE_MS = 3L
     }
 }

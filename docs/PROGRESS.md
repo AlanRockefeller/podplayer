@@ -16,7 +16,8 @@ a reviewer reads it to see what was really done.
   (v15 from the PR #37 review fixes).
 - Three findings left open on PR #37 are fixed on branch `fix-m2-s7-review-followups` (2026-12-21; no schema change).
 - The M2 phone checks were run on 2026-12-23, apart from those that need the owner. The first found a file-reading
-  bug, fixed in #39. Open: loudness and sound search are too slow, and the show page's first screen has no episodes.
+  bug, fixed in #39. Slow loudness and sound search are fixed for MP3 on branch `fix-audio-decode-speed`. Open: AAC is
+  still slow, and the show page's first screen has no episodes.
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #37 (2026-12-21).
 
@@ -30,6 +31,40 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### Fix: loudness and sound search read audio too slowly (2026-12-23)
+- Done, after the phone checks below (the cause is there):
+  - `MediaCodecPcmDecoder` puts up to 8 MP3 frames in one buffer, never across a gap in their timestamps and never more
+    than the codec's buffer holds. The first 4 go alone: a decoder gives nothing for its first frame, and audio joined
+    to it came out about 45 ms early. Other formats keep one sample per buffer.
+  - `PcmReader` fills its read-ahead (64 samples) before each turn of the decoder instead of asking it after every
+    frame, reads the file in 64 KiB pieces, and waits 1 to 3 ms for a busy decoder.
+  - `PcmConverter` takes 16-bit and float PCM in bulk; `MonoResampler` (over half of a sound search's own time) has the
+    same filter in tighter loops.
+- Measured on the Galaxy S24 Ultra like the checks below (the app's classes in a process of their own), on a 1,556 s MP3
+  and the same audio as 96 kbit/s AAC:
+
+  | | Before | After |
+  | --- | --- | --- |
+  | MP3, decoding only | 15× | 116 to 173× |
+  | MP3, loudness | 14× | 86 to 253× |
+  | MP3, sound search, CPU per hour of audio | 143 s | 11 to 36 s |
+  | AAC, loudness | not measured | 18× |
+  | AAC, sound search, CPU per hour of audio | 141 s | 98 s |
+
+  The range is mostly the core and clock speed the phone picks. The decoded audio is the same to the bit (hashes of
+  both files), the MP3's block times start and end the same to the microsecond, and loudness and the number of matches
+  are the same.
+- Not done: AAC stays far from both targets (see "Later"). The app itself, with its background worker, hasn't been
+  measured yet: the earlier numbers there were higher than in this kind of test (186 s against 115 to 143 s).
+- Tests added: `PcmReaderTest` +6 (frames joined, never past the codec's buffer, never across a gap, times kept when the
+  first frame gives nothing, AAC not joined, few calls for output), `PcmConverterTest` (every encoding but 8-bit, cut
+  anywhere), `MonoResamplerTest` +1 (against the filter's definition, whatever the block size). The joining, gap, time
+  and call-count tests were seen failing without the fix; the others guard what worked.
+- Deviations from the spec, and why: none.
+- Manual checks for the owner (phone): the Developer screen's loudness speed and sound search CPU for a new MP3 download.
+- Questions for owner: none.
+- PR: TBD.
 
 ### M2 phone checks over adb (2026-12-23)
 - Done on the Galaxy S24 Ultra with the debug build of ece7f6c (after #39), driven over adb with the owner's library;
@@ -3671,11 +3706,8 @@ Result:
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
 - From the M2 phone checks (2026-12-23):
-  - Fix `PcmReader`'s speed next (several MP3 frames per buffer, fewer empty calls, bulk sample conversion)? AAC frames
-    can't simply be joined, so AAC would gain only from the last two.
-  - Raise the default match threshold (0.60) now, or after trying more sounds?
-  - Move the loudness and sound sections above the feeds on the Developer screen? With 235 shows, they are very hard to
-    reach.
+  - Answered the same day: fix `PcmReader`'s speed (done); try sounds from two or three more shows before changing the
+    default match threshold (0.60); move the loudness and sound sections above the feeds on the Developer screen.
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
   - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
     starts from the beginning. Use them, or should a resumed 98% episode move on to the next one?
@@ -3739,7 +3771,10 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
-- Loudness and sound search speed: the cause and a prototype's numbers are in "M2 phone checks over adb" (2026-12-23).
+- AAC in loudness and sound search (2026-12-23) is still slow: 18× real time and 98 s of CPU per hour of audio, nearly
+  all of it one round trip to the codec per 23 ms frame. Raw AAC frames don't say where they end, so they can't be
+  joined as MP3 frames are. To look into: Android 15's several access units per buffer (`MediaCodec.queueInputBuffers`,
+  where the codec supports it), or ADTS headers so that frames can be joined.
 - Small things from the M2 phone checks (2026-12-23):
   - "Dismiss all" shows nothing for about 2 s with 72,611 episodes, and its Undo takes about 2 s.
   - When "Skip ad" appears it touches the play button and pushes the controls down, partly off the first screen.

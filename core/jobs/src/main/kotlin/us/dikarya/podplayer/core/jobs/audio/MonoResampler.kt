@@ -57,41 +57,68 @@ class MonoResampler(
 
     /** Adds [frames] interleaved frames; [emit] gets each full block of output (the array is reused). */
     fun add(samples: FloatArray, frames: Int, emit: (FloatArray, Int) -> Unit) {
-        var i = 0
-        val scale = 1f / channels
-        for (f in 0 until frames) {
-            var sum = 0f
-            for (c in 0 until channels) sum += clean(samples[i++])
-            push(sum * scale, emit)
+        var done = 0
+        while (done < frames) {
+            if (passThrough) {
+                val n = minOf(frames - done, BLOCK - outCount)
+                mix(samples, done, n, out, outCount)
+                outCount += n
+                emitIfFull(emit)
+                done += n
+            } else {
+                makeRoom()
+                val n = minOf(frames - done, history.size - historyLength)
+                mix(samples, done, n, history, historyLength)
+                historyLength += n
+                produce(emit, final = false)
+                done += n
+            }
         }
-        if (!passThrough) produce(emit, final = false)
+        inputFrames += frames
+    }
+
+    /**
+     * The channel average of [count] frames of [samples] from frame [from] on, into [to] at [at]. Every decoded sample
+     * goes through here, so it is a plain loop over local values: sample by sample through the history it took over half
+     * of a sound search's own time on the phone (2026-12-23).
+     */
+    private fun mix(samples: FloatArray, from: Int, count: Int, to: FloatArray, at: Int) {
+        val channels = channels
+        val scale = 1f / channels
+        var i = from * channels
+        for (f in at until at + count) {
+            var sum = 0f
+            for (c in 0 until channels) {
+                val x = samples[i++]
+                sum += if (x >= -LoudnessMeter.MAX_SAMPLE && x <= LoudnessMeter.MAX_SAMPLE) x else clean(x)
+            }
+            to[f] = sum * scale
+        }
+    }
+
+    private fun emitIfFull(emit: (FloatArray, Int) -> Unit) {
+        if (outCount == BLOCK) {
+            emit(out, outCount)
+            outCount = 0
+        }
     }
 
     /** The input ended: the rest of the output, then the last part block. */
     fun finish(emit: (FloatArray, Int) -> Unit) {
         if (!passThrough) {
             val real = inputFrames
-            repeat(halfWidth + 1) { pushHistory(0f) }
+            repeat(halfWidth + 1) {
+                makeRoom()
+                history[historyLength++] = 0f
+            }
             produce(emit, final = true, realInput = real)
         }
         if (outCount > 0) emit(out, outCount)
         outCount = 0
     }
 
-    private fun push(value: Float, emit: (FloatArray, Int) -> Unit) {
-        inputFrames++
-        if (passThrough) {
-            out[outCount++] = value
-            if (outCount == BLOCK) {
-                emit(out, outCount)
-                outCount = 0
-            }
-            return
-        }
-        pushHistory(value)
-    }
-
-    private fun pushHistory(value: Float) {
+    /** Makes room in the history for one more input at least. */
+    private fun makeRoom() {
         if (historyLength == history.size) {
             // Keep what the kernel still needs (from the first input of the next output), drop the rest.
             val firstNeeded = outputIndex * step / phases - halfWidth + 1
@@ -101,7 +128,6 @@ class MonoResampler(
             historyLength -= drop
             if (historyLength == history.size) history = history.copyOf(history.size * 2)
         }
-        history[historyLength++] = value
     }
 
     private fun produce(emit: (FloatArray, Int) -> Unit, final: Boolean, realInput: Long = 0) {
@@ -116,19 +142,42 @@ class MonoResampler(
             val base = (whole - halfWidth + 1 - historyStart).toInt()
             var acc = 0f
             if (bank != null) {
-                val h = phase * taps
-                for (k in 0 until taps) acc += history[base + k] * bank[h + k]
+                acc = dot(history, base, bank, phase * taps, taps)
             } else {
                 val frac = phase.toDouble() / phases
                 for (k in 0 until taps) acc += history[base + k] * kernel(abs((k - halfWidth + 1) - frac)).toFloat()
             }
             out[outCount++] = acc
             outputIndex++
-            if (outCount == BLOCK) {
-                emit(out, outCount)
-                outCount = 0
-            }
+            emitIfFull(emit)
         }
+    }
+
+    /**
+     * The sum of [count] products. Four sums side by side, so a multiply-add needn't wait for the one before, each over
+     * its own quarter: indices of the form start + k let the runtime check the bounds once per loop. Of five ways
+     * tried on the phone this was the fastest or level with it, on its fast and slow cores (2026-12-23).
+     */
+    private fun dot(a: FloatArray, aFrom: Int, b: FloatArray, bFrom: Int, count: Int): Float {
+        val quarter = count / 4
+        val a1 = aFrom + quarter
+        val a2 = a1 + quarter
+        val a3 = a2 + quarter
+        val b1 = bFrom + quarter
+        val b2 = b1 + quarter
+        val b3 = b2 + quarter
+        var s0 = 0f
+        var s1 = 0f
+        var s2 = 0f
+        var s3 = 0f
+        for (k in 0 until quarter) {
+            s0 += a[aFrom + k] * b[bFrom + k]
+            s1 += a[a1 + k] * b[b1 + k]
+            s2 += a[a2 + k] * b[b2 + k]
+            s3 += a[a3 + k] * b[b3 + k]
+        }
+        for (k in quarter * 4 until count) s0 += a[aFrom + k] * b[bFrom + k]
+        return s0 + s1 + s2 + s3
     }
 
     private fun buildBank(): FloatArray = FloatArray(phases * taps) { i ->

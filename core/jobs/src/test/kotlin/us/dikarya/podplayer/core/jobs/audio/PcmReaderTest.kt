@@ -8,6 +8,8 @@ package us.dikarya.podplayer.core.jobs.audio
 
 import android.media.MediaFormat
 import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -82,22 +84,32 @@ class PcmReaderTest {
      * A stand-in MP3 decoder: every frame in becomes 1,152 stereo frames of 16-bit PCM at [value], or at the frame's
      * number ([TestAudio.numberedMp3]) when [numbered].
      */
-    private fun fakeMp3Decoder(value: Short = 8192, fail: Boolean = false, numbered: Boolean = false) {
-        val name = "test.mp3.decoder"
+    private fun fakeMp3Decoder(value: Short = 8192, fail: Boolean = false, numbered: Boolean = false, inputBytes: Int = 64 * 1024) {
+        fakeDecoder("test.mp3.decoder", "audio/mpeg", inputBytes) { input, output ->
+            if (fail) throw IllegalStateException("decoder broke")
+            // One buffer may hold several whole frames, as a real MP3 decoder accepts.
+            while (input.remaining() > 0) {
+                val sample = if (numbered) input.order(ByteOrder.BIG_ENDIAN).getShort(input.position() + TestAudio.FRAME_NUMBER_AT) else value
+                input.position(minOf(input.position() + MP3_FRAME_BYTES, input.limit()))
+                output.order(ByteOrder.LITTLE_ENDIAN)
+                repeat(1152 * 2) { output.putShort(sample) }
+            }
+        }
+    }
+
+    /** The size of every buffer the stand-in decoder was given (its end of stream left out). */
+    private val inputSizes = ArrayList<Int>()
+
+    private fun fakeDecoder(name: String, mime: String, inputBytes: Int, decode: (ByteBuffer, ByteBuffer) -> Unit) {
         val caps = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-            .setMediaFormat(MediaFormat().apply { setString(MediaFormat.KEY_MIME, "audio/mpeg") })
+            .setMediaFormat(MediaFormat().apply { setString(MediaFormat.KEY_MIME, mime) })
             .build()
         ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder().setName(name).setIsEncoder(false).setCapabilities(caps).build())
         ShadowMediaCodec.addDecoder(
             name,
-            ShadowMediaCodec.CodecConfig(64 * 1024, 64 * 1024) { input, output ->
-                if (fail) throw IllegalStateException("decoder broke")
-                if (input.remaining() > 0) {
-                    val sample = if (numbered) input.order(ByteOrder.BIG_ENDIAN).getShort(input.position() + TestAudio.FRAME_NUMBER_AT) else value
-                    input.position(input.limit())
-                    output.order(ByteOrder.LITTLE_ENDIAN)
-                    repeat(1152 * 2) { output.putShort(sample) }
-                }
+            ShadowMediaCodec.CodecConfig(inputBytes, 512 * 1024) { input, output ->
+                if (input.remaining() > 0) inputSizes += input.remaining()
+                decode(input, output)
             },
         )
     }
@@ -213,6 +225,126 @@ class PcmReaderTest {
             assertEquals("a tag of $tagBytes bytes", 459.0, sampleIndex(sink.samples.first()).toDouble(), 1.0)
             assertEquals(44_100.0, sink.samples.size / 2.0, 1_152.0)
         }
+    }
+
+    /**
+     * Phone check, 2026-12-23: loudness ran at 14× real time and a sound search took 186 s of CPU per hour of audio,
+     * because every 26 ms MP3 frame made its own round trip to the codec.
+     */
+    @Test
+    fun mp3FramesGoToTheDecoderSeveralAtATime() {
+        fakeMp3Decoder(numbered = true)
+        val sink = Collect()
+        assertEquals(400L * 1152, done(PcmReader().read(fileOf(TestAudio.numberedMp3(400)), sink)).frames)
+        assertEquals("every frame, once", 400 * MP3_FRAME_BYTES, inputSizes.sum())
+        assertTrue("${inputSizes.size} buffers for 400 frames", inputSizes.size <= 400 / 7)
+        for (frame in 0 until 400) assertEquals("frame $frame", frame, sampleIndex(sink.samples[frame * 1152 * 2]))
+    }
+
+    @Test
+    fun joinedFramesNeverOutgrowTheDecodersBuffer() {
+        fakeMp3Decoder(numbered = true, inputBytes = 1_000)
+        val sink = Collect()
+        assertEquals(50L * 1152, done(PcmReader().read(fileOf(TestAudio.numberedMp3(50)), sink)).frames)
+        assertEquals("never more than two frames", 2 * MP3_FRAME_BYTES, inputSizes.max())
+        for (frame in 0 until 50) assertEquals("frame $frame", frame, sampleIndex(sink.samples[frame * 1152 * 2]))
+    }
+
+    private val mp3Format = Format.Builder().setSampleMimeType("audio/mpeg").setChannelCount(2).setSampleRate(44_100).build()
+
+    /** Offers [frames] MP3 frames at [times] to the platform decoder and returns the time of each buffer that came out. */
+    private fun outputTimes(times: List<Long>, frame: ByteArray = TestAudio.mp3(1)): List<Long> {
+        val decoder = PcmDecoders.Platform.create(mp3Format, 64 * 1024)!!
+        val out = ArrayList<Long>()
+        fun drain() = decoder.drain { pcm, _, timeUs -> if (pcm.hasRemaining()) out += timeUs }
+        for (t in times) while (!decoder.queueInput(frame, frame.size, t)) drain()
+        while (!decoder.queueEndOfStream()) drain()
+        do {
+            val drained = drain()
+        } while (drained and PcmDecoder.DRAINED_END == 0)
+        decoder.release()
+        return out
+    }
+
+    /** The time of MP3 frame [n] at 44.1 kHz. */
+    private fun frameTime(n: Int): Long = n * 1152L * 1_000_000 / 44_100
+
+    @Test
+    fun aGapInTheTimestampsIsNeverInsideOneBuffer() {
+        fakeMp3Decoder()
+        // The first four go alone; then four, a jump to 5 s, three more, then one that goes back in time.
+        val gapped = List(8, ::frameTime) + List(3) { 5_000_000 + frameTime(it) } + 1_000_000L
+        assertEquals(List(5, ::frameTime) + listOf(5_000_000L, 1_000_000L), outputTimes(gapped))
+        assertEquals(listOf(1, 1, 1, 1, 4, 3, 1), inputSizes.map { it / MP3_FRAME_BYTES })
+        // Matroska's whole milliseconds are jitter, not gaps.
+        inputSizes.clear()
+        assertEquals(5, outputTimes(List(9) { frameTime(it) / 1000 * 1000 }).size)
+        // What doesn't start like an MP3 frame has no known length: it goes alone.
+        inputSizes.clear()
+        assertEquals(9, outputTimes(List(9, ::frameTime), ByteArray(MP3_FRAME_BYTES)).size)
+    }
+
+    /**
+     * A real decoder gives nothing for its first frame (the next one completes it). Were that frame joined with others,
+     * their audio would come out under its time, about 45 ms early on the phone.
+     */
+    @Test
+    fun aDecoderThatHoldsItsFirstFrameBackKeepsItsTimes() {
+        var seen = 0
+        fakeDecoder("test.mp3.decoder", "audio/mpeg", 64 * 1024) { input, output ->
+            output.order(ByteOrder.LITTLE_ENDIAN)
+            while (input.hasRemaining()) {
+                val number = input.order(ByteOrder.BIG_ENDIAN).getShort(input.position() + TestAudio.FRAME_NUMBER_AT)
+                input.position(input.position() + MP3_FRAME_BYTES)
+                if (seen++ > 0) repeat(1152 * 2) { output.putShort(number) }
+            }
+        }
+        val times = Times()
+        assertEquals(99L * 1152, done(PcmReader().read(fileOf(TestAudio.numberedMp3(100)), times)).frames)
+        for (k in 0 until 99) assertEquals("frame ${k + 1}", frameTime(k + 1).toDouble(), times.timeOf(k * 1152L), 100.0)
+    }
+
+    @Test
+    fun otherFormatsKeepOneSampleABuffer() {
+        // Raw AAC frames don't say where they end, so a decoder couldn't take two apart.
+        fakeDecoder("test.aac.decoder", "audio/mp4a-latm", 64 * 1024) { input, output ->
+            if (input.hasRemaining()) {
+                input.position(input.limit())
+                output.order(ByteOrder.LITTLE_ENDIAN)
+                repeat(1024 * 2) { output.putShort(8192) }
+            }
+        }
+        val frames = done(PcmReader().read(fileOf(TestAdts.aac(200)), Collect())).frames
+        assertEquals(200L * 1024, frames)
+        assertEquals(200, inputSizes.size)
+    }
+
+    @Test
+    fun theDecoderIsNotAskedForOutputAfterEveryFrame() {
+        var asked = 0
+        val counting = PcmDecoders { _, _ ->
+            object : PcmDecoder {
+                override val name = "counting"
+                private var waiting = 0
+                private var end = false
+
+                override fun queueInput(data: ByteArray, size: Int, timeUs: Long) = true.also { waiting++ }
+
+                override fun queueEndOfStream(): Boolean = true.also { end = true }
+
+                override fun drain(out: (ByteBuffer, PcmFormat, Long) -> Unit): Int {
+                    asked++
+                    val pcm = ByteBuffer.allocate(waiting * 1152 * 4)
+                    waiting = 0
+                    out(pcm, PcmFormat(44_100, 2, C.ENCODING_PCM_16BIT), 0)
+                    return PcmDecoder.DRAINED_SOME or if (end) PcmDecoder.DRAINED_END else 0
+                }
+
+                override fun release() = Unit
+            }
+        }
+        assertEquals(1_000L * 1152, done(PcmReader(decoders = counting).read(fileOf(TestAudio.mp3(1_000)), Collect())).frames)
+        assertTrue("asked $asked times for 1,000 frames", asked <= 1_000 / 16)
     }
 
     @Test
@@ -540,5 +672,10 @@ class PcmReaderTest {
         assertEquals(start.toDouble(), result.startUs.toDouble(), 30_000.0)
         assertEquals(44_100.0, sink.samples.size / 2.0, 1_152.0)
         assertTrue("read ${result.bytesRead} of ${bytes.size}", result.bytesRead < bytes.size / 2)
+    }
+
+    private companion object {
+        /** One frame of [TestAudio.mp3]. */
+        const val MP3_FRAME_BYTES = 417
     }
 }

@@ -50,6 +50,16 @@ a reviewer reads it to see what was really done.
 - Questions for owner: none.
 - PR: #47.
 
+### Fix: a playback test that failed now and then on CI (2026-12-24)
+- Done: `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` lets the fake sound come
+  back as soon as each reload is logged. Before, the sound stayed stopped while Media3's test clock ran on by itself; when
+  15 s passed before the check, the engine paused, as it should. The test now also plays 20 s on after the second reload.
+- Seen failing every time with those 20 s added and the old order. The app is unchanged.
+- Deviations from the spec, and why: none.
+- Manual checks for the owner: none.
+- Questions for owner: none.
+- PR: #45.
+
 ### M2 phone checks after #41, #42 and #43 (2026-12-24)
 - Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over
   adb. Results read from the screen, the media session and a copy of the database. No code changed. The test sound,
@@ -3796,8 +3806,6 @@ Result:
     default match threshold (0.60); move the loudness and sound sections above the feeds on the Developer screen.
   - Answered 2026-12-24: the match threshold is 0.80 (#43 merged).
   - Answered 2026-12-24: the show's settings move into a "Show settings" sheet (done, see the session log).
-  - `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` fails now and then on CI (see
-    "Later"): fix the test?
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
   - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
     starts from the beginning. Use them, or should a resumed 98% episode move on to the next one? Seen on the phone on
@@ -3885,11 +3893,6 @@ Result:
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
-- Flaky CI test seen on PR #41, which doesn't touch `:playback`:
-  `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` (paused instead of playing
-  after the second reload; passes locally). The test is at fault, not the app: it keeps the fake sound stopped after
-  the second reload, and Media3's test clock runs on by itself. When 15 s pass before the check, the engine pauses, as
-  it should (reproduced by letting them pass). Fix: let the sound come back as soon as the reload is logged.
 - `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
   time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet

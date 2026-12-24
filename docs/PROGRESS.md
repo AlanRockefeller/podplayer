@@ -64,7 +64,7 @@ a reviewer reads it to see what was really done.
 - Deviations from the spec, and why: none.
 - Manual checks for the owner (phone): the Developer screen's loudness speed and sound search CPU for a new MP3 download.
 - Questions for owner: none.
-- PR: TBD.
+- PR: #41.
 
 ### M2 phone checks over adb (2026-12-23)
 - Done on the Galaxy S24 Ultra with the debug build of ece7f6c (after #39), driven over adb with the owner's library;

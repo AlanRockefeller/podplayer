@@ -46,7 +46,7 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner (phone): a show page shows an episode without scrolling; "Show settings" opens, and each
   setting changes there; TalkBack reads the sheet's title and closes it.
 - Questions for owner: none.
-- PR: #PRNUM.
+- PR: #47.
 
 ### M2 phone checks after #41, #42 and #43 (2026-12-24)
 - Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over

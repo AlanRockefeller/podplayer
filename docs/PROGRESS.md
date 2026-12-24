@@ -57,8 +57,8 @@ a reviewer reads it to see what was really done.
   are the same.
 - Not done: AAC stays far from both targets (see "Later"). The app itself, with its background worker, hasn't been
   measured yet: the earlier numbers there were higher than in this kind of test (186 s against 115 to 143 s).
-- Tests added: `PcmReaderTest` +6 (frames joined, never past the codec's buffer, never across a gap, times kept when the
-  first frame gives nothing, AAC not joined, few calls for output), `PcmConverterTest` (every encoding but 8-bit, cut
+- Tests added: `PcmReaderTest` +7 (frames joined, never past the codec's buffer, never across a gap or steps that add
+  up to one (CodeRabbit), times kept when the first frame gives nothing, AAC not joined, few calls for output), `PcmConverterTest` (every encoding but 8-bit, cut
   anywhere), `MonoResamplerTest` +1 (against the filter's definition, whatever the block size). The joining, gap, time
   and call-count tests were seen failing without the fix; the others guard what worked.
 - Deviations from the spec, and why: none.
@@ -3708,6 +3708,22 @@ Result:
 - From the M2 phone checks (2026-12-23):
   - Answered the same day: fix `PcmReader`'s speed (done); try sounds from two or three more shows before changing the
     default match threshold (0.60); move the loudness and sound sections above the feeds on the Developer screen.
+  - Match threshold: which default? Tried on a computer with the app's matcher: 44 clips of 2.5 s that repeat (found by
+    audio fingerprint) from five public shows (Hard Fork, Opening Arguments, Planet Money, Darknet Diaries, 99%
+    Invisible), two episodes each. A match counts as true when the waveforms correlate at 0.4 or more; the clip
+    finding itself isn't counted.
+
+    | Threshold | True matches kept (of 118) | False matches | Clips with false matches (of 44) |
+    | --- | --- | --- | --- |
+    | 0.60 (now) | 118 | 1,428 | 19 |
+    | 0.70 | 115 | 286 | 11 |
+    | 0.75 | 114 | 124 | 10 |
+    | 0.80 | 112 | 42 | 7 |
+    | 0.85 | 110 | 14 | 4 |
+
+    107 of the 118 true matches score 0.90 or more. Why the others score lower, and why 7 clips still have false ones
+    at 0.80, wasn't looked into. Suggested: 0.80. It would miss The Changelog's second playing of the test sound
+    (0.77, phone checks below).
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
   - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
     starts from the beginning. Use them, or should a resumed 98% episode move on to the next one?

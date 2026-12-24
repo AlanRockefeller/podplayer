@@ -285,6 +285,18 @@ class PcmReaderTest {
     }
 
     /**
+     * Two steps of 9 ms, each too small to be a gap by itself (CodeRabbit, PR 41): the converter ignores the first and
+     * finds a gap of 18 ms at the second, so the frame after it must keep its own time.
+     */
+    @Test
+    fun stepsThatAddUpToAGapAreNotJoinedOver() {
+        fakeMp3Decoder()
+        val frame = TestAudio.mp3(1).copyOf(384).also { it[2] = 0x94.toByte() } // 48 kHz: 24 ms a frame
+        val times = listOf(0L, 24_000, 48_000, 72_000, 105_000, 138_000)
+        assertEquals(times, outputTimes(times, frame))
+    }
+
+    /**
      * A real decoder gives nothing for its first frame (the next one completes it). Were that frame joined with others,
      * their audio would come out under its time, about 45 ms early on the phone.
      */

@@ -16,9 +16,9 @@ a reviewer reads it to see what was really done.
   (v15 from the PR #37 review fixes).
 - Three findings left open on PR #37 are fixed on branch `fix-m2-s7-review-followups` (2026-12-21; no schema change).
 - The M2 phone checks were run on 2026-12-23, apart from those that need the owner. The first found a file-reading
-  bug, fixed in #39. Slow loudness and sound search are fixed for MP3 on branch `fix-audio-decode-speed`. Open: AAC is
-  still slow, and the show page's first screen has no episodes.
-- A sound's matches mark a break from 0.80 up instead of 0.60 on branch `match-threshold` (2026-12-24; no schema change).
+  bug, fixed in #39. Slow loudness and sound search are fixed for MP3 (#41), and both targets are met in the app on the
+  phone (2026-12-24). Open: AAC is still slow, and the show page's first screen has no episodes.
+- A sound's matches mark a break from 0.80 up instead of 0.60 (#43, 2026-12-24; no schema change).
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #37 (2026-12-21).
 
@@ -32,6 +32,34 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2 phone checks after #41, #42 and #43 (2026-12-24)
+- Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over
+  adb. Results read from the screen, the media session and a copy of the database. No code changed. The test sound,
+  setting, download and queue entry were removed again, and the position the checks moved was put back.
+- Speed in the app itself, its background worker included: PASS for MP3. The same Changelog episode as on 2026-12-23
+  (1:44 h, `c2.sec.mp3.decoder.mpeg`), one run each, right after the download and right after saving a sound:
+
+  | | 2026-12-23 | Now | Target |
+  | --- | --- | --- | --- |
+  | Loudness | 17× | 100× (62 s) | 50× |
+  | Sound search, CPU per hour of audio | 186 s | 14 s (25 s in all) | under 30 s |
+
+  −16.3 LUFS, heap peak 14 MiB. AAC wasn't measured again.
+- Threshold 0.80: PASS for false breaks. The same 2.4 s sting gave 32 matches from 0.60 up; two reach 0.80: the sound
+  itself (0.98) and one inside a Sponsor chapter (0.83). With "marks the start and the end" the player shows 4 breaks,
+  all of them the show's own Sponsor chapters, where 0.60 showed 9 on 2026-12-23. As expected, the sting's other real
+  playing (0.77, at 1:03) is missed, so in this episode the sound adds nothing to the chapters.
+- Developer screen (#42): PASS. Loudness, sound searches and sound matches show after two swipes, before the shows.
+- Found: a replayed episode loses its place when the app restarts. An episode marked played had been started again and
+  was paused at 27:16. After the update the player showed it at 0:00 (`RoomPlaybackStore.startPosition` gives 0 for a
+  played episode), and starting another episode then stored 0 over the 27:16. This is PLAY-3 under "Questions for owner",
+  now seen in daily use; the code is unchanged.
+- Tests added: none (documentation only).
+- Deviations from the spec, and why: none.
+- Manual checks for the owner: unchanged (see the checks of 2026-12-23).
+- Questions for owner: PLAY-3 (below).
+- PR: #PRNUM.
 
 ### A sound needs a match of 0.80 (2026-12-24)
 - Done: a sound's matches mark a break from 0.80 up, not 0.60 (`SoundTemplateRules.DEFAULT_THRESHOLD`). A search still
@@ -3749,9 +3777,7 @@ Result:
 - From the M2 phone checks (2026-12-23):
   - Answered the same day: fix `PcmReader`'s speed (done); try sounds from two or three more shows before changing the
     default match threshold (0.60); move the loudness and sound sections above the feeds on the Developer screen.
-  - Match threshold: 0.80, suggested from a trial on five shows ("A sound needs a match of 0.80" above), is on branch
-    `match-threshold`; merging it accepts it. 0.75 instead keeps 2 more of the 118 true matches and lets 82 more false
-    ones through.
+  - Answered 2026-12-24: the match threshold is 0.80 (#43 merged).
   - The show page's first screen shows no episodes. Cause: everything above the list is 620 dp tall for Ship It Weekly,
     and about 495 dp of it fit above the mini player. The title and description take 305 dp; the settings, buttons and
     "Download new episodes" row take 315 dp. Suggested: one "Show settings" button in the row with refresh, share and
@@ -3761,7 +3787,9 @@ Result:
     "Later"): fix the test?
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
   - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
-    starts from the beginning. Use them, or should a resumed 98% episode move on to the next one?
+    starts from the beginning. Use them, or should a resumed 98% episode move on to the next one? Seen on the phone on
+    2026-12-24: a replay paused at 27:16 was back at 0:00 after an app update, and its place was then overwritten.
+    Suggested: a replay the owner started keeps its place, and "starts from the beginning" holds for the first start.
   - FEED-9 (deferred): an item with a new GUID can still claim an older same-title row (with its download and played
     mark). Tightening "a day either way" to about 14 hours helps dated feeds; undated host moves look exactly like an
     undated daily show. Which wins? Should a download be marked stale when a match changes the enclosure URL?

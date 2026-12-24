@@ -34,9 +34,9 @@ a reviewer reads it to see what was really done.
 
 ### Fix: loudness and sound search read audio too slowly (2026-12-23)
 - Done, after the phone checks below (the cause is there):
-  - `MediaCodecPcmDecoder` puts up to 8 MP3 frames in one buffer, only while each follows the one before within
-    2 ms and never more than the codec's buffer holds. The first 4 go alone: a decoder gives nothing for its first
-    frame, and audio joined to it came out about 45 ms early. Other formats keep one sample per buffer.
+  - `MediaCodecPcmDecoder` puts up to 8 MP3 frames in one buffer, never where `PcmConverter` could find a gap in
+    their timestamps and never more than the codec's buffer holds. The first 4 go alone: a decoder gives nothing for its
+    first frame, and audio joined to it came out about 45 ms early. Other formats keep one sample per buffer.
   - `PcmReader` fills its read-ahead (64 samples) before each turn of the decoder instead of asking it after every
     frame, reads the file in 64 KiB pieces (the byte limit counts them whole), and waits 1 to 3 ms for a busy decoder.
   - `PcmConverter` takes 16-bit and float PCM in bulk; `MonoResampler` (over half of a sound search's own time) has the
@@ -57,11 +57,12 @@ a reviewer reads it to see what was really done.
   are the same.
 - Not done: AAC stays far from both targets (see "Later"). The app itself, with its background worker, hasn't been
   measured yet: the earlier numbers there were higher than in this kind of test (186 s against 115 to 143 s).
-- Tests added: `PcmReaderTest` +8 (frames joined, never past the codec's buffer, never across a gap or steps that add
-  up to one (CodeRabbit), times kept when the first frame gives nothing, AAC not joined, few calls for output, the byte
-  limit on what is read from the file (CodeRabbit)), `PcmConverterTest` (every encoding but 8-bit, cut anywhere),
-  `MonoResamplerTest` +1 (against the filter's definition, whatever the block size). The joining, gap, time, call-count
-  and byte-limit tests were seen failing without the fix; the others guard what worked.
+- Tests added: `PcmReaderTest` +9 (frames joined, never past the codec's buffer, never across a gap or steps that add
+  up to one (CodeRabbit, Codex), joined and separate frames placed alike for 200 random timestamp lists, times kept when
+  the first frame gives nothing, AAC not joined, few calls for output, the byte limit on what is read from the file
+  (CodeRabbit)), `PcmConverterTest` (every encoding but 8-bit, cut anywhere), `MonoResamplerTest` +1 (against the
+  filter's definition, whatever the block size). The joining, gap, time, call-count and byte-limit tests were seen
+  failing without the fix; the others guard what worked.
 - Deviations from the spec, and why: none.
 - Manual checks for the owner (phone): the Developer screen's loudness speed and sound search CPU for a new MP3 download.
 - Questions for owner: none.

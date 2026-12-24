@@ -299,8 +299,50 @@ class PcmReaderTest {
             listOf(5_000L, 29_000, 53_000, 77_000, 107_000, 140_000),
             // A decoder that holds its first frame back starts at 15 ms, not 0: a gap of 14 ms at the last.
             listOf(0L, 15_000, 48_000, 72_000, 96_000, 125_000),
+            // The last is only 2 ms off, but makes it 11 ms in all (Codex, PR 41).
+            listOf(0L, 24_000, 48_000, 72_000, 105_000, 131_000),
         )
         for (times in cases) assertEquals(times, outputTimes(times, frame))
+    }
+
+    /** Where [PcmConverter] puts each MP3 frame of buffers with these times and numbers of frames. */
+    private fun placed(buffers: List<Pair<Long, Int>>): List<Long> {
+        val starts = ArrayList<Long>()
+        val converter = PcmConverter(1_152, onFormat = {}, onBlock = { _, _, startUs -> starts += startUs })
+        for ((timeUs, frames) in buffers) {
+            converter.accept(ByteBuffer.allocate(frames * 1_152 * 4), PcmFormat(44_100, 2, C.ENCODING_PCM_16BIT), timeUs)
+        }
+        converter.flush()
+        return starts
+    }
+
+    @Test
+    fun joiningNeverMovesAFrameWhateverTheTimestamps() {
+        fakeMp3Decoder()
+        val random = Random(41)
+        repeat(200) { round ->
+            var at = random.nextLong(50_000)
+            val times = List(60) {
+                at += frameTime(1) + when (random.nextInt(12)) {
+                    0, 1, 2 -> random.nextLong(-9_000, 9_000)
+                    3 -> random.nextLong(-1_000, 1_000)
+                    4 -> if (random.nextInt(4) == 0) random.nextLong(-2_000_000, 2_000_000) else 0
+                    else -> 0
+                }
+                at.coerceAtLeast(0).also { at = it }
+            }
+            inputSizes.clear()
+            val joined = outputTimes(times).zip(inputSizes.map { it / MP3_FRAME_BYTES })
+            assertEquals(60, joined.sumOf { it.second })
+            // The decoder gives audio for every frame, or holds its first one back.
+            for (held in 0..1) {
+                val expected = placed(times.drop(held).map { it to 1 })
+                val actual = placed(joined.drop(held))
+                for ((n, pair) in expected.zip(actual).withIndex()) {
+                    assertEquals("round $round, $held held back, frame $n of $times", pair.first.toDouble(), pair.second.toDouble(), 20.0)
+                }
+            }
+        }
     }
 
     /**

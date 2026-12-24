@@ -129,7 +129,7 @@ internal class RawPcmDecoder private constructor(private val format: PcmFormat) 
  *
  * Each buffer handed to the codec costs up to 0.9 ms on the phone, however little audio is in it (phone check,
  * 2026-12-23), so MP3 frames, which say themselves where they end, go several to a buffer: up to [JOIN_FRAMES], as many
- * as the codec's buffer holds, and only while each follows the one before in time ([JOIN_SLACK_US]). The first
+ * as the codec's buffer holds, and never where [PcmConverter] could find a gap in their timestamps. The first
  * [ALONE_FRAMES] go alone: a decoder gives nothing for its first frame, and the audio of frames joined to it would come
  * out under its time, too early. Other formats keep one sample a buffer.
  */
@@ -154,13 +154,26 @@ internal class MediaCodecPcmDecoder private constructor(
     /** How long the audio in the open buffer lasts. */
     private var openUs = 0.0
 
+    /** Where the last frame ends by its own timestamp; null before the first. */
+    private var endUs: Double? = null
+
+    /**
+     * The furthest the timestamps can be ahead of the audio so far as [PcmConverter] counts it, whichever frame it
+     * started at (a decoder may hold the first ones back). Past [PcmConverter.GAP_US] it may find a gap, so that frame's
+     * time must reach it; after any frame it is at most that far behind.
+     */
+    private var aheadUs = 0.0
+
     override fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean = guard {
         val frameUs = if (joinsFrames) frameUs(data, size) else 0.0
+        val ahead = maxOf(0.0, aheadUs + timeUs - (endUs ?: timeUs.toDouble()))
         openBuffer?.let { open ->
-            val follows = abs(timeUs - (openTimeUs + openUs)) <= JOIN_SLACK_US
+            // Far back in time is no gap, but the buffer has only one timestamp.
+            val follows = ahead <= PcmConverter.GAP_US + ROUNDING_US && abs(timeUs - (openTimeUs + openUs)) <= PcmConverter.GAP_US
             if (frameUs > 0 && follows && size <= open.remaining()) {
                 open.put(data, 0, size)
                 openUs += frameUs
+                accepted(timeUs, frameUs, ahead)
                 if (++openFrames == JOIN_FRAMES) queueOpen()
                 return@guard true
             }
@@ -177,6 +190,7 @@ internal class MediaCodecPcmDecoder private constructor(
         openTimeUs = timeUs
         openFrames = 1
         openUs = frameUs
+        accepted(timeUs, frameUs, ahead)
         if (frameUs <= 0) {
             queueOpen()
         } else if (alone < ALONE_FRAMES) {
@@ -184,6 +198,11 @@ internal class MediaCodecPcmDecoder private constructor(
             queueOpen()
         }
         true
+    }
+
+    private fun accepted(timeUs: Long, frameUs: Double, ahead: Double) {
+        endUs = timeUs + frameUs
+        aheadUs = minOf(ahead, PcmConverter.GAP_US)
     }
 
     /** Hands the open buffer to the codec. */
@@ -274,12 +293,8 @@ internal class MediaCodecPcmDecoder private constructor(
 
         private const val ALONE_FRAMES = 4
 
-        /**
-         * How far a joined frame's timestamp may be from the end of the audio before it in its buffer: enough for times
-         * rounded to a millisecond. A frame further off keeps its own time, so [PcmConverter] sees it and finds the gaps,
-         * also those that several small steps add up to (CodeRabbit, PR 41).
-         */
-        private const val JOIN_SLACK_US = 2_000.0
+        /** Timestamps are whole microseconds, so each can be this much later than the frame before it ends. */
+        private const val ROUNDING_US = 1.0
 
         /** An MPEG audio frame's header. */
         private const val HEADER_BYTES = 4

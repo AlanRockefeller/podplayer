@@ -450,7 +450,10 @@ class SoundTemplateEntity(
     @ColumnInfo(defaultValue = "'None'") val rule: String = "None",
     val ruleEndTemplateId: Long? = null,
     val ruleMinutes: Int? = null,
-    /** M2-S7 (v14): the score a match needs; corrections raise it. */
+    /**
+     * M2-S7 (v14): the score a match needs; corrections raise it. The column's default, 0.6, is the first one the app
+     * had: `SoundCorrections.usable` reads anything lower than today's as today's.
+     */
     @ColumnInfo(defaultValue = "0.6") val threshold: Float = 0.6f,
     @ColumnInfo(defaultValue = "0") val corrections: Int = 0,
     /** M2-S7 (v14): since when its breaks wait for "Skip ad", or null. */

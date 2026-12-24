@@ -93,7 +93,8 @@ sealed interface PcmResult {
  * blocks of [BLOCK_FRAMES] frames, so memory stays flat however long the file is.
  *
  * The file is hostile input: every failure, including codec exceptions, out-of-memory and stack overflow, is a
- * [PcmResult.Failed], never an exception. A file damaged part-way gives the audio before the damage.
+ * [PcmResult.Failed], never an exception. A file damaged part-way gives the audio before the damage; one that gives no
+ * audio at all is a failure too, so it is never taken for silence.
  */
 @OptIn(markerClass = [UnstableApi::class])
 class PcmReader(
@@ -224,11 +225,13 @@ class PcmReader(
             val length = raf.length()
             if (length == 0L) throw Stop(DecodeProblem.Unrecognized)
             if (length > limits.maxBytes) throw Stop(DecodeProblem.TooLarge)
-            val extractor = sniff(raf, length) ?: throw Stop(DecodeProblem.Unrecognized)
+            val (extractor, input) = sniff(raf, length) ?: throw Stop(DecodeProblem.Unrecognized)
             try {
                 extractor.init(output)
-                decodeAll(extractor, raf, length)
+                decodeAll(extractor, input, raf, length)
                 converter.flush()
+                // Asked for the whole file (a window may well hold nothing) and nothing came out: not silence.
+                if (!windowed && frames == 0L) throw Stop(if (fed) DecodeProblem.DecoderFailed else DecodeProblem.Unrecognized)
             } catch (_: WindowEnd) {
                 // The window is complete; the rest of the file isn't needed.
             } finally {
@@ -249,8 +252,8 @@ class PcmReader(
             )
         }
 
-        private fun decodeAll(extractor: Extractor, raf: RandomAccessFile, length: Long) {
-            var input = inputAt(raf, 0, length)
+        private fun decodeAll(extractor: Extractor, sniffed: ExtractorInput, raf: RandomAccessFile, length: Long) {
+            var input = sniffed
             val seek = PositionHolder()
             var extractorEnded = false
             var endQueued = false
@@ -341,17 +344,24 @@ class PcmReader(
             return point.position
         }
 
-        /** The first extractor that recognises the file, or null. Each gets a fresh input from the start. */
-        private fun sniff(raf: RandomAccessFile, length: Long): Extractor? {
+        /**
+         * The first extractor that recognises the file, with the input it sniffed, or null. Each candidate gets a fresh
+         * input from the start, and the chosen one must go on with its own: sniffing may move the input (Media3's MP3
+         * extractor skips the ID3 tag) and the extractor remembers that it did. Given a new input from byte 0 it took the
+         * tag for audio, or found no audio at all behind a tag over 128 KiB.
+         */
+        private fun sniff(raf: RandomAccessFile, length: Long): Pair<Extractor, ExtractorInput>? {
             // Constant-bitrate seeking gives MP3s without a seek table a seek map, so a window needn't decode from the start.
             val candidates = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).createExtractors()
             var chosen: Extractor? = null
+            var chosenInput: ExtractorInput? = null
             try {
                 for (candidate in candidates) {
                     if (chosen != null) break
                     if (nanoTime() - deadline > 0) throw Stop(DecodeProblem.TooSlow)
+                    val input = inputAt(raf, 0, length)
                     val recognised = try {
-                        candidate.sniff(inputAt(raf, 0, length))
+                        candidate.sniff(input)
                     } catch (stop: Stop) {
                         // Our own limits (bytes read) end the whole read, not just this candidate.
                         throw stop
@@ -360,12 +370,17 @@ class PcmReader(
                     } catch (_: RuntimeException) {
                         false
                     }
-                    if (recognised) chosen = candidate
+                    if (recognised) {
+                        chosen = candidate
+                        chosenInput = input
+                    }
                 }
             } finally {
                 candidates.forEach { if (it !== chosen) it.release() }
             }
-            return chosen
+            val input = chosenInput ?: return null
+            input.resetPeekPosition()
+            return chosen?.let { it to input }
         }
 
         private fun inputAt(raf: RandomAccessFile, position: Long, length: Long): ExtractorInput {

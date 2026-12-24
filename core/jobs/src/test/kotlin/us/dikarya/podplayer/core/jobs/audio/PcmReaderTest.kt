@@ -78,8 +78,11 @@ class PcmReaderTest {
     @After
     fun clearCodecsAfter() = clearCodecs()
 
-    /** A stand-in MP3 decoder: every frame in becomes 1,152 stereo frames of 16-bit PCM at [value]. */
-    private fun fakeMp3Decoder(value: Short = 8192, fail: Boolean = false) {
+    /**
+     * A stand-in MP3 decoder: every frame in becomes 1,152 stereo frames of 16-bit PCM at [value], or at the frame's
+     * number ([TestAudio.numberedMp3]) when [numbered].
+     */
+    private fun fakeMp3Decoder(value: Short = 8192, fail: Boolean = false, numbered: Boolean = false) {
         val name = "test.mp3.decoder"
         val caps = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
             .setMediaFormat(MediaFormat().apply { setString(MediaFormat.KEY_MIME, "audio/mpeg") })
@@ -90,9 +93,10 @@ class PcmReaderTest {
             ShadowMediaCodec.CodecConfig(64 * 1024, 64 * 1024) { input, output ->
                 if (fail) throw IllegalStateException("decoder broke")
                 if (input.remaining() > 0) {
+                    val sample = if (numbered) input.order(ByteOrder.BIG_ENDIAN).getShort(input.position() + TestAudio.FRAME_NUMBER_AT) else value
                     input.position(input.limit())
                     output.order(ByteOrder.LITTLE_ENDIAN)
-                    repeat(1152 * 2) { output.putShort(value) }
+                    repeat(1152 * 2) { output.putShort(sample) }
                 }
             },
         )
@@ -174,6 +178,67 @@ class PcmReaderTest {
         assertEquals(400L * 1152, result.frames)
         assertTrue(sink.samples.all { abs(it - 0.25f) < 1e-4f })
         assertTrue(sink.ended)
+    }
+
+    /**
+     * Phone check, 2026-12-23: an MP3 with a 248 KB cover picture in its ID3 tag was logged as silent. The extractor
+     * that recognised the file was given a new input from byte 0, though after sniffing it expects to carry on past the
+     * tag: it looked for audio in the first 128 KiB only, and took the tag for audio in the times of a file with a
+     * smaller one.
+     */
+    @Test
+    fun anMp3BehindACoverPictureIsReadWholeAndOnTime() {
+        fakeMp3Decoder(numbered = true)
+        for (tagBytes in listOf(1_000, 100_000, 300_000)) {
+            val file = fileOf(TestAudio.id3WithPicture(tagBytes) + TestAudio.numberedMp3(400))
+            val sink = Collect()
+            assertEquals("a tag of $tagBytes bytes", 400L * 1152, done(PcmReader().read(file, sink)).frames)
+            assertEquals(0, sampleIndex(sink.samples.first()))
+            assertEquals(399, sampleIndex(sink.samples.last()))
+            val times = Times()
+            done(PcmReader().read(file, times))
+            assertEquals("a tag of $tagBytes bytes", 0.0, times.timeOf(0), 1.0)
+        }
+    }
+
+    @Test
+    fun aWindowOfAnMp3BehindACoverPictureHoldsTheAudioAtThatTime() {
+        fakeMp3Decoder(numbered = true)
+        for (tagBytes in listOf(1_000, 100_000, 300_000)) {
+            val sink = Collect()
+            val file = fileOf(TestAudio.id3WithPicture(tagBytes) + TestAudio.numberedMp3(800))
+            val result = done(PcmReader().read(file, sink, startUs = 12_000_000, endUs = 13_000_000))
+            assertEquals("a tag of $tagBytes bytes", 12_000_000.0, result.startUs.toDouble(), 30_000.0)
+            // 12 s in at 26.12 ms a frame.
+            assertEquals("a tag of $tagBytes bytes", 459.0, sampleIndex(sink.samples.first()).toDouble(), 1.0)
+            assertEquals(44_100.0, sink.samples.size / 2.0, 1_152.0)
+        }
+    }
+
+    @Test
+    fun aFileThatGivesNoAudioIsAFailureNotSilence() {
+        // Nothing for the decoder: a WAV with a header and no samples.
+        val empty = Collect()
+        assertEquals(DecodeProblem.Unrecognized, problem(PcmReader().read(fileOf(TestWav.build(8_000, 1, FloatArray(0))), empty)))
+        assertTrue(!empty.ended)
+        // A decoder that takes every frame and gives nothing back.
+        val swallows = PcmDecoders { _, _ ->
+            object : PcmDecoder {
+                override val name = "swallows"
+                private var end = false
+
+                override fun queueInput(data: ByteArray, size: Int, timeUs: Long) = true
+
+                override fun queueEndOfStream(): Boolean = true.also { end = true }
+
+                override fun drain(out: (ByteBuffer, PcmFormat, Long) -> Unit): Int = if (end) PcmDecoder.DRAINED_END else 0
+
+                override fun release() = Unit
+            }
+        }
+        assertEquals(DecodeProblem.DecoderFailed, problem(PcmReader(decoders = swallows).read(fileOf(TestAudio.mp3(50)), Collect())))
+        // Real silence is still audio.
+        assertEquals(8_000L, done(PcmReader().read(fileOf(TestWav.build(8_000, 1, FloatArray(8_000))), Collect())).frames)
     }
 
     @Test

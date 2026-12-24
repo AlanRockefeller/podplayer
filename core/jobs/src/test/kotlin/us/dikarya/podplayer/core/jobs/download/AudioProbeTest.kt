@@ -77,6 +77,15 @@ class AudioProbeTest {
         assertEquals(MimeTypes.AUDIO_MPEG, (result as ProbeResult.Audio).mimeType)
     }
 
+    /** Phone check, 2026-12-23: the tag's bytes counted as audio, so an episode with a 248 KB picture was 12 s too long. */
+    @Test
+    fun aCoverPictureDoesNotCountAsAudio() {
+        for (tagBytes in listOf(1_000, 100_000, 300_000)) {
+            val result = probe.probe(fileOf(TestAudio.id3WithPicture(tagBytes) + TestAudio.mp3(400)))
+            assertDuration(TestAudio.mp3DurationMs(400), result, tolerance = 0.005)
+        }
+    }
+
     @Test
     fun wavDurationIsRead() {
         assertDuration(2_000, probe.probe(fileOf(TestAudio.wav(2_000))), tolerance = 0.001)

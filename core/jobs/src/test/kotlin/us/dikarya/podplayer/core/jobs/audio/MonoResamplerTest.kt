@@ -6,9 +6,12 @@
 
 package us.dikarya.podplayer.core.jobs.audio
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,6 +71,48 @@ class MonoResamplerTest {
         val out = resample(16_000, 1, input)
         assertEquals(input.size, out.size)
         for (i in 100 until input.size - 100) assertTrue(abs(input[i] - out[i]) < 1e-3f)
+    }
+
+    @Test
+    fun theOutputIsTheFiltersWhateverTheBlocks() {
+        // Worked out here straight from the definition: the average of the channels through the same Kaiser-windowed sinc.
+        val random = Random(5)
+        for ((rate, channels) in listOf(44_100 to 2, 48_000 to 1, 24_000 to 6, 11_025 to 2, 16_000 to 2)) {
+            val frames = rate / 4
+            val signal = FloatArray(frames * channels) { random.nextFloat() - 0.5f }
+            val mono = DoubleArray(frames) { f -> (0 until channels).sumOf { signal[f * channels + it].toDouble() } / channels }
+            val out = resample(rate, channels, signal)
+            for (n in out.indices step 37) {
+                val expected = if (rate == 16_000) mono[n] else sinc(mono, rate, n * rate / 16_000.0)
+                assertEquals("sample $n at $rate Hz", expected, out[n].toDouble(), 2e-4)
+            }
+            for (chunk in listOf(1, 7, 4_096, 9_999)) {
+                val other = resample(rate, channels, signal, chunk)
+                assertTrue("$rate Hz in blocks of $chunk", out.contentEquals(other))
+            }
+        }
+    }
+
+    private fun sinc(mono: DoubleArray, rate: Int, at: Double): Double {
+        val cutoff = if (rate > 16_000) 0.92 * 16_000 / rate else 1.0
+        val half = (16 / cutoff).toInt() + 1
+        fun bessel(x: Double): Double {
+            var sum = 1.0
+            var term = 1.0
+            for (k in 1..60) {
+                term *= (x / (2 * k)) * (x / (2 * k))
+                sum += term
+            }
+            return sum
+        }
+        var acc = 0.0
+        for (i in (at - half).toInt()..(at + half).toInt() + 1) {
+            val d = abs(i - at)
+            if (i !in mono.indices || d >= half) continue
+            val t = PI * cutoff * d
+            acc += mono[i] * cutoff * (if (t == 0.0) 1.0 else sin(t) / t) * bessel(8.0 * sqrt(1 - (d / half) * (d / half))) / bessel(8.0)
+        }
+        return acc
     }
 
     @Test

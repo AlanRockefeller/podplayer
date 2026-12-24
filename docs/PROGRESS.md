@@ -72,8 +72,10 @@ a reviewer reads it to see what was really done.
   Queueing one frame takes up to 0.9 ms however little audio it holds. After each extractor read the loop also asks for
   output: 75,000 such calls returned nothing (112,000 in the prototype, 15 of its 39 s). `PcmConverter` reads each
   sample through several `ByteBuffer` calls (about 9 to 12 s). Sound search found the same number of matches both ways.
-- Manual checks still open for the owner: level and clicks by ear (M2-S2), TalkBack, Bluetooth, car and watch controls,
-  a day of triage on Home, a week of Auto-skip, and pausing in a sound pre-roll as its download finishes (#38).
+- Manual checks still open for the owner: a downloaded MP3 with ID3 chapters played offline, a chapter jump after the
+  episode ended, chapters on the lock screen and in Android Auto (M2-S1); level and clicks by ear (M2-S2); TalkBack;
+  Bluetooth, car and watch controls; a day of triage on Home; a week of Auto-skip; pausing in a sound pre-roll as its
+  download finishes (#38).
 - Questions for owner: see "Questions for owner".
 - PR: #40.
 

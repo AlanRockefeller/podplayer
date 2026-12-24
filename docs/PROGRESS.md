@@ -42,8 +42,9 @@ a reviewer reads it to see what was really done.
 - Tests added: `ShowLayoutUiTest` +1 (360 × 495 dp, a long title, three lines of description; seen failing with the old
   page), `AccessibilityAuditUiTest` +1 (the sheet's content; its tests with ad sounds check the sheet now). The tests of
   the settings open the sheet first.
-- PR review (Codex): a setting that couldn't be saved said so in the shell's snackbar, which the open sheet covers. It
-  now says so in the sheet. Test: `SkipUiTest` +1, seen failing first.
+- PR review (Codex, CodeRabbit): the open sheet covers the shell's snackbar, so a setting that couldn't be saved, Undo
+  for a star or a skip, and a failed unsubscribe's "Try again" weren't seen. The sheet now shows the shell's messages
+  itself, below the settings. Tests: `SkipUiTest` +2, seen failing first.
 - Deviations from the spec, and why: none; SPEC §12 now names the sheet.
 - Manual checks for the owner (phone): a show page shows an episode without scrolling; "Show settings" opens, and each
   setting changes there; TalkBack reads the sheet's title and closes it.
@@ -3893,6 +3894,9 @@ Result:
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
+- A speed that can't be saved (full storage) while the show's episode is loaded: `PlaybackEngine.setSpeed` writes it in
+  `PlaybackService`'s scope, which has no failure handler, so by reading the code it would end the app instead of
+  saying so. Check the other writes in that scope too (from a CodeRabbit finding on PR #47; the same before that PR).
 - `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
   time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet

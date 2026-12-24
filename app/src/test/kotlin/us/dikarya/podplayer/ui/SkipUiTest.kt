@@ -16,7 +16,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -24,7 +26,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -109,16 +110,44 @@ class SkipUiTest {
         compose.onNodeWithText(label).performClick()
         compose.onNodeWithText(context.getString(R.string.skip_seconds, 30)).performClick()
         val failed = context.getString(R.string.write_failed)
-        compose.waitInRealTime { shown(failed) || shell.currentSnackbarData != null }
-        assertEquals("the message under the sheet", null, shell.currentSnackbarData?.visuals?.message)
-        assertTrue(shown(failed))
+        // The shell isn't here, so what shows is in the sheet.
+        compose.waitInRealTime { shown(failed) }
 
         // The sheet's handle; the snackbar has a Dismiss action too, and is a live region.
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
             .performSemanticsAction(SemanticsActions.Dismiss)
         compose.waitInRealTime { !shown(label) }
+        shell.currentSnackbarData?.dismiss()
+        compose.waitInRealTime { shell.currentSnackbarData == null }
         vm.setIntroSkip(30)
         compose.waitInRealTime { shell.currentSnackbarData?.visuals?.message == failed }
+    }
+
+    /** CodeRabbit review, PR #47: opening the sheet hid Undo and the other messages, and dropped a failure waiting behind one. */
+    @Test
+    fun messagesFromBeforeTheSettingsOpenedGoOnInTheSheet() {
+        val feed = env.show("Alpha", episodes = 1)
+        val vm = ShowViewModel(env.deps, feed)
+        val shell = SnackbarHostState()
+        compose.setContent {
+            PodplayerTheme(DarkTokens) {
+                CompositionLocalProvider(LocalSnackbars provides shell) { ShowScreen(vm, onOpenEpisode = {}, onGone = {}) }
+            }
+        }
+        val star = context.getString(R.string.action_star_episode, "Alpha 1")
+        compose.waitInRealTime { compose.onAllNodesWithContentDescription(star).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(star).performClick()
+        val starred = context.getString(R.string.starred_done)
+        compose.waitInRealTime { shell.currentSnackbarData?.visuals?.message == starred }
+        var failures = 0
+        env.beforeRepositories = { failures++; throw SQLiteFullException("disk full") }
+        vm.setIntroSkip(30)
+        compose.waitInRealTime { failures > 0 }
+
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
+        compose.waitInRealTime { shown(starred) && shown(context.getString(R.string.undo)) }
+        shell.currentSnackbarData?.dismiss()
+        compose.waitInRealTime { shown(context.getString(R.string.write_failed)) }
     }
 
     @Test

@@ -7,7 +7,6 @@
 package us.dikarya.podplayer.ui.browse
 
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalResources
@@ -51,9 +50,10 @@ class WriteGuard(private val log: AppLog, private val tag: String) {
     }
 }
 
-/** Says "couldn't save" in [snackbars], by default the shell's, for each of [failures]. */
+/** Says "couldn't save" in the shell's snackbar for each of [failures]. */
 @Composable
-fun WriteFailureBar(failures: Flow<Unit>, snackbars: SnackbarHostState = LocalSnackbars.current) {
+fun WriteFailureBar(failures: Flow<Unit>) {
+    val snackbars = LocalSnackbars.current
     val resources = LocalResources.current
     LaunchedEffect(failures, snackbars) {
         failures.collect {

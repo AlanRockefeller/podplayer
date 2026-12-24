@@ -45,7 +45,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.ui.platform.LocalResources
 import us.dikarya.podplayer.ui.browse.LocalSnackbars
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.foundation.selection.toggleable
@@ -109,9 +108,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
     val state by viewModel.state.collectAsStateWithLifecycle()
     val download = rememberDownloadStarter(viewModel.actions)
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    val sheetSnackbars = remember { SnackbarHostState() }
-    // The open settings sheet covers the shell's snackbar, so a setting that couldn't be saved says so in the sheet.
-    StarUndoBar(viewModel.actions, failuresIn = if (settingsOpen) sheetSnackbars else LocalSnackbars.current)
+    StarUndoBar(viewModel.actions)
     UnsubscribeFailureBar(viewModel)
     LaunchedEffect(state.gone) { if (state.gone) onGone() }
     if (state.loading) return Loading()
@@ -214,7 +211,7 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
     }
 
     link?.let { LinkConfirmDialog(it) { link = null } }
-    if (settingsOpen) ShowSettingsSheet(viewModel, sheetSnackbars) { settingsOpen = false }
+    if (settingsOpen) ShowSettingsSheet(viewModel) { settingsOpen = false }
     if (confirmUnsubscribe) {
         AlertDialog(
             onDismissRequest = { confirmUnsubscribe = false },
@@ -231,26 +228,27 @@ fun ShowScreen(viewModel: ShowViewModel, onOpenEpisode: (Long) -> Unit, onGone: 
     }
 }
 
-/** "Show settings" (owner, 2026-12-24): opened whole, so everything in it is seen at once where it fits. */
+/**
+ * "Show settings" (owner, 2026-12-24): opened whole, so everything in it is seen at once where it fits. It covers the
+ * shell's snackbar, so it shows the same messages itself, below the settings: Undo, or a setting that couldn't be saved.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShowSettingsSheet(viewModel: ShowViewModel, snackbars: SnackbarHostState, onDismiss: () -> Unit) {
+private fun ShowSettingsSheet(viewModel: ShowViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Box(Modifier.fillMaxWidth()) {
-            ShowSettingsContent(viewModel)
-            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter))
-        }
+        ShowSettingsContent(viewModel, Modifier.weight(1f, fill = false))
+        SnackbarHost(LocalSnackbars.current)
     }
 }
 
 /** What applies to this show only: speed, loudness, skips, automatic downloads and its taught sounds. */
 @Composable
-internal fun ShowSettingsContent(viewModel: ShowViewModel) {
+internal fun ShowSettingsContent(viewModel: ShowViewModel, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val sounds by viewModel.sounds.collectAsStateWithLifecycle()
     val feed = state.feed ?: return
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(

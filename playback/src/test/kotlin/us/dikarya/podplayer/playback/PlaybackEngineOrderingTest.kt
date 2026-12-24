@@ -234,6 +234,33 @@ class PlaybackEngineOrderingTest {
     }
 
     /**
+     * Codex review, PR #46: the service ends while the pause's save is still landing, which cancels it. The last save,
+     * at the same position, still has to be written for an episode played again.
+     */
+    @Test
+    fun aReplaysPlaceIsSavedWhenTheServiceEndsBeforeThePausesSaveLands() {
+        val store = FakePlaybackStore().apply { add(1); played += 1L; queue.value = listOf(1) }
+        val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val h = Harness(store, persistScope = process).also { harnesses += it }.start()
+            h.engine.playEpisode(1)
+            idle()
+            val writes = CompletableDeferred<Unit>()
+            store.beforeSave = { _, _ -> writes.await() }
+            h.engine.sessionPlayer.pause()
+            idle()
+            h.engine.sessionPlayer.seekTo(300_000)
+            idle()
+            h.release()
+            writes.complete(Unit)
+            idle()
+            assertEquals(300_000L, runBlocking { store.startPosition(1) })
+        } finally {
+            process.cancel()
+        }
+    }
+
+    /**
      * PLAY-9 (bug audit): the end-of-episode writes (played, out of the queue, the episode now loaded) ran on the
      * service's scope, which onDestroy cancels. Like the position writes, they run on in the process scope.
      */

@@ -46,6 +46,9 @@ a reviewer reads it to see what was really done.
   restart and another episode; the end with a feed's length twice too long; a mark while paused, then another episode or
   a controller moving on). `PlaybackEngineTest` +1 guards what worked (a mark taken back while paused keeps the
   position). `aPlayedEpisodeStartsAgainFromTheBeginning` now uses a position at the end.
+- PR review (Codex): the service ending cancels a pause's save that is still landing, and the last save, at the same
+  position, then counted as not moved and was skipped. A position counts as saved only once it is written. Test:
+  `PlaybackEngineOrderingTest` +1, seen failing first.
 - Deviations from the spec, and why: none; SPEC §10 and §12 now say this.
 - Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
   apps, open it again: it is at the same place.

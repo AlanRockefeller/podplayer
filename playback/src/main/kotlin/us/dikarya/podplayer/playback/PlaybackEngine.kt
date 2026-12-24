@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.session.MediaSession
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -244,8 +245,11 @@ class PlaybackEngine(
     }
     private var markedPlayed = false
 
-    /** The episode and position last saved or loaded: whether it has moved since, see [submitPosition]. */
-    private var placedAt: Pair<Long, Long>? = null
+    /**
+     * The loaded episode and the position it was loaded at or last saved at: whether it has moved since, see
+     * [submitPosition]. Atomic: the ordered writes set it too, once a position is saved.
+     */
+    private val placedAt = AtomicReference<Pair<Long, Long>?>(null)
     private var switchToFilePending = false
     private val brokenFiles = mutableSetOf<Long>()
 
@@ -923,7 +927,7 @@ class PlaybackEngine(
         // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
         landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
         tookOver = false
-        placedAt = id to start
+        placedAt.set(id to start)
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -1781,7 +1785,7 @@ class PlaybackEngine(
             rebuilding = false
         }
         adopt(newId, null)
-        placedAt = newId to player.currentPosition
+        placedAt.set(newId to player.currentPosition)
         nextKnown?.takeIf { it.first == newId }?.let { currentKnownMs = it.second }
         nextKnown = null
         val chosenByController = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
@@ -1890,10 +1894,15 @@ class PlaybackEngine(
      * its page while paused here): it starts over next time.
      */
     private fun submitPosition(on: CoroutineScope, id: Long, position: Long, duration: Long?, ended: Boolean): Job {
-        val unmoved = placedAt == id to position
-        placedAt = id to position
+        val unmoved = placedAt.get() == id to position
         return handoff.submit(on) {
-            if (!((ended || unmoved) && store.playedNow(id))) store.savePosition(id, position, duration)
+            if (!((ended || unmoved) && store.playedNow(id))) {
+                store.savePosition(id, position, duration)
+                // Only now: the end of the service cancels a save that is still landing, and its last save, at the same
+                // position, must not count as unmoved then (Codex review, PR #46). Not over the next episode's place.
+                val before = placedAt.get()
+                if (before?.first == id) placedAt.compareAndSet(before, id to position)
+            }
             // M2-S5: ad-skip records that couldn't be written yet get another try, after the position.
             retryUnrecorded()
         }

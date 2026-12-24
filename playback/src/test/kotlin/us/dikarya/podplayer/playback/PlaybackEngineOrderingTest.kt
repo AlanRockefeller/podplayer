@@ -371,7 +371,6 @@ class PlaybackEngineOrderingTest {
         frozen = true
         val soundStopped = h.player.currentPosition
         runMainLooperUntil { h.store.positionLog.any { it.cause == PositionCause.SilentRecovery } }
-        idle()
         frozen = false
         h.playUntil(soundStopped + 30_000)
         // The listener goes back to that spot, and the sound drops there again: a new outage, so reload.
@@ -379,6 +378,10 @@ class PlaybackEngineOrderingTest {
         idle()
         frozen = true
         runMainLooperUntil { h.store.positionLog.count { it.cause == PositionCause.SilentRecovery } == 2 || !h.player.playWhenReady }
+        // The sound comes back with the reload. Left stopped while the test clock runs on by itself, 15 s more of silence
+        // at the same spot pause playback, as they should, and this failed now and then on CI.
+        frozen = false
+        h.playUntil(h.player.currentPosition + 20_000)
         idle()
         assertEquals(2, h.store.positionLog.count { it.cause == PositionCause.SilentRecovery })
         assertTrue(h.player.playWhenReady)

@@ -285,27 +285,22 @@ class PcmReaderTest {
     }
 
     /**
-     * Two steps of 9 ms, each too small to be a gap by itself (CodeRabbit, PR 41): the converter ignores the first and
-     * finds a gap of 18 ms at the second, so the frame after it must keep its own time.
+     * Steps too small to be a gap by themselves (CodeRabbit, PR 41). The converter counts them together, from the first
+     * audio that comes out, so each frame that doesn't follow closely must keep its own time.
      */
     @Test
-    fun stepsThatAddUpToAGapAreNotJoinedOver() {
+    fun framesThatDontFollowCloselyAreNotJoined() {
         fakeMp3Decoder()
         val frame = TestAudio.mp3(1).copyOf(384).also { it[2] = 0x94.toByte() } // 48 kHz: 24 ms a frame
-        val times = listOf(0L, 24_000, 48_000, 72_000, 105_000, 138_000)
-        assertEquals(times, outputTimes(times, frame))
-    }
-
-    /**
-     * Audio that starts at 5 ms (CodeRabbit, PR 41): the converter counts from there, so 107 ms is jitter for it and
-     * 140 ms a gap of 15 ms. Counted from 0, 107 ms would look like the gap and 140 ms would be joined to it.
-     */
-    @Test
-    fun aGapIsCountedFromTheFirstTimestamp() {
-        fakeMp3Decoder()
-        val frame = TestAudio.mp3(1).copyOf(384).also { it[2] = 0x94.toByte() } // 48 kHz: 24 ms a frame
-        val times = listOf(5_000L, 29_000, 53_000, 77_000, 107_000, 140_000)
-        assertEquals(times, outputTimes(times, frame))
+        val cases = listOf(
+            // Two steps of 9 ms: a gap of 18 ms at the second.
+            listOf(0L, 24_000, 48_000, 72_000, 105_000, 138_000),
+            // The same with the audio starting at 5 ms: a gap of 15 ms at the last.
+            listOf(5_000L, 29_000, 53_000, 77_000, 107_000, 140_000),
+            // A decoder that holds its first frame back starts at 15 ms, not 0: a gap of 14 ms at the last.
+            listOf(0L, 15_000, 48_000, 72_000, 96_000, 125_000),
+        )
+        for (times in cases) assertEquals(times, outputTimes(times, frame))
     }
 
     /**
@@ -508,6 +503,18 @@ class PcmReaderTest {
         val result = PcmReader(PcmLimits(maxDurationUs = 2_000_000)).read(fileOf(TestAudio.mp3(400)), sink)
         assertEquals(DecodeProblem.TooLong, problem(result))
         assertTrue(!sink.ended)
+    }
+
+    /**
+     * What is read ahead of the extractors counts too (CodeRabbit, PR 41): each one that sniffs takes a few bytes, but
+     * starts the file again.
+     */
+    @Test
+    fun theByteLimitCountsWhatIsReadFromTheFile() {
+        val junk = ByteArray(60_000)
+        assertEquals(DecodeProblem.Unrecognized, problem(PcmReader().read(fileOf(junk), Collect())))
+        val limits = PcmLimits(maxBytes = junk.size * 4L)
+        assertEquals(DecodeProblem.TooLarge, problem(PcmReader(limits).read(fileOf(junk), Collect())))
     }
 
     @Test

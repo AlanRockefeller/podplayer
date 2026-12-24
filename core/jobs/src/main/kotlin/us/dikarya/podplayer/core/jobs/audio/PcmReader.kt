@@ -163,6 +163,9 @@ class PcmReader(
         /** Bytes the extractors took (not what was read ahead of them into [fileBuffer]). */
         private var bytesRead = 0L
 
+        /** Bytes read from the file, those the extractors never took included: what the limit is on. */
+        private var fileBytesRead = 0L
+
         /** The file is read in pieces of this size: an extractor asks for a few bytes at a time. */
         private val fileBuffer = ByteArray(FILE_BUFFER_BYTES)
         private var fileBufferAt = 0
@@ -410,12 +413,13 @@ class PcmReader(
                     fileBufferAt = 0
                     fileBufferEnd = raf.read(fileBuffer).coerceAtLeast(0)
                     if (fileBufferEnd == 0) return@DataReader C.RESULT_END_OF_INPUT
+                    fileBytesRead += fileBufferEnd
+                    if (fileBytesRead > limits.maxBytes) throw Stop(DecodeProblem.TooLarge)
                 }
                 val n = minOf(count, fileBufferEnd - fileBufferAt)
                 fileBuffer.copyInto(buffer, offset, fileBufferAt, fileBufferAt + n)
                 fileBufferAt += n
                 bytesRead += n
-                if (bytesRead > limits.maxBytes) throw Stop(DecodeProblem.TooLarge)
                 n
             }
             return DefaultExtractorInput(reader, position, length)

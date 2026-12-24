@@ -34,11 +34,11 @@ a reviewer reads it to see what was really done.
 
 ### Fix: loudness and sound search read audio too slowly (2026-12-23)
 - Done, after the phone checks below (the cause is there):
-  - `MediaCodecPcmDecoder` puts up to 8 MP3 frames in one buffer, never across a gap in their timestamps and never more
-    than the codec's buffer holds. The first 4 go alone: a decoder gives nothing for its first frame, and audio joined
-    to it came out about 45 ms early. Other formats keep one sample per buffer.
+  - `MediaCodecPcmDecoder` puts up to 8 MP3 frames in one buffer, only while each follows the one before within
+    2 ms and never more than the codec's buffer holds. The first 4 go alone: a decoder gives nothing for its first
+    frame, and audio joined to it came out about 45 ms early. Other formats keep one sample per buffer.
   - `PcmReader` fills its read-ahead (64 samples) before each turn of the decoder instead of asking it after every
-    frame, reads the file in 64 KiB pieces, and waits 1 to 3 ms for a busy decoder.
+    frame, reads the file in 64 KiB pieces (the byte limit counts them whole), and waits 1 to 3 ms for a busy decoder.
   - `PcmConverter` takes 16-bit and float PCM in bulk; `MonoResampler` (over half of a sound search's own time) has the
     same filter in tighter loops.
 - Measured on the Galaxy S24 Ultra like the checks below (the app's classes in a process of their own), on a 1,556 s MP3
@@ -58,10 +58,10 @@ a reviewer reads it to see what was really done.
 - Not done: AAC stays far from both targets (see "Later"). The app itself, with its background worker, hasn't been
   measured yet: the earlier numbers there were higher than in this kind of test (186 s against 115 to 143 s).
 - Tests added: `PcmReaderTest` +8 (frames joined, never past the codec's buffer, never across a gap or steps that add
-  up to one, wherever the times start (CodeRabbit), times kept when the first frame gives nothing, AAC not joined, few
-  calls for output), `PcmConverterTest` (every encoding but 8-bit, cut anywhere), `MonoResamplerTest` +1 (against the
-  filter's definition, whatever the block size). The joining, gap, time and call-count tests were seen failing without
-  the fix; the others guard what worked.
+  up to one (CodeRabbit), times kept when the first frame gives nothing, AAC not joined, few calls for output, the byte
+  limit on what is read from the file (CodeRabbit)), `PcmConverterTest` (every encoding but 8-bit, cut anywhere),
+  `MonoResamplerTest` +1 (against the filter's definition, whatever the block size). The joining, gap, time, call-count
+  and byte-limit tests were seen failing without the fix; the others guard what worked.
 - Deviations from the spec, and why: none.
 - Manual checks for the owner (phone): the Developer screen's loudness speed and sound search CPU for a new MP3 download.
 - Questions for owner: none.
@@ -3810,6 +3810,9 @@ Result:
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
+- Flaky CI test seen on PR #41, which doesn't touch `:playback`:
+  `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` (paused instead of playing
+  after the second reload; passes locally). Not looked into yet: it may be the test's clock or a real race.
 - `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
   time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet

@@ -87,6 +87,14 @@ data class PlaybackRecord(
     val played: Boolean,
     val updatedAt: Long,
 ) {
+    /**
+     * Where Play picks the episode up. Marking played sets the position to 0, so a played episode with a position was
+     * played on afterwards: before 98% that is the place in a replay, and it is kept (PLAY-3; owner, 2026-12-24). At its
+     * end, or with no length to tell the end by, the episode starts over.
+     */
+    val resumeMs: Long
+        get() = if (played && (durationMs == null || durationMs <= 0 || countsAsPlayed(positionMs, durationMs))) 0 else positionMs
+
     companion object {
         /** Owner, 2026-11-15 (SPEC §10): reaching 98% of an episode counts as played. */
         const val PLAYED_FRACTION = 0.98

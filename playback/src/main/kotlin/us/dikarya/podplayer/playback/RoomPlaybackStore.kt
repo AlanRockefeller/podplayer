@@ -103,10 +103,7 @@ class RoomPlaybackStore(
         }
     }
 
-    override suspend fun startPosition(id: Long): Long {
-        val record = repos()?.playback?.get(id) ?: return 0
-        return if (record.played) 0 else record.positionMs
-    }
+    override suspend fun startPosition(id: Long): Long = repos()?.playback?.get(id)?.resumeMs ?: 0
 
     override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?) {
         repos()?.playback?.savePosition(id, positionMs, durationMs)

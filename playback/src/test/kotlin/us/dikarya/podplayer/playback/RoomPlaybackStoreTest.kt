@@ -243,6 +243,27 @@ class RoomPlaybackStoreTest {
         assertEquals(1_740_000L, store.startPosition(id))
     }
 
+    /** PLAY-3: an episode played again goes on where it was left; marked played or finished again, it starts over. */
+    @Test
+    fun anEpisodePlayedAgainKeepsItsPlaceUntilItIsPlayedToTheEndAgain() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        store.savePosition(id, 1_300_000, 2_230_778)
+        store.markPlayed(id)
+        assertEquals("a mark starts it over", 0L, store.startPosition(id))
+        store.savePosition(id, 1_636_836, 2_230_778)
+        assertTrue(store.playedNow(id))
+        assertEquals("the replay's place", 1_636_836L, store.startPosition(id))
+        store.savePosition(id, 2_200_000, 2_230_778)
+        assertEquals("past 98%", 0L, store.startPosition(id))
+        store.savePosition(id, 1_636_836, null)
+        store.markPlayed(id)
+        assertEquals("marked again", 0L, store.startPosition(id))
+    }
+
     /** M2-S2: the gain follows the measurement, the show's Loudness setting and the global switch. */
     @Test
     fun theLoudnessGainFollowsMeasurementShowAndSwitch() = runBlocking {

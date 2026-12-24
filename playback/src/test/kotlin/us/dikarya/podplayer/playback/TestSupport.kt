@@ -47,6 +47,7 @@ import us.dikarya.podplayer.core.model.AdSkipConfig
 import us.dikarya.podplayer.core.model.AdSkipRecord
 import us.dikarya.podplayer.core.model.Chapter
 import us.dikarya.podplayer.core.model.EpisodeActionKind
+import us.dikarya.podplayer.core.model.PlaybackRecord
 import us.dikarya.podplayer.core.model.PlaybackSettings
 import us.dikarya.podplayer.core.model.PositionChange
 import us.dikarya.podplayer.core.model.ShowSkips
@@ -246,17 +247,24 @@ internal class FakePlaybackStore : PlaybackStore {
         return episodes[id]?.let { ep -> if (id in downloaded.value) ep.copy(partial = null) else ep.copy(localFile = null) }
     }
 
-    override suspend fun startPosition(id: Long): Long = if (id in played) 0 else positions[id] ?: 0
+    /** The lengths positions were saved with, as the real store keeps them: a later save without one keeps the last. */
+    private val savedDurations = mutableMapOf<Long, Long>()
+
+    override suspend fun startPosition(id: Long): Long =
+        PlaybackRecord(id, positions[id] ?: 0, savedDurations[id] ?: episodes[id]?.durationMs, id in played, 0).resumeMs
 
     override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?) {
         beforeSave(id, positionMs)
         positions[id] = positionMs
+        durationMs?.let { savedDurations[id] = it }
         saves += id to positionMs
     }
 
+    /** Sets the position to 0, like the real store: a played episode starts over. */
     override suspend fun markPlayed(id: Long) {
         beforeMarkPlayed(id)
         played += id
+        positions[id] = 0
     }
 
     override fun queue(): Flow<List<Long>> = queue

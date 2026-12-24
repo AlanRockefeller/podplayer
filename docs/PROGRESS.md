@@ -33,6 +33,25 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### Fix: a replayed episode lost its place when the app restarted (2026-12-24)
+- Done (PLAY-3; owner's OK, 2026-12-24): an episode marked played that is being played again keeps its place, also after a
+  restart or when another episode starts. Marked played, or played to its end, it still starts over.
+- How: marking played already set the stored position to 0, so a played episode with a position before 98% was played on
+  since (`PlaybackRecord.resumeMs`). No schema change. Two saves by `PlaybackEngine` would have looked like a replay's
+  place, so they no longer go over a played mark: the end of an episode whose feed gives too long a length, and a
+  position that hasn't moved since it was saved or loaded (marked played on its page while paused in the player).
+- Consequences: an episode marked played while it plays keeps the place where it is then left. Positions stored earlier
+  for played episodes count too, so one that was played on after its mark goes on from there the next time.
+- Tests added, each seen failing without its part of the fix: `PlayedRuleTest` +1, `RoomPlaybackStoreTest` +1, `PlaybackEngineTest` +4 (a
+  restart and another episode; the end with a feed's length twice too long; a mark while paused, then another episode or
+  a controller moving on). `PlaybackEngineTest` +1 guards what worked (a mark taken back while paused keeps the
+  position). `aPlayedEpisodeStartsAgainFromTheBeginning` now uses a position at the end.
+- Deviations from the spec, and why: none; SPEC §10 and §12 now say this.
+- Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
+  apps, open it again: it is at the same place.
+- Questions for owner: none.
+- PR: #PRNUM.
+
 ### M2 phone checks after #41, #42 and #43 (2026-12-24)
 - Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over
   adb. Results read from the screen, the media session and a copy of the database. No code changed. The test sound,
@@ -3786,10 +3805,7 @@ Result:
   - `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` fails now and then on CI (see
     "Later"): fix the test?
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
-  - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
-    starts from the beginning. Use them, or should a resumed 98% episode move on to the next one? Seen on the phone on
-    2026-12-24: a replay paused at 27:16 was back at 0:00 after an app update, and its place was then overwritten.
-    Suggested: a replay the owner started keeps its place, and "starts from the beginning" holds for the first start.
+  - PLAY-3, answered 2026-12-24: a replay keeps its place; from 98% on, an episode still starts over.
   - FEED-9 (deferred): an item with a new GUID can still claim an older same-title row (with its download and played
     mark). Tightening "a day either way" to about 14 hours helps dated feeds; undated host moves look exactly like an
     undated daily show. Which wins? Should a download be marked stale when a match changes the enclosure URL?

@@ -243,6 +243,9 @@ class PlaybackEngine(
         store.log("Controller left: $packageName ($controllersConnected connected)")
     }
     private var markedPlayed = false
+
+    /** The episode and position last saved or loaded: whether it has moved since, see [submitPosition]. */
+    private var placedAt: Pair<Long, Long>? = null
     private var switchToFilePending = false
     private val brokenFiles = mutableSetOf<Long>()
 
@@ -920,6 +923,7 @@ class PlaybackEngine(
         // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
         landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
         tookOver = false
+        placedAt = id to start
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -1777,6 +1781,7 @@ class PlaybackEngine(
             rebuilding = false
         }
         adopt(newId, null)
+        placedAt = newId to player.currentPosition
         nextKnown?.takeIf { it.first == newId }?.let { currentKnownMs = it.second }
         nextKnown = null
         val chosenByController = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
@@ -1873,13 +1878,25 @@ class PlaybackEngine(
         val position = player.currentPosition
         val duration = durationForRules()
         lastSaveAt = clock.elapsedRealtime()
-        val write = handoff.submit(on) {
-            store.savePosition(id, position, duration)
+        val write = submitPosition(on, id, position, duration, ended = player.playbackState == Player.STATE_ENDED)
+        checkNearlyFinished(id, position, duration)
+        return write
+    }
+
+    /**
+     * Saves that [id] is at [position], after the writes before it. Marking played sets the position to 0, and a
+     * position saved after that is the place in a replay ([PlaybackRecord.resumeMs]). So over a played mark nothing is
+     * saved for an episode that [ended], or that hasn't moved since its position was last saved or loaded (marked on
+     * its page while paused here): it starts over next time.
+     */
+    private fun submitPosition(on: CoroutineScope, id: Long, position: Long, duration: Long?, ended: Boolean): Job {
+        val unmoved = placedAt == id to position
+        placedAt = id to position
+        return handoff.submit(on) {
+            if (!((ended || unmoved) && store.playedNow(id))) store.savePosition(id, position, duration)
             // M2-S5: ad-skip records that couldn't be written yet get another try, after the position.
             retryUnrecorded()
         }
-        checkNearlyFinished(id, position, duration)
-        return write
     }
 
     /** SPEC §10: 98% of an episode counts as played, while it stays loaded until it ends or is left. */
@@ -2081,7 +2098,7 @@ class PlaybackEngine(
                 val leftAt = oldPosition.positionMs
                 lastSaveAt = clock.elapsedRealtime()
                 // The process scope: the service may end right after (a car switching off), and this is the last word.
-                handoff.submit(persistScope) { store.savePosition(id, leftAt, null) }
+                submitPosition(persistScope, id, leftAt, null, ended = false)
             }
             if (!rebuilding && id != null && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
                 when (reason) {

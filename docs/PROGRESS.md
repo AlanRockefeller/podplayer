@@ -15,8 +15,8 @@ a reviewer reads it to see what was really done.
 - M2-S7 (sound templates: break rules and corrections, funding links) done on branch `m2-s7-break-rules`; schema is v15
   (v15 from the PR #37 review fixes).
 - Three findings left open on PR #37 are fixed on branch `fix-m2-s7-review-followups` (2026-12-21; no schema change).
-- The M2 phone checks started on 2026-12-23; the first found a file-reading bug, fixed on branch
-  `fix-extractor-input-after-sniff` (no schema change).
+- The M2 phone checks were run on 2026-12-23, apart from those that need the owner. The first found a file-reading
+  bug, fixed in #39. Open: loudness and sound search are too slow, and the show page's first screen has no episodes.
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #37 (2026-12-21).
 
@@ -30,6 +30,54 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### M2 phone checks over adb (2026-12-23)
+- Done on the Galaxy S24 Ultra with the debug build of ece7f6c (after #39), driven over adb with the owner's library;
+  results read from the screen, the media session, the app log and a copy of the database. No code changed. Test
+  settings, sounds, downloads, positions and queue entries were removed again afterwards.
+- #39's fix: PASS. An Opening Arguments episode with a cover picture measures −17.2 LUFS, not "silent".
+- M2-S2, loudness: levels and heap (57 MiB at most) pass, speed fails: 17× and 13× (MP3), 12× (AAC,
+  `c2.android.aac.decoder`) against 50×. The cause is below.
+- M2-S1, chapters: PASS with a chapters file (10 and 35 chapters): current chapter, marks on the seek bar, next and
+  previous (also while paused), the Chapters sheet, the media session's artist line, "Chapter" in the log. Not checked:
+  a file's own ID3 chapters, a jump after the episode ended, the lock screen, Android Auto.
+- M2-S3, skip intro and outro: PASS for 30 s and 1 min with their Undo, no skip on a resume or after going back to
+  0:00, the next episode's intro skipped after an outro, and the "end of episode" sleep timer stopping at the outro.
+  FAIL: on both shows looked at, no episode shows on the show page's first screen (at the default text size).
+- M2-S4, Home: PASS for swipe left and right, Undo, a second swipe right, the menu, fast flings and "Dismiss all" with
+  Undo (72,611 episodes, all back). At 200% text everything reads; only the length on a row is cut off.
+- M2-S5, ad chapters (The Changelog, 4 "Sponsor" chapters): PASS for automatic skip and Undo, the skip button in the
+  player and the mini player, a slow drag across a band (nothing jumps; letting go inside a break plays it), the bands,
+  the seek bar's spoken count of breaks (read from the accessibility tree, not heard in TalkBack) and the Skips log.
+- M2-S6, sounds: marking, trimming, naming and saving PASS, and a second show's sound matched only its own show. CPU
+  FAILS: 186 s per hour of audio for a 1:44 h MP3 and 216 s for a 46 min AAC episode, against 30 s.
+- Threshold: the default 0.60 is too low for this sound (a 2.4 s music sting that ends a sponsor break). It gave 29
+  matches in one episode. By waveform correlation only two are the same recording: 0.99 (the sound itself) and 0.77
+  (stored 1.1 s early). Two more, 0.76 and 0.83, are at the edges of sponsor breaks. The rest are speech (0.60 to
+  0.71) and the closing music (0.60 to 0.76). One show and one sound, so not yet a basis for a new default.
+- M2-S7, break rules: "Skip to next chime", "marks the start and the end", "Not an ad", the change to the button after
+  three corrections and "Skip by itself again" PASS. With the false matches, automatic skipping marked 9 breaks instead
+  of 4 and skipped real conversation; two corrections (0.70) removed all the extra breaks. Funding links PASS (host
+  shown, "Open link?" first).
+- Cause of the slow loudness and sound search: `PcmReader` makes too many calls to the decoder, not the loudness or
+  matching code. Measured by running the app's own classes from the APK on the phone in a separate, non-debuggable
+  process, on a 1,556 s MP3 (59,574 frames):
+
+  | | One frame per buffer (now) | 8 frames per buffer (prototype) |
+  | --- | --- | --- |
+  | Decoding only | 14 to 17× | 40× |
+  | With loudness | 14× | 36× |
+  | With sound search | 15×, 115 s CPU per hour | 30×, 82 s CPU per hour |
+
+  Queueing one frame takes up to 0.9 ms however little audio it holds. After each extractor read the loop also asks for
+  output: 75,000 such calls returned nothing (112,000 in the prototype, 15 of its 39 s). `PcmConverter` reads each
+  sample through several `ByteBuffer` calls (about 9 to 12 s). Sound search found the same number of matches both ways.
+- Manual checks still open for the owner: a downloaded MP3 with ID3 chapters played offline, a chapter jump after the
+  episode ended, chapters on the lock screen and in Android Auto (M2-S1); level and clicks by ear (M2-S2); TalkBack;
+  Bluetooth, car and watch controls; a day of triage on Home; a week of Auto-skip; pausing in a sound pre-roll as its
+  download finishes (#38).
+- Questions for owner: see "Questions for owner".
+- PR: #40.
 
 ### Fix: MP3s behind a cover picture read wrongly, and the loudness phone check (2026-12-23)
 - Phone check (M2-S2, Galaxy S24 Ultra, debug build of 5f0f00c), read from the database and the app log:
@@ -3622,6 +3670,12 @@ Result:
 
 ## Questions for owner
 <!-- Blockers or choices that need the owner. Do not work around them. -->
+- From the M2 phone checks (2026-12-23):
+  - Fix `PcmReader`'s speed next (several MP3 frames per buffer, fewer empty calls, bulk sample conversion)? AAC frames
+    can't simply be joined, so AAC would gain only from the last two.
+  - Raise the default match threshold (0.60) now, or after trying more sounds?
+  - Move the loudness and sound sections above the feeds on the Developer screen? With 235 shows, they are very hard to
+    reach.
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
   - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
     starts from the beginning. Use them, or should a resumed 98% episode move on to the next one?
@@ -3685,10 +3739,12 @@ Result:
 
 ## Later
 <!-- Ideas and fixes outside the current session's scope. -->
-- Loudness speed (phone check, 2026-12-23): 13 to 17× real time against the 50× target. `PcmReader` gives the decoder
-  one MP3 frame per buffer. A standalone benchmark on the same phone and decoder (first 625 s of a 128 kbit/s MP3) ran
-  at about 50× that way and about 340× with 8 frames per buffer (same decoded length; not compared sample by sample).
-  What takes the app from 50× to 14× isn't measured yet.
+- Loudness and sound search speed: the cause and a prototype's numbers are in "M2 phone checks over adb" (2026-12-23).
+- Small things from the M2 phone checks (2026-12-23):
+  - "Dismiss all" shows nothing for about 2 s with 72,611 episodes, and its Undo takes about 2 s.
+  - When "Skip ad" appears it touches the play button and pushes the controls down, partly off the first screen.
+  - Deleting a sound on the show page is immediate: no question and no Undo.
+  - "Mark ad sound" can't play the chosen part before saving.
 - Sound templates (M2-S6): matching while streaming (over what ExoPlayer has buffered) once the phone's
   "CPU per hour of audio" on the Developer screen is known to leave room for a second decode during playback; one
   shared decode for loudness and sound matching if those numbers show the two decodes cost too much; "Mark ad sound"

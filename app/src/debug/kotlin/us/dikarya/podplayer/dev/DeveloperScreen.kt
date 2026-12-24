@@ -230,6 +230,25 @@ private fun DeveloperContent(repos: Repositories) {
             }
         }
 
+        // Before the shows: with a few hundred of them, nothing below can be reached by scrolling.
+        item {
+            Heading(R.string.dev_loudness)
+            OutlinedButton(onClick = { measureLoudnessNow(scope, graph.jobs.loudness) }) {
+                Text(stringResource(R.string.dev_loudness_measure_now))
+            }
+        }
+        if (loudness.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
+        items(loudness, key = { "l-${it.measurement.episodeId}" }) { LoudnessStatsRow(it) }
+        item {
+            Heading(R.string.dev_sound_scans)
+            OutlinedButton(onClick = { scanSoundsNow(scope, graph.jobs.soundScanner) }) {
+                Text(stringResource(R.string.dev_sound_scan_now))
+            }
+        }
+        if (soundScans.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
+        items(soundScans, key = { "s-${it.scan.episodeId}-${it.scan.templateId}" }) { SoundScanRow(it) }
+        logSection(R.string.dev_sound_matches, soundMatches, key = { "m-${it.match.episodeId}-${it.match.templateId}-${it.match.startMs}" }) { SoundMatchRow(it) }
+
         item { Heading(R.string.dev_feeds) }
         if (feeds.isEmpty()) item { Text(stringResource(R.string.dev_no_feeds)) }
         items(feeds, key = { "feed-${it.id}-$cacheCleared" }) { feed ->
@@ -266,23 +285,6 @@ private fun DeveloperContent(repos: Repositories) {
             }
         }
 
-        item {
-            Heading(R.string.dev_loudness)
-            OutlinedButton(onClick = { measureLoudnessNow(scope, graph.jobs.loudness) }) {
-                Text(stringResource(R.string.dev_loudness_measure_now))
-            }
-        }
-        if (loudness.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
-        items(loudness, key = { "l-${it.measurement.episodeId}" }) { LoudnessStatsRow(it) }
-        item {
-            Heading(R.string.dev_sound_scans)
-            OutlinedButton(onClick = { scanSoundsNow(scope, graph.jobs.soundScanner) }) {
-                Text(stringResource(R.string.dev_sound_scan_now))
-            }
-        }
-        if (soundScans.isEmpty()) item { Text(stringResource(R.string.dev_log_empty)) }
-        items(soundScans, key = { "s-${it.scan.episodeId}-${it.scan.templateId}" }) { SoundScanRow(it) }
-        logSection(R.string.dev_sound_matches, soundMatches, key = { "m-${it.match.episodeId}-${it.match.templateId}-${it.match.startMs}" }) { SoundMatchRow(it) }
         logSection(R.string.dev_position_log, positionLog, key = { "p-${it.id}" }) { PositionLogRow(it) }
         logSection(R.string.dev_refresh_log, refreshLog, key = { "r-${it.id}" }) { RefreshLogRow(it, feeds) }
         logSection(R.string.dev_download_log, downloadLog, key = { "d-${it.id}" }) { DownloadLogRow(it) }

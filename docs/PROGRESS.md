@@ -49,7 +49,9 @@ a reviewer reads it to see what was really done.
 - PR review (Codex): the service ending cancels a pause's save that is still landing, and the last save, at the same
   position, then counted as not moved and was skipped. A position counts as saved only once it is written. Test:
   `PlaybackEngineOrderingTest` +1, seen failing first. Its second review: a position a controller chose in the next
-  episode wasn't saved, so a played one lost it; it is saved at once now. Test: `PlaybackEngineTest` +1, also seen failing.
+  episode wasn't saved, so a played one lost it; it is saved at once now. Test: `PlaybackEngineTest` +1, also seen failing. Its third: an episode marked played before
+  it was ever played has no length in its record, and then always started over; the library's length counts now. Test:
+  `RoomPlaybackStoreTest` +1, also seen failing.
 - Deviations from the spec, and why: none; SPEC §10 and §12 now say this.
 - Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
   apps, open it again: it is at the same place.

@@ -264,6 +264,21 @@ class RoomPlaybackStoreTest {
         assertEquals("marked again", 0L, store.startPosition(id))
     }
 
+    /** Codex review, PR #46: marked played before it was ever played, its record has no length; the library's counts. */
+    @Test
+    fun aReplaysPlaceIsKeptWhenTheRecordHasNoLength() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        store.markPlayed(id)
+        store.savePosition(id, 300_000, null)
+        assertEquals(300_000L, store.startPosition(id))
+        store.savePosition(id, 1_790_000, null)
+        assertEquals("past 98% of the feed's 30 min", 0L, store.startPosition(id))
+    }
+
     /** M2-S2: the gain follows the measurement, the show's Loudness setting and the global switch. */
     @Test
     fun theLoudnessGainFollowsMeasurementShowAndSwitch() = runBlocking {

@@ -141,6 +141,7 @@
     <string name="library_show_grid">Show as a grid</string>
     <string name="library_newest">Newest episode %1$s</string>
 
+    <string name="show_settings">Show settings</string>
     <string name="show_more">More</string>
     <string name="show_less">Less</string>
     <string name="show_sort_oldest">Show oldest first</string>
@@ -448,7 +449,7 @@
     <string name="mark_sound_back">Go back</string>
     <string name="mark_sound_not_downloaded">Only a downloaded episode can be used to mark a sound. Download this episode, then try again.</string>
     <string name="mark_sound_failed">This episode\'s audio couldn\'t be read.</string>
-    <string name="mark_sound_too_many">This show already has the most sounds it can keep (%1$d). Delete one on the show\'s page first.</string>
+    <string name="mark_sound_too_many">This show already has the most sounds it can keep (%1$d). Delete one in the show\'s settings first.</string>
     <string name="mark_sound_show_gone">This show is no longer in your library.</string>
     <string name="mark_sound_save_failed">The sound couldn\'t be saved. Try again.</string>
     <string name="show_sounds">Ad sounds</string>

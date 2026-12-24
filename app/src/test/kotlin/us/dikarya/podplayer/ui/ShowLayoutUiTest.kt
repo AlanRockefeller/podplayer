@@ -8,22 +8,29 @@ package us.dikarya.podplayer.ui
 
 import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import us.dikarya.podplayer.ui.show.TAG_SHOW_AUTO_DOWNLOAD
+import us.dikarya.podplayer.ui.show.TAG_SHOW_SETTINGS
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,6 +42,8 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import us.dikarya.podplayer.R
+import us.dikarya.podplayer.core.feed.FeedFormat
+import us.dikarya.podplayer.core.feed.ParsedFeed
 import us.dikarya.podplayer.ui.browse.BrowseTestEnv
 import us.dikarya.podplayer.ui.browse.awaitState
 import us.dikarya.podplayer.ui.show.ShowScreen
@@ -75,6 +84,32 @@ class ShowLayoutUiTest {
     @Config(qualifiers = "w412dp-h915dp")
     fun unsubscribeFitsOnOneLineAt412Dp() = check(412)
 
+    /**
+     * M2 phone checks (2026-12-23): on the owner's phone the show page's first screen held no episode. The page has
+     * 360 × 495 dp there, between the title bar and the mini player; a long title and a description of three lines, as
+     * in the show it was seen on, still leave room for the first episode, whole.
+     */
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun theFirstEpisodeShowsWholeOnTheOwnersPhone() {
+        val title = "Ship It Often: Weekly News on DevOps, Cloud and Platform Engineering"
+        val feed = env.show("Ship It Often")
+        runBlocking {
+            val about = "<p>${"News and commentary for the people who keep the systems running. ".repeat(6)}</p>"
+            env.repos.feeds.applyRefresh(feed, ParsedFeed(FeedFormat.Rss, title = title, author = "Host of the Show", description = about, episodes = emptyList()))
+        }
+        val vm = ShowViewModel(env.deps, feed)
+        compose.setContent {
+            PodplayerTheme(DarkTokens) { Box(Modifier.size(360.dp, 495.dp)) { ShowScreen(vm, onOpenEpisode = {}, onGone = {}) } }
+        }
+        val first = hasText("Ship It Often 1") and hasClickAction()
+        compose.waitUntil(TIMEOUT) { compose.onAllNodesWithText(context.getString(R.string.show_more)).fetchSemanticsNodes().isNotEmpty() }
+        val all = compose.onAllNodes(first).fetchSemanticsNodes()
+        assertTrue("the first episode isn't on the first screen", all.isNotEmpty())
+        val bottom = compose.onNode(first).getUnclippedBoundsInRoot().bottom
+        assertTrue("the first episode ends at $bottom", bottom <= 495.dp)
+    }
+
     private fun check(width: Int) {
         val vm = ShowViewModel(env.deps, env.show("Alpha"))
         compose.setContent {
@@ -104,6 +139,8 @@ class ShowLayoutUiTest {
         val line = layout.getLineRight(0) - layout.getLineLeft(0)
         assertTrue("at $width dp the label's line is $line px in a ${layout.size.width} px box", line <= layout.size.width + 1)
 
+        compose.onNodeWithTag(TAG_SHOW_SETTINGS).performClick()
+        compose.waitUntil(TIMEOUT) { compose.onAllNodesWithTag(TAG_SHOW_AUTO_DOWNLOAD).fetchSemanticsNodes().isNotEmpty() }
         // M1-S9b: the "Download new episodes" row fits the width, is a full touch target, and its title isn't squeezed.
         val row = compose.onNodeWithTag(TAG_SHOW_AUTO_DOWNLOAD).getBoundsInRoot()
         assertTrue("at $width dp the row ends at ${row.right}", row.right <= width.dp)

@@ -41,7 +41,7 @@ a reviewer reads it to see what was really done.
 - Deviations from the spec, and why: none.
 - Manual checks for the owner: none.
 - Questions for owner: none.
-- PR: #PRNUM.
+- PR: #45.
 
 ### M2 phone checks after #41, #42 and #43 (2026-12-24)
 - Done on the Galaxy S24 Ultra with the debug build of 0940066 (after #43), installed over the old one and driven over

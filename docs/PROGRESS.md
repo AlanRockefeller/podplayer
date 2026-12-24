@@ -75,6 +75,7 @@ a reviewer reads it to see what was really done.
 - Manual checks still open for the owner: level and clicks by ear (M2-S2), TalkBack, Bluetooth, car and watch controls,
   a day of triage on Home, a week of Auto-skip, and pausing in a sound pre-roll as its download finishes (#38).
 - Questions for owner: see "Questions for owner".
+- PR: #40.
 
 ### Fix: MP3s behind a cover picture read wrongly, and the loudness phone check (2026-12-23)
 - Phone check (M2-S2, Galaxy S24 Ultra, debug build of 5f0f00c), read from the database and the app log:

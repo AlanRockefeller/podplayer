@@ -111,7 +111,7 @@ class SoundRulesRepositoryTest {
     fun aNewSoundHasNoRuleTheFirstThresholdAndNoCorrections() = runBlocking {
         val a = sounds.get(added("a"))!!
         assertEquals(SoundBreakRule(), a.rule)
-        assertEquals(SoundTemplateRules.MATCH_THRESHOLD, a.threshold)
+        assertEquals(SoundTemplateRules.DEFAULT_THRESHOLD, a.threshold)
         assertEquals(0, a.corrections)
         assertNull(a.buttonOnlySince)
     }
@@ -205,15 +205,15 @@ class SoundRulesRepositoryTest {
         val skip = skipOf(a)
         clock.now = 77_000
         val result = sounds.correctSkip(skip)
-        assertEquals(CorrectionResult.Counted(a, 0.65f, 1, switchedToButton = false), result)
+        assertEquals(CorrectionResult.Counted(a, 0.85f, 1, switchedToButton = false), result)
         val sound = sounds.get(a)!!
-        assertEquals(0.65f, sound.threshold)
+        assertEquals(0.85f, sound.threshold)
         assertEquals(1, sound.corrections)
         assertEquals(77_000L, repos.logs.adSkips(10).first().single().correctedAt)
         assertEquals(a, repos.logs.adSkips(10).first().single().templateId)
         // An Undo and then "Not an ad" on the same skip count once.
         assertEquals(CorrectionResult.AlreadyCounted, sounds.correctSkip(skip))
-        assertEquals(0.65f, sounds.get(a)!!.threshold)
+        assertEquals(0.85f, sounds.get(a)!!.threshold)
     }
 
     @Test
@@ -222,17 +222,17 @@ class SoundRulesRepositoryTest {
         sounds.correctSkip(skipOf(a))
         sounds.correctSkip(skipOf(a))
         clock.now = 90_000
-        assertEquals(CorrectionResult.Counted(a, 0.75f, 3, switchedToButton = true), sounds.correctSkip(skipOf(a)))
+        assertEquals(CorrectionResult.Counted(a, 0.9f, 3, switchedToButton = true), sounds.correctSkip(skipOf(a)))
         assertEquals(90_000L, sounds.get(a)!!.buttonOnlySince)
         // A fourth keeps the first switch's time.
         clock.now = 95_000
-        assertEquals(CorrectionResult.Counted(a, 0.8f, 4, switchedToButton = false), sounds.correctSkip(skipOf(a)))
+        assertEquals(CorrectionResult.Counted(a, 0.9f, 4, switchedToButton = false), sounds.correctSkip(skipOf(a)))
         assertEquals(90_000L, sounds.get(a)!!.buttonOnlySince)
         assertTrue(sounds.skipByItselfAgain(a))
         val back = sounds.get(a)!!
         assertNull(back.buttonOnlySince)
         assertEquals(0, back.corrections)
-        assertEquals("the raised threshold stays", 0.8f, back.threshold)
+        assertEquals("the raised threshold stays", 0.9f, back.threshold)
         assertFalse(sounds.skipByItselfAgain(9_999))
     }
 
@@ -251,8 +251,8 @@ class SoundRulesRepositoryTest {
         assertEquals(a, stored.templateId)
         assertEquals(listOf(a, b), stored.sounds)
         val result = sounds.correctSkip(skip)
-        assertEquals(CorrectionResult.Counted(a, 0.65f, 1, switchedToButton = false, others = listOf(CorrectionResult.Counted(b, 0.65f, 1, false))), result)
-        assertEquals(0.65f, sounds.get(b)!!.threshold)
+        assertEquals(CorrectionResult.Counted(a, 0.85f, 1, switchedToButton = false, others = listOf(CorrectionResult.Counted(b, 0.85f, 1, false))), result)
+        assertEquals(0.85f, sounds.get(b)!!.threshold)
         assertEquals(CorrectionResult.AlreadyCounted, sounds.correctSkip(skip))
         assertEquals(1, sounds.get(a)!!.corrections)
         assertEquals(1, sounds.get(b)!!.corrections)
@@ -264,7 +264,7 @@ class SoundRulesRepositoryTest {
             ),
         )
         sounds.delete(a)
-        assertEquals(CorrectionResult.Counted(b, 0.7f, 2, false), sounds.correctSkip(again))
+        assertEquals(CorrectionResult.Counted(b, 0.9f, 2, false), sounds.correctSkip(again))
     }
 
     @Test
@@ -372,7 +372,7 @@ class SoundRulesRepositoryTest {
         complete(at = 10)
         val a = added("a")
         sounds.setRule(a, SoundBreakRule(SoundRuleKind.StartAndEnd))
-        found(a, 60, 150, score = 0.62f)
+        found(a, 60, 150, score = 0.82f)
         assertEquals(1, sounds.breaks(one).first().size)
         sounds.correctSkip(skipOf(a))
         assertEquals(emptyList<AdBreak>(), sounds.breaks(one).first())
@@ -387,7 +387,7 @@ class SoundRulesRepositoryTest {
         open()
         val back = sounds.get(a)!!
         assertEquals(SoundBreakRule(SoundRuleKind.UntilNextOrMinutes, minutes = 3), back.rule)
-        assertEquals(0.75f, back.threshold)
+        assertEquals(0.9f, back.threshold)
         assertEquals(3, back.corrections)
         assertEquals(clock.now, back.buttonOnlySince)
     }

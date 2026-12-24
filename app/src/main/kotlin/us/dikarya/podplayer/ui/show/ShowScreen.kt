@@ -270,7 +270,7 @@ private fun ShowSounds(
                 Column(Modifier.weight(1f)) {
                     Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     var details = stringResource(R.string.show_sound_details, stringResource(breakCategoryLabel(sound.category)), seconds)
-                    if (sound.threshold > SoundTemplateRules.MATCH_THRESHOLD) {
+                    if (sound.threshold > SoundTemplateRules.DEFAULT_THRESHOLD) {
                         details += " · " + stringResource(R.string.show_sound_stricter, (sound.threshold * 100).roundToInt())
                     }
                     Text(details, style = MaterialTheme.typography.bodySmall, color = PodplayerTheme.colors.textSecondary)

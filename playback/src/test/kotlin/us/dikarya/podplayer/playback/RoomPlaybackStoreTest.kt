@@ -207,10 +207,10 @@ class RoomPlaybackStoreTest {
         val pcm = FloatArray(24_000) { (it % 40) / 40f - 0.5f }
         val sound = (repos.soundTemplates.add(NewSoundTemplate(feedId, BreakCategory.PaidAd, "Chime", pcm, null, null)) as AddSoundResult.Added).id
         assertTrue(repos.soundTemplates.setRule(sound, SoundBreakRule(SoundRuleKind.StartAndEnd)))
-        val found = listOf(SoundMatch(id, sound, 60_000, 61_500, 0.62f), SoundMatch(id, sound, 150_000, 151_500, 0.62f))
+        val found = listOf(SoundMatch(id, sound, 60_000, 61_500, 0.82f), SoundMatch(id, sound, 150_000, 151_500, 0.82f))
         assertTrue(repos.soundTemplates.storeScan(repos.soundTemplates.pendingScans().single(), listOf(SoundScanOutcome(sound, found, 1_800_000, 1, null))))
         assertEquals(
-            listOf(AdBreak(60_000, 151_500, BreakCategory.PaidAd, BreakSource.SoundTemplate, 0.62f, sound, BreakOffer.Skip)),
+            listOf(AdBreak(60_000, 151_500, BreakCategory.PaidAd, BreakSource.SoundTemplate, 0.82f, sound, BreakOffer.Skip)),
             withTimeout(10_000) { store.soundBreaks(id).first { it.isNotEmpty() } },
         )
         val recordId = store.recordAdSkip(
@@ -220,7 +220,7 @@ class RoomPlaybackStoreTest {
             ),
         )!!
         store.markAdSkipUndone(recordId)
-        assertEquals(0.65f, repos.soundTemplates.get(sound)!!.threshold)
+        assertEquals(0.85f, repos.soundTemplates.get(sound)!!.threshold)
         assertEquals(sound, repos.logs.adSkips(10).first().single().templateId)
         assertEquals(emptyList<AdBreak>(), withTimeout(10_000) { store.soundBreaks(id).first { it.isEmpty() } })
         assertEquals(emptyList<AdBreak>(), store.soundBreaks(9_999).first())

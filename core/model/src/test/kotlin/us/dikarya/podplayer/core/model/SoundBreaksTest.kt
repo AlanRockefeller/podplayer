@@ -25,7 +25,7 @@ class SoundBreaksTest {
         id: Long,
         rule: SoundBreakRule = SoundBreakRule(),
         category: BreakCategory = PaidAd,
-        threshold: Float = SoundTemplateRules.MATCH_THRESHOLD,
+        threshold: Float? = null,
         buttonOnlySince: Long? = null,
     ) = SoundTemplate(
         id = id,
@@ -37,9 +37,8 @@ class SoundBreaksTest {
         sourceEpisodeId = null,
         sourceStartMs = null,
         rule = rule,
-        threshold = threshold,
         buttonOnlySince = buttonOnlySince,
-    )
+    ).let { if (threshold == null) it else it.copy(threshold = threshold) }
 
     private fun m(templateId: Long, atS: Double, score: Float = 0.9f): SoundMatch {
         val start = (atS * 1000).toLong()
@@ -232,9 +231,9 @@ class SoundBreaksTest {
 
     @Test
     fun aRaisedThresholdLeavesOutWeakerMatches() {
-        val matches = listOf(m(1, 60.0, score = 0.7f), m(1, 150.0), m(1, 300.0))
-        assertEquals(listOf(brk(60.0, 151.5, confidence = 0.7f)), SoundBreaks.breaks(matches, listOf(tpl(1, both))))
-        assertEquals(listOf(brk(150.0, 301.5)), SoundBreaks.breaks(matches, listOf(tpl(1, both, threshold = 0.75f))))
+        val matches = listOf(m(1, 60.0, score = 0.82f), m(1, 150.0), m(1, 300.0))
+        assertEquals(listOf(brk(60.0, 151.5, confidence = 0.82f)), SoundBreaks.breaks(matches, listOf(tpl(1, both))))
+        assertEquals(listOf(brk(150.0, 301.5)), SoundBreaks.breaks(matches, listOf(tpl(1, both, threshold = 0.85f))))
     }
 
     @Test
@@ -303,18 +302,39 @@ class SoundBreaksTest {
         assertTrue("10 plans of 2,000 matches took $ms ms", ms < 2_000)
     }
 
+    // --- The score a match needs ---
+
+    /**
+     * Trial on real shows, 2026-12-24: matches of 0.6 to 0.8 were nearly all something else (1,386 of 1,392). They are
+     * stored for the Developer screen, but mark no break.
+     */
+    @Test
+    fun aNewSoundNeedsAMatchOfEightyPercent() {
+        val sound = tpl(1, both)
+        assertEquals(emptyList<AdBreak>(), SoundBreaks.breaks(listOf(m(1, 60.0, 0.79f), m(1, 120.0, 0.79f)), listOf(sound)))
+        assertEquals(1, SoundBreaks.breaks(listOf(m(1, 60.0, 0.8f), m(1, 120.0, 0.8f)), listOf(sound)).size)
+    }
+
+    @Test
+    fun aSoundSavedWithTheOldThresholdFollowsTheNewOne() {
+        val old = tpl(1, both, threshold = 0.6f)
+        assertEquals(emptyList<AdBreak>(), SoundBreaks.breaks(listOf(m(1, 60.0, 0.79f), m(1, 120.0, 0.79f)), listOf(old)))
+        // One corrected once before (0.65): its next correction counts from the new first threshold.
+        assertEquals(0.85f, SoundCorrections.raised(0.65f), 1e-6f)
+    }
+
     // --- Corrections ---
 
     @Test
     fun eachCorrectionRaisesTheThresholdUpToItsLimit() {
-        var threshold = SoundTemplateRules.MATCH_THRESHOLD
+        var threshold = tpl(1).threshold
         val seen = mutableListOf<Float>()
         repeat(10) {
             threshold = SoundCorrections.raised(threshold)
             seen += threshold
         }
-        assertEquals(0.65f, seen[0], 1e-6f)
-        assertEquals(0.7f, seen[1], 1e-6f)
+        assertEquals(0.85f, seen[0], 1e-6f)
+        assertEquals(0.9f, seen[1], 1e-6f)
         assertEquals(SoundCorrections.MAX_THRESHOLD, seen.last(), 1e-6f)
         assertTrue(seen.zipWithNext().all { (a, b) -> b >= a })
     }
@@ -328,10 +348,10 @@ class SoundBreaksTest {
 
     @Test
     fun aDamagedStoredThresholdIsHeldToTheRange() {
-        assertEquals(SoundTemplateRules.MATCH_THRESHOLD, SoundCorrections.usable(Float.NaN), 0f)
-        assertEquals(SoundTemplateRules.MATCH_THRESHOLD, SoundCorrections.usable(-1f), 0f)
+        assertEquals(0.8f, SoundCorrections.usable(Float.NaN), 0f)
+        assertEquals(0.8f, SoundCorrections.usable(-1f), 0f)
         assertEquals(SoundCorrections.MAX_THRESHOLD, SoundCorrections.usable(5f), 0f)
-        assertEquals(0.7f, SoundCorrections.usable(0.7f), 0f)
+        assertEquals(0.85f, SoundCorrections.usable(0.85f), 0f)
         assertEquals(SoundCorrections.MAX_THRESHOLD, SoundCorrections.raised(Float.POSITIVE_INFINITY), 0f)
     }
 

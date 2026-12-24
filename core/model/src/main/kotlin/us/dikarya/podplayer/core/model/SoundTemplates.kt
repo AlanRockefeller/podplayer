@@ -28,7 +28,7 @@ data class SoundTemplate(
     /** M2-S7: how it marks breaks. */
     val rule: SoundBreakRule = SoundBreakRule(),
     /** M2-S7: the score a match needs, raised by corrections ([SoundCorrections]). */
-    val threshold: Float = SoundTemplateRules.MATCH_THRESHOLD,
+    val threshold: Float = SoundTemplateRules.DEFAULT_THRESHOLD,
     /** M2-S7: how many skips of its breaks were corrected since it last skipped by itself. */
     val corrections: Int = 0,
     /** M2-S7: since when its breaks wait for "Skip ad" (corrected too often), or null. */
@@ -115,12 +115,19 @@ object SoundTemplateRules {
     const val MAX_MATCHES_PER_SCAN = 100
 
     /**
-     * The normalized cross-correlation a match needs. Tuned on the synthetic episodes in TemplateMatcherTest: the chime
-     * in a pause scores about 0.92 and up from -14 dB to +6 dB, about 0.87 at 3 % faster or slower, and about 0.75 over
-     * continuing talk; speech-like audio, noise and another chime stay near 0.3 (the tests require under 0.45). Real
-     * shows may need it tuned: the Developer screen lists every match with its score.
+     * The normalized cross-correlation from which a search keeps a match; it marks a break from [DEFAULT_THRESHOLD] up.
+     * Tuned on the synthetic episodes in TemplateMatcherTest: the chime in a pause scores about 0.92 and up from -14 dB
+     * to +6 dB, about 0.87 at 3 % faster or slower, and about 0.75 over continuing talk; speech-like audio, noise and
+     * another chime stay near 0.3 (the tests require under 0.45). Real shows score higher than that where the sound
+     * isn't. The Developer screen lists every match kept, with its score.
      */
     const val MATCH_THRESHOLD = 0.6f
+
+    /**
+     * The score a new sound's matches need to mark a break. From 44 repeating clips of five public shows (2026-12-24,
+     * docs/PROGRESS.md): it keeps 112 of 118 true matches and 42 of 1,428 false ones.
+     */
+    const val DEFAULT_THRESHOLD = 0.8f
 
     val MIN_SAMPLES: Int = msToSamples(MIN_LENGTH_MS)
     val MAX_SAMPLES: Int = msToSamples(MAX_LENGTH_MS)

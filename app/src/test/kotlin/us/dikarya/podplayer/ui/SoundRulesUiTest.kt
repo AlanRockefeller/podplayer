@@ -159,7 +159,7 @@ class SoundRulesUiTest {
         // Only the sound's skip can be corrected: a chapter skip has no sound to correct.
         assertEquals(1, compose.onAllNodesWithText(notAnAd).fetchSemanticsNodes().size)
         compose.onNodeWithText(notAnAd).performClick()
-        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold } == 0.65f }
+        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold } == 0.85f }
         compose.waitInRealTime { !shown(notAnAd) }
         compose.waitInRealTime { compose.onAllNodesWithText(context.getString(R.string.logs_ad_corrected, "|").substringBefore("|"), substring = true).fetchSemanticsNodes().size == 1 }
     }
@@ -194,7 +194,7 @@ class SoundRulesUiTest {
         val notAnAd = context.getString(R.string.logs_not_an_ad)
         assertEquals(1, compose.onAllNodesWithText(notAnAd).fetchSemanticsNodes().size)
         compose.onNodeWithText(notAnAd).performClick()
-        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(gong)!!.threshold } == 0.65f }
+        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(gong)!!.threshold } == 0.85f }
         compose.waitInRealTime { !shown(notAnAd) }
     }
 
@@ -232,10 +232,10 @@ class SoundRulesUiTest {
         val failed = context.getString(R.string.logs_not_an_ad_failed)
         compose.waitInRealTime { shown(failed) }
         assertEquals(1, compose.onAllNodesWithText(notAnAd).fetchSemanticsNodes().size)
-        assertEquals(SoundTemplateRules.MATCH_THRESHOLD, runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold })
+        assertEquals(SoundTemplateRules.DEFAULT_THRESHOLD, runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold })
         failing.set(false)
         compose.onNodeWithText(notAnAd).performClick()
-        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold } == 0.65f }
+        compose.waitInRealTime { runBlocking { browse.repos.soundTemplates.get(bell)!!.threshold } == 0.85f }
         compose.waitInRealTime { !shown(failed) && !shown(notAnAd) }
     }
 

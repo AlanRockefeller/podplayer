@@ -424,7 +424,7 @@ internal object MigrationSeeds {
                 // Version 14 added break rules and corrections: a migrated sound has no rule, the first threshold and no
                 // corrections, and an old skip record names no sound and was never counted.
                 assertEquals(SoundBreakRule(), sound.rule)
-                assertEquals(SoundTemplateRules.MATCH_THRESHOLD, sound.threshold)
+                assertEquals(SoundTemplateRules.DEFAULT_THRESHOLD, sound.threshold)
                 assertEquals(0, sound.corrections)
                 assertEquals(null, sound.buttonOnlySince)
                 // With no rule, its one match offers nothing (no next sound): no break.
@@ -440,7 +440,7 @@ internal object MigrationSeeds {
                     "VALUES (10, 'media/1/10.mp3', 'Complete', 1000, 1000, 600000, 'audio/mpeg', 50, 50)",
                 "INSERT INTO sound_templates (id, feedId, category, name, pcm, lengthMs, createdAt, sourceEpisodeId, sourceStartMs, rule, " +
                     "ruleEndTemplateId, ruleMinutes, threshold, corrections, buttonOnlySince) " +
-                    "VALUES (5, 1, 'PaidAd', 'Start', zeroblob(32000), 1000, 70, NULL, NULL, 'UntilSound', 6, NULL, 0.7, 2, NULL), " +
+                    "VALUES (5, 1, 'PaidAd', 'Start', zeroblob(32000), 1000, 70, NULL, NULL, 'UntilSound', 6, NULL, 0.85, 2, NULL), " +
                     "(6, 1, 'PaidAd', 'End', zeroblob(32000), 1000, 71, NULL, NULL, 'None', NULL, NULL, 0.6, 3, 99)",
                 "INSERT INTO sound_scans (episodeId, templateId, completedAt, scannedAt, audioMs, cpuMs, matches, problem) VALUES " +
                     "(10, 5, 50, 80, 600000, 700, 1, NULL), (10, 6, 50, 80, 600000, 700, 1, NULL)",
@@ -452,7 +452,7 @@ internal object MigrationSeeds {
             check = { repos ->
                 val (start, end) = repos.soundTemplates.forShow(1).first()
                 assertEquals(SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = 6), start.rule)
-                assertEquals(0.7f, start.threshold)
+                assertEquals(0.85f, start.threshold)
                 assertEquals(2, start.corrections)
                 assertEquals(99L, end.buttonOnlySince)
                 assertEquals(

@@ -18,6 +18,7 @@ a reviewer reads it to see what was really done.
 - The M2 phone checks were run on 2026-12-23, apart from those that need the owner. The first found a file-reading
   bug, fixed in #39. Slow loudness and sound search are fixed for MP3 on branch `fix-audio-decode-speed`. Open: AAC is
   still slow, and the show page's first screen has no episodes.
+- A sound's matches mark a break from 0.80 up instead of 0.60 on branch `match-threshold` (2026-12-24; no schema change).
 - Next: M2-S8, which runs in the private server repository (M2.md), not here. The bug-audit fixes (#23–#28, #30) are merged.
 - Build status: `main` green in CI after #37 (2026-12-21).
 
@@ -31,6 +32,35 @@ a reviewer reads it to see what was really done.
 - Manual checks for the owner:
 - PR:
 -->
+
+### A sound needs a match of 0.80 (2026-12-24)
+- Done: a sound's matches mark a break from 0.80 up, not 0.60 (`SoundTemplateRules.DEFAULT_THRESHOLD`). A search still
+  stores every match from 0.60 up (`MATCH_THRESHOLD`), so the Developer screen shows them and no new search is needed.
+  A stored threshold under 0.80 is read as 0.80, so sounds already saved follow, with no schema change.
+- Corrections still add 0.05 up to 0.90, so the third now changes only the switch to the button.
+- Why: a trial on a computer with the app's matcher: 44 clips of 2.5 s that repeat (found by audio fingerprint) from five
+  public shows (Hard Fork, Opening Arguments, Planet Money, Darknet Diaries, 99% Invisible), two episodes each. A match
+  counts as true when the waveforms correlate at 0.4 or more; the clip finding itself isn't counted.
+
+  | Threshold | True matches kept (of 118) | False matches | Clips with false matches (of 44) |
+  | --- | --- | --- | --- |
+  | 0.60 (before) | 118 | 1,428 | 19 |
+  | 0.70 | 115 | 286 | 11 |
+  | 0.75 | 114 | 124 | 10 |
+  | 0.80 (now) | 112 | 42 | 7 |
+  | 0.85 | 110 | 14 | 4 |
+
+  107 of the 118 true matches score 0.90 or more. Why the others score lower, and why 7 clips still have false ones at
+  0.80, wasn't looked into.
+- Known cost: a match under 0.80 marks no break, and nothing in the app lowers a sound's threshold. That includes The
+  Changelog's second playing of the test sound (0.77, phone checks below) and, on synthetic audio, a chime over
+  continuing talk (about 0.75).
+- Tests added: `SoundBreaksTest` +2 (0.79 marks nothing and 0.80 does; a sound saved with 0.6 follows). Tests that named
+  the old numbers now use the new ones.
+- Deviations from the spec, and why: none (M2.md gives no number).
+- Manual checks for the owner (phone): a sound marked in a real show skips its breaks and nothing else.
+- Questions for owner: is 0.80 right? (below)
+- PR:
 
 ### Fix: loudness and sound search read audio too slowly (2026-12-23)
 - Done, after the phone checks below (the cause is there):
@@ -3710,22 +3740,16 @@ Result:
 - From the M2 phone checks (2026-12-23):
   - Answered the same day: fix `PcmReader`'s speed (done); try sounds from two or three more shows before changing the
     default match threshold (0.60); move the loudness and sound sections above the feeds on the Developer screen.
-  - Match threshold: which default? Tried on a computer with the app's matcher: 44 clips of 2.5 s that repeat (found by
-    audio fingerprint) from five public shows (Hard Fork, Opening Arguments, Planet Money, Darknet Diaries, 99%
-    Invisible), two episodes each. A match counts as true when the waveforms correlate at 0.4 or more; the clip
-    finding itself isn't counted.
-
-    | Threshold | True matches kept (of 118) | False matches | Clips with false matches (of 44) |
-    | --- | --- | --- | --- |
-    | 0.60 (now) | 118 | 1,428 | 19 |
-    | 0.70 | 115 | 286 | 11 |
-    | 0.75 | 114 | 124 | 10 |
-    | 0.80 | 112 | 42 | 7 |
-    | 0.85 | 110 | 14 | 4 |
-
-    107 of the 118 true matches score 0.90 or more. Why the others score lower, and why 7 clips still have false ones
-    at 0.80, wasn't looked into. Suggested: 0.80. It would miss The Changelog's second playing of the test sound
-    (0.77, phone checks below).
+  - Match threshold: 0.80, suggested from a trial on five shows ("A sound needs a match of 0.80" above), is on branch
+    `match-threshold`; merging it accepts it. 0.75 instead keeps 2 more of the 118 true matches and lets 82 more false
+    ones through.
+  - The show page's first screen shows no episodes. Cause: everything above the list is 620 dp tall for Ship It Weekly,
+    and about 495 dp of it fit above the mini player. The title and description take 305 dp; the settings, buttons and
+    "Download new episodes" row take 315 dp. Suggested: one "Show settings" button in the row with refresh, share and
+    sort opens a sheet with speed, loudness, intro, outro, ad skipping, "Download new episodes" and the show's sounds.
+    That leaves about 360 dp above the list, so the first episode shows whole. OK?
+  - `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` fails now and then on CI (see
+    "Later"): fix the test?
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
   - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
     starts from the beginning. Use them, or should a resumed 98% episode move on to the next one?
@@ -3813,7 +3837,9 @@ Result:
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
 - Flaky CI test seen on PR #41, which doesn't touch `:playback`:
   `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` (paused instead of playing
-  after the second reload; passes locally). Not looked into yet: it may be the test's clock or a real race.
+  after the second reload; passes locally). The test is at fault, not the app: it keeps the fake sound stopped after
+  the second reload, and Media3's test clock runs on by itself. When 15 s pass before the check, the engine pauses, as
+  it should (reproduced by letting them pass). Fix: let the sound come back as soon as the reload is logged.
 - `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
   time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet

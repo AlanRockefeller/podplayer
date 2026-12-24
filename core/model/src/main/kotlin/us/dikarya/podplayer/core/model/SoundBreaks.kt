@@ -54,8 +54,12 @@ object SoundCorrections {
 
     const val SWITCH_AFTER = 3
 
-    /** A stored threshold as used: anything outside [SoundTemplateRules.MATCH_THRESHOLD] to [MAX_THRESHOLD] is held to it. */
-    fun usable(stored: Float): Float = if (stored.isNaN()) SoundTemplateRules.MATCH_THRESHOLD else stored.coerceIn(SoundTemplateRules.MATCH_THRESHOLD, MAX_THRESHOLD)
+    /**
+     * A stored threshold as used: anything outside [SoundTemplateRules.DEFAULT_THRESHOLD] to [MAX_THRESHOLD] is held to
+     * it. So sounds saved with an older, lower default (0.6) follow the current one, with no change to the database.
+     */
+    fun usable(stored: Float): Float =
+        if (stored.isNaN()) SoundTemplateRules.DEFAULT_THRESHOLD else stored.coerceIn(SoundTemplateRules.DEFAULT_THRESHOLD, MAX_THRESHOLD)
 
     /** [threshold] after one more correction, in hundredths. */
     fun raised(threshold: Float): Float = ((usable(threshold) + STEP) * 100).roundToInt().div(100f).coerceAtMost(MAX_THRESHOLD)

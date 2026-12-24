@@ -381,7 +381,7 @@ class BackupRoundTripTest {
         val back = restored.soundTemplates.get(start)!!
         assertEquals(before, back)
         assertEquals(SoundBreakRule(SoundRuleKind.UntilSound, endTemplateId = end), back.rule)
-        assertEquals(0.75f, back.threshold)
+        assertEquals(0.9f, back.threshold)
         assertEquals(3, back.corrections)
         assertEquals(before.buttonOnlySince, back.buttonOnlySince)
         assertTrue(restored.logs.adSkips(10).first().all { it.templateId == start && it.correctedAt != null })

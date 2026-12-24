@@ -111,8 +111,8 @@ class RoomPlaybackStore(
         return record.copy(durationMs = repos.media.get(id)?.probedDurationMs ?: repos.episodes.get(id)?.durationMs).resumeMs
     }
 
-    override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?) {
-        repos()?.playback?.savePosition(id, positionMs, durationMs)
+    override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?, unlessPlayed: Boolean) {
+        repos()?.playback?.savePosition(id, positionMs, durationMs, unlessPlayed)
     }
 
     override suspend fun markPlayed(id: Long) {

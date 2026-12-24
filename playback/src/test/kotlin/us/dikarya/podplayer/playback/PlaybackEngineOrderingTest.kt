@@ -260,6 +260,59 @@ class PlaybackEngineOrderingTest {
         }
     }
 
+    /** CodeRabbit review, PR #46: a replay moved away and back while a save is slow ends up where it was moved last. */
+    @Test
+    fun aReplayMovedBackWhileASaveIsSlowKeepsTheLastPosition() {
+        val h = harness().apply { store.add(1); store.add(2); store.played += 1L; store.positions[1] = 100_000; store.queue.value = listOf(1, 2) }.start()
+        val slow = CompletableDeferred<Unit>()
+        h.store.beforeSave = { _, position -> if (position == 200_000L) slow.await() }
+        h.engine.sessionPlayer.seekTo(200_000)
+        idle()
+        h.engine.sessionPlayer.seekTo(100_000)
+        idle()
+        h.engine.sessionPlayer.seekToNextMediaItem()
+        idle()
+        slow.complete(Unit)
+        idle()
+        assertEquals(100_000L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** CodeRabbit review, PR #46: a played mark that lands while a save of an unmoved position is on its way holds. */
+    @Test
+    fun aPlayedMarkMadeWhileAnUnmovedPositionIsBeingSavedStartsItOver() {
+        val h = harness().apply { store.add(1); store.add(2); store.positions[1] = 300_000; store.queue.value = listOf(1) }.start()
+        val slow = CompletableDeferred<Unit>()
+        h.store.beforeSave = { id, _ -> if (id == 1L) slow.await() }
+        h.engine.playEpisode(2)
+        idle()
+        runBlocking { h.store.markPlayed(1) }
+        slow.complete(Unit)
+        idle()
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** Codex review, PR #46: a replay that ended is over, also when a controller then moves to another episode. */
+    @Test
+    fun aReplayThatEndedStartsOverWhenAControllerMovesOn() {
+        val h = harness().apply {
+            store.add(1, durationMs = 40_000)
+            store.add(2)
+            store.played += 1L
+            store.queue.value = listOf(1)
+            sources.playerDurations[1] = 20_000
+        }.start()
+        h.engine.playEpisode(1)
+        run(h.player).untilPlayWhenReadyIs(false)
+        idle()
+        assertEquals(Player.STATE_ENDED, h.player.playbackState)
+        h.store.queue.value = listOf(2)
+        idle()
+        h.engine.sessionPlayer.seekToNextMediaItem()
+        idle()
+        assertEquals("2", h.player.currentMediaItem?.mediaId)
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
+    }
+
     /**
      * PLAY-9 (bug audit): the end-of-episode writes (played, out of the queue, the episode now loaded) ran on the
      * service's scope, which onDestroy cancels. Like the position writes, they run on in the process scope.

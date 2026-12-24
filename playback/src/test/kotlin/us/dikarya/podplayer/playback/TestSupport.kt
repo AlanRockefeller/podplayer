@@ -253,8 +253,9 @@ internal class FakePlaybackStore : PlaybackStore {
     override suspend fun startPosition(id: Long): Long =
         PlaybackRecord(id, positions[id] ?: 0, savedDurations[id] ?: episodes[id]?.durationMs, id in played, 0).resumeMs
 
-    override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?) {
+    override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?, unlessPlayed: Boolean) {
         beforeSave(id, positionMs)
+        if (unlessPlayed && id in played) return
         positions[id] = positionMs
         durationMs?.let { savedDurations[id] = it }
         saves += id to positionMs

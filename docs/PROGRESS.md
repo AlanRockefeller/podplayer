@@ -39,19 +39,20 @@ a reviewer reads it to see what was really done.
 - How: marking played already set the stored position to 0, so a played episode with a position before 98% was played on
   since (`PlaybackRecord.resumeMs`). No schema change. Two saves by `PlaybackEngine` would have looked like a replay's
   place, so they no longer go over a played mark: the end of an episode whose feed gives too long a length, and a
-  position that hasn't moved since it was saved or loaded (marked played on its page while paused in the player).
+  position that hasn't moved from the stored one (marked played on its page while paused in the player). Both are
+  decided inside the save's own transaction, after the writes before it (`savePosition(…, unlessPlayed)`).
 - Consequences: an episode marked played while it plays keeps the place where it is then left. Positions stored earlier
   for played episodes count too, so one that was played on after its mark goes on from there the next time.
 - Tests added, each seen failing without its part of the fix: `PlayedRuleTest` +1, `RoomPlaybackStoreTest` +1, `PlaybackEngineTest` +4 (a
   restart and another episode; the end with a feed's length twice too long; a mark while paused, then another episode or
   a controller moving on). `PlaybackEngineTest` +1 guards what worked (a mark taken back while paused keeps the
   position). `aPlayedEpisodeStartsAgainFromTheBeginning` now uses a position at the end.
-- PR review (Codex): the service ending cancels a pause's save that is still landing, and the last save, at the same
-  position, then counted as not moved and was skipped. A position counts as saved only once it is written. Test:
-  `PlaybackEngineOrderingTest` +1, seen failing first. Its second review: a position a controller chose in the next
-  episode wasn't saved, so a played one lost it; it is saved at once now. Test: `PlaybackEngineTest` +1, also seen failing. Its third: an episode marked played before
-  it was ever played has no length in its record, and then always started over; the library's length counts now. Test:
-  `RoomPlaybackStoreTest` +1, also seen failing.
+- PR review (Codex, CodeRabbit), each fixed with a test seen failing first: a pause's save cancelled by the service
+  ending counted as saved; a save still on its way, or a mark made just then, changed what "hasn't moved" meant; a
+  replay that ended got its end saved when a controller moved on; a position a controller chose in the next episode
+  wasn't saved; an episode marked played before it was ever played has no length in its record, so it always started
+  over (the library's length counts now). `PlaybackEngineOrderingTest` +4, `PlaybackEngineTest` +1,
+  `RoomPlaybackStoreTest` +2.
 - Deviations from the spec, and why: none; SPEC §10 and §12 now say this.
 - Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
   apps, open it again: it is at the same place.
@@ -3894,6 +3895,10 @@ Result:
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
+- A replay under way isn't in Home's Continue list, has no progress bar, and its button says Play, not Resume, though it
+  goes on from its place (PLAY-3, 2026-12-24).
+- The next episode's start is read when the queue changes: marked played on its page after that, it can still start at
+  its old position when it follows by itself (CodeRabbit, PR #46; the same before that PR).
 - Flaky CI test seen on PR #41, which doesn't touch `:playback`:
   `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` (paused instead of playing
   after the second reload; passes locally). The test is at fault, not the app: it keeps the fake sound stopped after

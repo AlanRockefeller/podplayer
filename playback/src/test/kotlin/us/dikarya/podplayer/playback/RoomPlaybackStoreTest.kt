@@ -264,6 +264,21 @@ class RoomPlaybackStoreTest {
         assertEquals("marked again", 0L, store.startPosition(id))
     }
 
+    /** CodeRabbit review, PR #46: an unmoved position is saved only while the episode is unplayed, in one transaction. */
+    @Test
+    fun aPositionSavedUnlessPlayedLeavesAPlayedMarkAlone() = runBlocking {
+        val store = open()
+        val repos = data.awaitRepositories()!!
+        val feedId = (repos.feeds.subscribe("https://feeds.example.com/show.xml", ownerTyped = false) as SubscribeResult.Subscribed).feedId
+        repos.feeds.applyRefresh(feedId, feed(1))
+        val id = repos.episodes.forFeed(feedId).first().single().id
+        store.savePosition(id, 300_000, 1_800_000, unlessPlayed = true)
+        assertEquals("unplayed", 300_000L, store.startPosition(id))
+        store.markPlayed(id)
+        store.savePosition(id, 300_000, 1_800_000, unlessPlayed = true)
+        assertEquals("played", 0L, store.startPosition(id))
+    }
+
     /** Codex review, PR #46: marked played before it was ever played, its record has no length; the library's counts. */
     @Test
     fun aReplaysPlaceIsKeptWhenTheRecordHasNoLength() = runBlocking {

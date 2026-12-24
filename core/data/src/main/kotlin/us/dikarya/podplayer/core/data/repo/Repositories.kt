@@ -175,11 +175,14 @@ class PlaybackRepository internal constructor(private val db: PodDatabase, priva
 
     /**
      * Saves where the owner is. Keeps the played flag and, when [durationMs] is null, the known duration.
-     * Returns false if the episode no longer exists (unsubscribed mid-play), which is not an error.
+     * With [unlessPlayed] an episode marked played is left as it is, checked in the same transaction: a mark made just
+     * before holds. Returns false when nothing was written: that, or the episode no longer exists (unsubscribed
+     * mid-play), which is not an error.
      */
-    suspend fun savePosition(episodeId: Long, positionMs: Long, durationMs: Long?): Boolean = db.withTransaction {
+    suspend fun savePosition(episodeId: Long, positionMs: Long, durationMs: Long?, unlessPlayed: Boolean = false): Boolean = db.withTransaction {
         if (!db.episodes().exists(episodeId)) return@withTransaction false
         val old = db.playback().get(episodeId)
+        if (unlessPlayed && old?.played == true) return@withTransaction false
         db.playback().upsert(
             PlaybackRecordEntity(
                 episodeId = episodeId,

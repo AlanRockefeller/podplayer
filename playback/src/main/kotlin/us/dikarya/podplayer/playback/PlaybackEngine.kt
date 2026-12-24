@@ -22,7 +22,6 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.session.MediaSession
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -246,10 +245,13 @@ class PlaybackEngine(
     private var markedPlayed = false
 
     /**
-     * The loaded episode and the position it was loaded at or last saved at: whether it has moved since, see
-     * [submitPosition]. Atomic: the ordered writes set it too, once a position is saved.
+     * Episode [id] as it was loaded, and where it is known to be: its stored position, or the end it was played to.
+     * Null for a position that isn't stored yet. [at] is read and written only in the ordered writes ([handoff]).
      */
-    private val placedAt = AtomicReference<Pair<Long, Long>?>(null)
+    private class Place(val id: Long, var at: Long?)
+
+    /** Of the loaded episode: whether it has moved since, see [submitPosition]. */
+    private var place: Place? = null
     private var switchToFilePending = false
     private val brokenFiles = mutableSetOf<Long>()
 
@@ -927,7 +929,7 @@ class PlaybackEngine(
         // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
         landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
         tookOver = false
-        placedAt.set(id to start)
+        place = Place(id, start)
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -1786,9 +1788,9 @@ class PlaybackEngine(
         }
         adopt(newId, null)
         val at = player.currentPosition
-        placedAt.set(newId to at)
         // Any other start is the stored position; this one is saved at once, as in load() (Codex review, PR #46).
-        if (explicitStart) handoff.submit(persistScope) { store.savePosition(newId, at, null) }
+        place = Place(newId, at.takeUnless { explicitStart })
+        if (explicitStart) submitPosition(persistScope, newId, at, null, ended = false)
         nextKnown?.takeIf { it.first == newId }?.let { currentKnownMs = it.second }
         nextKnown = null
         val chosenByController = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
@@ -1893,19 +1895,15 @@ class PlaybackEngine(
     /**
      * Saves that [id] is at [position], after the writes before it. Marking played sets the position to 0, and a
      * position saved after that is the place in a replay ([PlaybackRecord.resumeMs]). So over a played mark nothing is
-     * saved for an episode that [ended], or that hasn't moved since its position was last saved or loaded (marked on
-     * its page while paused here): it starts over next time.
+     * saved for an episode that [ended], or that hasn't moved from its [Place] (marked on its page while paused here):
+     * it starts over next time. Decided when the writes before it are done, and a save that was cancelled on its way
+     * (the service ending) doesn't count (PR #46 reviews).
      */
     private fun submitPosition(on: CoroutineScope, id: Long, position: Long, duration: Long?, ended: Boolean): Job {
-        val unmoved = placedAt.get() == id to position
+        val of = place?.takeIf { it.id == id }
         return handoff.submit(on) {
-            if (!((ended || unmoved) && store.playedNow(id))) {
-                store.savePosition(id, position, duration)
-                // Only now: the end of the service cancels a save that is still landing, and its last save, at the same
-                // position, must not count as unmoved then (Codex review, PR #46). Not over the next episode's place.
-                val before = placedAt.get()
-                if (before?.first == id) placedAt.compareAndSet(before, id to position)
-            }
+            store.savePosition(id, position, duration, unlessPlayed = ended || of?.at == position)
+            of?.at = position
             // M2-S5: ad-skip records that couldn't be written yet get another try, after the position.
             retryUnrecorded()
         }

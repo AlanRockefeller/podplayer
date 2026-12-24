@@ -31,6 +31,15 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### Developer screen: loudness and sounds before the shows (2026-12-23)
+- Done: the loudness, sound search and sound match sections (each at most 50 rows) come after the queue and before the
+  shows. Under 235 shows they couldn't be reached by scrolling (phone checks below). The other logs stay at the end.
+- Tests added: `DeveloperScreenOrderTest` (seen failing with the old order).
+- Deviations from the spec, and why: none.
+- Manual checks for the owner: the Developer screen shows "Loudness measurements" within a few swipes.
+- Questions for owner: none.
+- PR: TBD.
+
 ### M2 phone checks over adb (2026-12-23)
 - Done on the Galaxy S24 Ultra with the debug build of ece7f6c (after #39), driven over adb with the owner's library;
   results read from the screen, the media session, the app log and a copy of the database. No code changed. Test

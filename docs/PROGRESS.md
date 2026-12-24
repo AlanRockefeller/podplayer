@@ -57,11 +57,11 @@ a reviewer reads it to see what was really done.
   are the same.
 - Not done: AAC stays far from both targets (see "Later"). The app itself, with its background worker, hasn't been
   measured yet: the earlier numbers there were higher than in this kind of test (186 s against 115 to 143 s).
-- Tests added: `PcmReaderTest` +7 (frames joined, never past the codec's buffer, never across a gap or steps that add
-  up to one (CodeRabbit), times kept when the first frame gives nothing, AAC not joined, few calls for output),
-  `PcmConverterTest` (every encoding but 8-bit, cut anywhere), `MonoResamplerTest` +1 (against the filter's definition,
-  whatever the block size). The joining, gap, time and call-count tests were seen failing without the fix; the others
-  guard what worked.
+- Tests added: `PcmReaderTest` +8 (frames joined, never past the codec's buffer, never across a gap or steps that add
+  up to one, wherever the times start (CodeRabbit), times kept when the first frame gives nothing, AAC not joined, few
+  calls for output), `PcmConverterTest` (every encoding but 8-bit, cut anywhere), `MonoResamplerTest` +1 (against the
+  filter's definition, whatever the block size). The joining, gap, time and call-count tests were seen failing without
+  the fix; the others guard what worked.
 - Deviations from the spec, and why: none.
 - Manual checks for the owner (phone): the Developer screen's loudness speed and sound search CPU for a new MP3 download.
 - Questions for owner: none.

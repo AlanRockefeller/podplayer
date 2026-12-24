@@ -297,6 +297,18 @@ class PcmReaderTest {
     }
 
     /**
+     * Audio that starts at 5 ms (CodeRabbit, PR 41): the converter counts from there, so 107 ms is jitter for it and
+     * 140 ms a gap of 15 ms. Counted from 0, 107 ms would look like the gap and 140 ms would be joined to it.
+     */
+    @Test
+    fun aGapIsCountedFromTheFirstTimestamp() {
+        fakeMp3Decoder()
+        val frame = TestAudio.mp3(1).copyOf(384).also { it[2] = 0x94.toByte() } // 48 kHz: 24 ms a frame
+        val times = listOf(5_000L, 29_000, 53_000, 77_000, 107_000, 140_000)
+        assertEquals(times, outputTimes(times, frame))
+    }
+
+    /**
      * A real decoder gives nothing for its first frame (the next one completes it). Were that frame joined with others,
      * their audio would come out under its time, about 45 ms early on the phone.
      */

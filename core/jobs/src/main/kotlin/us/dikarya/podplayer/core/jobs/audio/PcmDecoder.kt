@@ -156,19 +156,20 @@ internal class MediaCodecPcmDecoder private constructor(
 
     /**
      * Where the audio so far ends as [PcmConverter] will count it: smaller steps than a gap don't move it, so several
-     * can add up to one.
+     * can add up to one. Null until the first frame, whose time starts the count there too.
      */
-    private var endUs = 0.0
+    private var endUs: Double? = null
 
     override fun queueInput(data: ByteArray, size: Int, timeUs: Long): Boolean = guard {
         val frameUs = if (joinsFrames) frameUs(data, size) else 0.0
-        val gap = timeUs - endUs > PcmConverter.GAP_US
+        val end = endUs ?: timeUs.toDouble()
+        val gap = timeUs - end > PcmConverter.GAP_US
         openBuffer?.let { open ->
             val follows = abs(timeUs - (openTimeUs + openUs)) <= PcmConverter.GAP_US
             if (frameUs > 0 && follows && !gap && size <= open.remaining()) {
                 open.put(data, 0, size)
                 openUs += frameUs
-                endUs += frameUs
+                endUs = end + frameUs
                 if (++openFrames == JOIN_FRAMES) queueOpen()
                 return@guard true
             }
@@ -185,7 +186,7 @@ internal class MediaCodecPcmDecoder private constructor(
         openTimeUs = timeUs
         openFrames = 1
         openUs = frameUs
-        endUs = (if (gap) timeUs.toDouble() else endUs) + frameUs
+        endUs = (if (gap) timeUs.toDouble() else end) + frameUs
         if (frameUs <= 0) {
             queueOpen()
         } else if (alone < ALONE_FRAMES) {

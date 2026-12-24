@@ -59,7 +59,7 @@ a reviewer reads it to see what was really done.
 - Deviations from the spec, and why: none.
 - Manual checks for the owner: unchanged (see the checks of 2026-12-23).
 - Questions for owner: PLAY-3 (below).
-- PR: #PRNUM.
+- PR: #44.
 
 ### A sound needs a match of 0.80 (2026-12-24)
 - Done: a sound's matches mark a break from 0.80 up, not 0.60 (`SoundTemplateRules.DEFAULT_THRESHOLD`). A search still

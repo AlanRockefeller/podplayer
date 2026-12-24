@@ -60,7 +60,16 @@ a reviewer reads it to see what was really done.
 - Deviations from the spec, and why: none (M2.md gives no number).
 - Manual checks for the owner (phone): a sound marked in a real show skips its breaks and nothing else.
 - Questions for owner: is 0.80 right? (below)
-- PR:
+- PR: #43.
+
+### Developer screen: loudness and sounds before the shows (2026-12-23)
+- Done: the loudness, sound search and sound match sections (each at most 50 rows) come after the queue and before the
+  shows. Under 235 shows they couldn't be reached by scrolling (phone checks below). The other logs stay at the end.
+- Tests added: `DeveloperScreenOrderTest` (seen failing with the old order).
+- Deviations from the spec, and why: none.
+- Manual checks for the owner: the Developer screen shows "Loudness measurements" within a few swipes.
+- Questions for owner: none.
+- PR: #42.
 
 ### Fix: loudness and sound search read audio too slowly (2026-12-23)
 - Done, after the phone checks below (the cause is there):

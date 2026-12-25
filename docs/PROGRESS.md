@@ -51,8 +51,9 @@ a reviewer reads it to see what was really done.
   ending counted as saved; a save still on its way, or a mark made just then, changed what "hasn't moved" meant; a
   replay that ended got its end saved when a controller moved on; a position a controller chose in the next episode
   wasn't saved; an episode marked played before it was ever played has no length in its record, so it always started
-  over (the library's length counts now). `PlaybackEngineOrderingTest` +4, `PlaybackEngineTest` +1,
-  `RoomPlaybackStoreTest` +2.
+  over (the library's length counts now); a chosen start counted as saved before its write was done; an episode a
+  controller picked could start before a save of it still on its way. `PlaybackEngineOrderingTest` +6,
+  `PlaybackEngineTest` +1, `RoomPlaybackStoreTest` +2.
 - Deviations from the spec, and why: none; SPEC §10 and §12 now say this.
 - Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
   apps, open it again: it is at the same place.
@@ -3906,7 +3907,11 @@ Result:
 - A replay under way isn't in Home's Continue list, has no progress bar, and its button says Play, not Resume, though it
   goes on from its place (PLAY-3, 2026-12-24).
 - The next episode's start is read when the queue changes: marked played on its page after that, it can still start at
-  its old position when it follows by itself (CodeRabbit, PR #46; the same before that PR).
+  its old position when it follows by itself (CodeRabbit, PR #46; the same before that PR). Undo of an outro skip then
+  saves that old position too, so the next episode, still marked played, goes on from there later.
+- A played mark made in the moment a pause's save is still being written, at a place playback had moved to: the save
+  lands after it, so the episode goes on from there instead of starting over (CodeRabbit, PR #46). A fix needs the
+  engine to know, when it takes a position, whether the episode was marked played then.
 - `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
   time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet

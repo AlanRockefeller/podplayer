@@ -257,7 +257,7 @@ internal class FakePlaybackStore : PlaybackStore {
         beforeSave(id, positionMs)
         if (unlessPlayed && id in played) return
         positions[id] = positionMs
-        durationMs?.let { savedDurations[id] = it }
+        durationMs?.takeIf { it > 0 }?.let { savedDurations[id] = it }
         saves += id to positionMs
     }
 

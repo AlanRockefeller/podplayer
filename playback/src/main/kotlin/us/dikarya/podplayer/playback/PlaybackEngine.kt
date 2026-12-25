@@ -767,6 +767,8 @@ class PlaybackEngine(
      * then the queue's next. Null for an unknown id.
      */
     suspend fun itemsStartingWith(id: Long?): MediaSession.MediaItemsWithStartPosition? {
+        // A save still on its way may be this episode's own (CodeRabbit, PR #46).
+        handoff.await()
         val episode = id?.let { store.episode(it) } ?: return null
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         val start = store.startPosition(episode.id)
@@ -929,7 +931,8 @@ class PlaybackEngine(
         // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
         landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
         tookOver = false
-        place = Place(id, start)
+        // A start that isn't the stored position counts as saved once its write below is done (CodeRabbit, PR #46).
+        place = Place(id, start.takeIf { introTo == null && startAtMs == null })
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -946,11 +949,11 @@ class PlaybackEngine(
         resample()
         if (introTo != null) {
             logPosition(id, 0, introTo, PositionCause.SkipIntro)
-            handoff.submit(persistScope) { store.savePosition(id, introTo, null) }
+            submitPosition(persistScope, id, introTo, null, ended = false)
             offerUndo(IntroUndo(++lastSerial, id), SkipKind.Intro, id)
         } else if (startAtMs != null) {
             logPosition(id, saved, start, startCause)
-            handoff.submit(persistScope) { store.savePosition(id, start, null) }
+            submitPosition(persistScope, id, start, null, ended = false)
         } else if (start > 0) {
             logPosition(id, 0, start, PositionCause.Restore)
         }

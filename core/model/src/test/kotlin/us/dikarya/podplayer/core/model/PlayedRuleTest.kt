@@ -30,6 +30,24 @@ class PlayedRuleTest {
     }
 
     /**
+     * Where Play picks an episode up (PLAY-3; owner, 2026-12-24). Marking played sets the position to 0, so a played
+     * episode with a place before 98% is being played again; at the end, or with no length to tell, it starts over.
+     */
+    @Test
+    fun aReplayKeepsItsPlaceAndAFinishedEpisodeStartsOver() {
+        fun resume(positionMs: Long, durationMs: Long?, played: Boolean) = PlaybackRecord(1, positionMs, durationMs, played, 0).resumeMs
+        assertEquals("a replay", 1_636_836L, resume(1_636_836, 2_230_778, played = true))
+        assertEquals("just marked", 0L, resume(0, 2_230_778, played = true))
+        assertEquals("played to the end", 0L, resume(1_953_413, 1_953_405, played = true))
+        assertEquals("past 98%", 0L, resume(98_000, 100_000, played = true))
+        assertEquals("just before", 97_999L, resume(97_999, 100_000, played = true))
+        assertEquals("no length", 0L, resume(5_000, null, played = true))
+        assertEquals("a length that can't be", 0L, resume(5_000, 0, played = true))
+        assertEquals("not played", 5_000L, resume(5_000, null, played = false))
+        assertEquals("not played, near the end", 99_000L, resume(99_000, 100_000, played = false))
+    }
+
+    /**
      * The length the rules, the playback engine and the player screen all use (CodeRabbit review, PR #31): the longer
      * of the player's and the library's, ignoring one that isn't positive.
      */

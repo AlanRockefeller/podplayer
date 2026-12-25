@@ -7,14 +7,18 @@
 package us.dikarya.podplayer.playback
 
 import androidx.media3.common.Player
+import androidx.media3.test.utils.FakeClock
 import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.run
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -231,6 +235,122 @@ class PlaybackEngineOrderingTest {
         } finally {
             process.cancel()
         }
+    }
+
+    /**
+     * Codex review, PR #46: the service ends while the pause's save is still landing, which cancels it. The last save,
+     * at the same position, still has to be written for an episode played again.
+     */
+    @Test
+    fun aReplaysPlaceIsSavedWhenTheServiceEndsBeforeThePausesSaveLands() {
+        val store = FakePlaybackStore().apply { add(1); played += 1L; queue.value = listOf(1) }
+        val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val h = Harness(store, persistScope = process).also { harnesses += it }.start()
+            h.engine.playEpisode(1)
+            idle()
+            val writes = CompletableDeferred<Unit>()
+            store.beforeSave = { _, _ -> writes.await() }
+            h.engine.sessionPlayer.pause()
+            idle()
+            h.engine.sessionPlayer.seekTo(300_000)
+            idle()
+            h.release()
+            writes.complete(Unit)
+            idle()
+            assertEquals(300_000L, runBlocking { store.startPosition(1) })
+        } finally {
+            process.cancel()
+        }
+    }
+
+    /** CodeRabbit review, PR #46: a replay moved away and back while a save is slow ends up where it was moved last. */
+    @Test
+    fun aReplayMovedBackWhileASaveIsSlowKeepsTheLastPosition() {
+        val h = harness().apply { store.add(1); store.add(2); store.played += 1L; store.positions[1] = 100_000; store.queue.value = listOf(1, 2) }.start()
+        val slow = CompletableDeferred<Unit>()
+        h.store.beforeSave = { _, position -> if (position == 200_000L) slow.await() }
+        h.engine.sessionPlayer.seekTo(200_000)
+        idle()
+        h.engine.sessionPlayer.seekTo(100_000)
+        idle()
+        h.engine.sessionPlayer.seekToNextMediaItem()
+        idle()
+        slow.complete(Unit)
+        idle()
+        assertEquals(100_000L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** CodeRabbit review, PR #46: a played mark that lands while a save of an unmoved position is on its way holds. */
+    @Test
+    fun aPlayedMarkMadeWhileAnUnmovedPositionIsBeingSavedStartsItOver() {
+        val h = harness().apply { store.add(1); store.add(2); store.positions[1] = 300_000; store.queue.value = listOf(1) }.start()
+        val slow = CompletableDeferred<Unit>()
+        h.store.beforeSave = { id, _ -> if (id == 1L) slow.await() }
+        h.engine.playEpisode(2)
+        idle()
+        runBlocking { h.store.markPlayed(1) }
+        slow.complete(Unit)
+        idle()
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** CodeRabbit review, PR #46: a chosen start counts as saved once it is; when that write fails, the next save repeats it. */
+    @Test
+    fun aReplaysChosenStartIsSavedAgainAfterItsWriteFailed() {
+        val store = FakePlaybackStore().apply { add(1); add(2); played += 1L; queue.value = listOf(2) }
+        val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ -> })
+        try {
+            // Its time stands still, so the episode stays where it starts.
+            val h = Harness(store, clock = FakeClock(false), persistScope = process).also { harnesses += it }.start()
+            var fails = 1
+            store.beforeSave = { id, _ -> if (id == 1L && fails-- > 0) throw IOException("disk full") }
+            h.engine.playEpisode(1, startAtMs = 300_000)
+            idle()
+            assertEquals("the write that fails", 0L, runBlocking { store.startPosition(1) })
+            h.release()
+            idle()
+            assertEquals(300_000L, runBlocking { store.startPosition(1) })
+        } finally {
+            process.cancel()
+        }
+    }
+
+    /** CodeRabbit review, PR #46: an episode a controller picks starts where a save still on its way puts it. */
+    @Test
+    fun anEpisodeAControllerPicksStartsWhereASaveStillOnItsWayPutsIt() {
+        val h = harness().apply { store.add(1); store.positions[1] = 100_000; store.queue.value = listOf(1) }.start()
+        val slow = CompletableDeferred<Unit>()
+        h.store.beforeSave = { _, _ -> slow.await() }
+        h.engine.sessionPlayer.seekTo(200_000)
+        idle()
+        val items = h.scope.async { h.engine.itemsStartingWith(1) }
+        idle()
+        slow.complete(Unit)
+        idle()
+        assertEquals(200_000L, runBlocking { items.await() }?.startPositionMs)
+    }
+
+    /** Codex review, PR #46: a replay that ended is over, also when a controller then moves to another episode. */
+    @Test
+    fun aReplayThatEndedStartsOverWhenAControllerMovesOn() {
+        val h = harness().apply {
+            store.add(1, durationMs = 40_000)
+            store.add(2)
+            store.played += 1L
+            store.queue.value = listOf(1)
+            sources.playerDurations[1] = 20_000
+        }.start()
+        h.engine.playEpisode(1)
+        run(h.player).untilPlayWhenReadyIs(false)
+        idle()
+        assertEquals(Player.STATE_ENDED, h.player.playbackState)
+        h.store.queue.value = listOf(2)
+        idle()
+        h.engine.sessionPlayer.seekToNextMediaItem()
+        idle()
+        assertEquals("2", h.player.currentMediaItem?.mediaId)
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
     }
 
     /**

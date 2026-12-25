@@ -50,7 +50,8 @@ data class EpisodeItem(
 
     /**
      * The play button's label, the same on Home's Continue card and the episode page: Pause while playing; Resume
-     * only for an unfinished episode with a position; else Play. A played episode starts over (UI2-7).
+     * only for an unfinished episode with a position; else Play, for a played episode too (UI2-7), even where it goes on
+     * from its place in a replay (PLAY-3).
      */
     @get:StringRes
     val playLabel: Int

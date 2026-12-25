@@ -161,7 +161,9 @@ OPML: same XML safety rules; import adds feeds with a preview and confirmation; 
   HTTP through `OkHttpDataSource` with the gated client; MP3 index seeking for downloaded files.
 - Queue: database is the truth; the player holds the current item plus the next; rebuild on every queue change.
   Finishing an episode marks it played, removes it from the queue, and advances. Reaching 98% of an episode
-  counts as played (owner, 2026-11-15); it stays loaded until it ends or the owner moves on.
+  counts as played (owner, 2026-11-15); it stays loaded until it ends or the owner moves on. Marked played or
+  finished, an episode starts from the beginning when it is played again; left before 98%, that replay then keeps its
+  place, also after a restart (owner, 2026-12-24).
 - Positions persisted as in `CLAUDE.md`. No unintended rewind on resume; an optional "rewind N seconds after a
   pause longer than M minutes" setting, default off.
 - Speed: global default plus per-show override; pitch preserved. Skip intervals: back 15 s, forward 30 s,
@@ -231,7 +233,7 @@ OPML: same XML safety rules; import adds feeds with a preview and confirmation; 
   - Library has a Starred list (searchable by episode or show name); Home has a Starred row; a show page can
     filter to its starred episodes.
   - Starred episodes are never deleted by clean-up (§9); an optional setting keeps them downloaded.
-  - Starring a played episode keeps it played; playing it again starts from the beginning.
+  - Starring a played episode keeps it played; playing it again starts from the beginning, or goes on with a replay under way (§10).
   - Share starred: a plain-text list of titles with their episode links (the feed's item link, never the
     enclosure URL, which can carry tokens).
 - Import a list of shows (owner, 2026-11-15), in Discover:

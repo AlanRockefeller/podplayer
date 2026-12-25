@@ -114,10 +114,11 @@ interface PlaybackStore {
      */
     suspend fun fetchArtwork(id: Long): Uri?
 
-    /** Where to start [id]: the saved position, or 0 when there is none or the episode was played. */
+    /** Where to start [id]: the saved position, or 0 when there is none or the episode was played to its end. */
     suspend fun startPosition(id: Long): Long
 
-    suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?)
+    /** With [unlessPlayed], an episode marked played is left as it is, also when the mark was made just before. */
+    suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?, unlessPlayed: Boolean = false)
 
     suspend fun markPlayed(id: Long)
 

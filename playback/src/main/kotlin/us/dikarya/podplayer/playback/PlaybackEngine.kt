@@ -243,6 +243,15 @@ class PlaybackEngine(
         store.log("Controller left: $packageName ($controllersConnected connected)")
     }
     private var markedPlayed = false
+
+    /**
+     * Episode [id] as it was loaded, and where it is known to be: its stored position, or the end it was played to.
+     * Null for a position that isn't stored yet. [at] is read and written only in the ordered writes ([handoff]).
+     */
+    private class Place(val id: Long, var at: Long?)
+
+    /** Of the loaded episode: whether it has moved since, see [submitPosition]. */
+    private var place: Place? = null
     private var switchToFilePending = false
     private val brokenFiles = mutableSetOf<Long>()
 
@@ -758,6 +767,8 @@ class PlaybackEngine(
      * then the queue's next. Null for an unknown id.
      */
     suspend fun itemsStartingWith(id: Long?): MediaSession.MediaItemsWithStartPosition? {
+        // A save still on its way may be this episode's own (CodeRabbit, PR #46).
+        handoff.await()
         val episode = id?.let { store.episode(it) } ?: return null
         val next = store.queue().first().firstOrNull { it != id }?.let { store.episode(it) }
         val start = store.startPosition(episode.id)
@@ -920,6 +931,8 @@ class PlaybackEngine(
         // M2-S5: a chosen start or a resume lands where the owner wants to listen: a break there plays.
         landedAt = if (introTo == null && (startAtMs != null || start > 0)) start else null
         tookOver = false
+        // A start that isn't the stored position counts as saved once its write below is done (CodeRabbit, PR #46).
+        place = Place(id, start.takeIf { introTo == null && startAtMs == null })
         rebuilding = true
         try {
             player.setMediaItems(listOfNotNull(itemFor(episode), next?.let(::itemFor)), 0, start)
@@ -936,11 +949,11 @@ class PlaybackEngine(
         resample()
         if (introTo != null) {
             logPosition(id, 0, introTo, PositionCause.SkipIntro)
-            handoff.submit(persistScope) { store.savePosition(id, introTo, null) }
+            submitPosition(persistScope, id, introTo, null, ended = false)
             offerUndo(IntroUndo(++lastSerial, id), SkipKind.Intro, id)
         } else if (startAtMs != null) {
             logPosition(id, saved, start, startCause)
-            handoff.submit(persistScope) { store.savePosition(id, start, null) }
+            submitPosition(persistScope, id, start, null, ended = false)
         } else if (start > 0) {
             logPosition(id, 0, start, PositionCause.Restore)
         }
@@ -1777,6 +1790,10 @@ class PlaybackEngine(
             rebuilding = false
         }
         adopt(newId, null)
+        val at = player.currentPosition
+        // Any other start is the stored position; this one is saved at once, as in load() (Codex review, PR #46).
+        place = Place(newId, at.takeUnless { explicitStart })
+        if (explicitStart) submitPosition(persistScope, newId, at, null, ended = false)
         nextKnown?.takeIf { it.first == newId }?.let { currentKnownMs = it.second }
         nextKnown = null
         val chosenByController = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
@@ -1873,13 +1890,26 @@ class PlaybackEngine(
         val position = player.currentPosition
         val duration = durationForRules()
         lastSaveAt = clock.elapsedRealtime()
-        val write = handoff.submit(on) {
-            store.savePosition(id, position, duration)
+        val write = submitPosition(on, id, position, duration, ended = player.playbackState == Player.STATE_ENDED)
+        checkNearlyFinished(id, position, duration)
+        return write
+    }
+
+    /**
+     * Saves that [id] is at [position], after the writes before it. Marking played sets the position to 0, and a
+     * position saved after that is the place in a replay ([PlaybackRecord.resumeMs]). So over a played mark nothing is
+     * saved for an episode that [ended], or that hasn't moved from its [Place] (marked on its page while paused here):
+     * it starts over next time. Decided when the writes before it are done, and a save that was cancelled on its way
+     * (the service ending) doesn't count (PR #46 reviews).
+     */
+    private fun submitPosition(on: CoroutineScope, id: Long, position: Long, duration: Long?, ended: Boolean): Job {
+        val of = place?.takeIf { it.id == id }
+        return handoff.submit(on) {
+            store.savePosition(id, position, duration, unlessPlayed = ended || of?.at == position)
+            of?.at = position
             // M2-S5: ad-skip records that couldn't be written yet get another try, after the position.
             retryUnrecorded()
         }
-        checkNearlyFinished(id, position, duration)
-        return write
     }
 
     /** SPEC §10: 98% of an episode counts as played, while it stays loaded until it ends or is left. */
@@ -2081,7 +2111,7 @@ class PlaybackEngine(
                 val leftAt = oldPosition.positionMs
                 lastSaveAt = clock.elapsedRealtime()
                 // The process scope: the service may end right after (a car switching off), and this is the last word.
-                handoff.submit(persistScope) { store.savePosition(id, leftAt, null) }
+                submitPosition(persistScope, id, leftAt, null, ended = false)
             }
             if (!rebuilding && id != null && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
                 when (reason) {

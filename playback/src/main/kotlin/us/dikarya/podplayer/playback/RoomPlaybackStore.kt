@@ -104,12 +104,15 @@ class RoomPlaybackStore(
     }
 
     override suspend fun startPosition(id: Long): Long {
-        val record = repos()?.playback?.get(id) ?: return 0
-        return if (record.played) 0 else record.positionMs
+        val repos = repos() ?: return 0
+        val record = repos.playback.get(id) ?: return 0
+        if (record.durationMs != null) return record.resumeMs
+        // Marked played before it was ever played: the length is the library's, as in [episode] (Codex review, PR #46).
+        return record.copy(durationMs = repos.media.get(id)?.probedDurationMs ?: repos.episodes.get(id)?.durationMs).resumeMs
     }
 
-    override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?) {
-        repos()?.playback?.savePosition(id, positionMs, durationMs)
+    override suspend fun savePosition(id: Long, positionMs: Long, durationMs: Long?, unlessPlayed: Boolean) {
+        repos()?.playback?.savePosition(id, positionMs, durationMs, unlessPlayed)
     }
 
     override suspend fun markPlayed(id: Long) {

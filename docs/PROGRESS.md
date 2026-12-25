@@ -33,6 +33,33 @@ a reviewer reads it to see what was really done.
 - PR:
 -->
 
+### Fix: a replayed episode lost its place when the app restarted (2026-12-24)
+- Done (PLAY-3; owner's OK, 2026-12-24): an episode marked played that is being played again keeps its place, also after a
+  restart or when another episode starts. Marked played, or played to its end, it still starts over.
+- How: marking played already set the stored position to 0, so a played episode with a position before 98% was played on
+  since (`PlaybackRecord.resumeMs`). No schema change. Two saves by `PlaybackEngine` would have looked like a replay's
+  place, so they no longer go over a played mark: the end of an episode whose feed gives too long a length, and a
+  position that hasn't moved from the stored one (marked played on its page while paused in the player). Both are
+  decided inside the save's own transaction, after the writes before it (`savePosition(…, unlessPlayed)`).
+- Consequences: an episode marked played while it plays keeps the place where it is then left. Positions stored earlier
+  for played episodes count too, so one that was played on after its mark goes on from there the next time.
+- Tests added, each seen failing without its part of the fix: `PlayedRuleTest` +1, `RoomPlaybackStoreTest` +1, `PlaybackEngineTest` +4 (a
+  restart and another episode; the end with a feed's length twice too long; a mark while paused, then another episode or
+  a controller moving on). `PlaybackEngineTest` +1 guards what worked (a mark taken back while paused keeps the
+  position). `aPlayedEpisodeStartsAgainFromTheBeginning` now uses a position at the end.
+- PR review (Codex, CodeRabbit), each fixed with a test seen failing first: a pause's save cancelled by the service
+  ending counted as saved; a save still on its way, or a mark made just then, changed what "hasn't moved" meant; a
+  replay that ended got its end saved when a controller moved on; a position a controller chose in the next episode
+  wasn't saved; an episode marked played before it was ever played has no length in its record, so it always started
+  over (the library's length counts now); a chosen start counted as saved before its write was done; an episode a
+  controller picked could start before a save of it still on its way. `PlaybackEngineOrderingTest` +6,
+  `PlaybackEngineTest` +1, `RoomPlaybackStoreTest` +2.
+- Deviations from the spec, and why: none; SPEC §10 and §12 now say this.
+- Manual checks for the owner (phone): play an episode marked played, pause in the middle, close the app from the recent
+  apps, open it again: it is at the same place.
+- Questions for owner: none.
+- PR: #46.
+
 ### Fix: a playback test that failed now and then on CI (2026-12-24)
 - Done: `PlaybackEngineOrderingTest.silenceAtASpotThatRecoveredBeforeIsReloadedAgainAfterASeek` lets the fake sound come
   back as soon as each reload is logged. Before, the sound stayed stopped while Media3's test clock ran on by itself; when
@@ -3794,10 +3821,7 @@ Result:
     sort opens a sheet with speed, loudness, intro, outro, ad skipping, "Download new episodes" and the show's sounds.
     That leaves about 360 dp above the list, so the first episode shows whole. OK?
 - From the bug-audit fixes (2026-12-20); none blocks anything, the code stays as described until answered:
-  - PLAY-3 (deferred): positions saved after the played mark (a replay, or past 98%) are never used; SPEC says a replay
-    starts from the beginning. Use them, or should a resumed 98% episode move on to the next one? Seen on the phone on
-    2026-12-24: a replay paused at 27:16 was back at 0:00 after an app update, and its place was then overwritten.
-    Suggested: a replay the owner started keeps its place, and "starts from the beginning" holds for the first start.
+  - PLAY-3, answered 2026-12-24: a replay keeps its place; from 98% on, an episode still starts over.
   - FEED-9 (deferred): an item with a new GUID can still claim an older same-title row (with its download and played
     mark). Tightening "a day either way" to about 14 hours helps dated feeds; undated host moves look exactly like an
     undated daily show. Which wins? Should a download be marked stale when a match changes the enclosure URL?
@@ -3880,6 +3904,14 @@ Result:
   `LibrarySortUiTest.aNewSortStartsAtTheTopOfTheGrid` (`UncaughtExceptionsBeforeTest`: an earlier test's
   `FeedRepository.subscribedUrls` collector, as Discover and list import use, ran after `BrowseTestEnv.close` closed
   the database). `main`'s CI has failed on another flaky UI test before (`ShareIntoAppUiTest`, an assertion).
+- A replay under way isn't in Home's Continue list, has no progress bar, and its button says Play, not Resume, though it
+  goes on from its place (PLAY-3, 2026-12-24).
+- The next episode's start is read when the queue changes: marked played on its page after that, it can still start at
+  its old position when it follows by itself (CodeRabbit, PR #46; the same before that PR). Undo of an outro skip then
+  saves that old position too, so the next episode, still marked played, goes on from there later.
+- A played mark made in the moment a pause's save is still being written, at a place playback had moved to: the save
+  lands after it, so the episode goes on from there instead of starting over (CodeRabbit, PR #46). A fix needs the
+  engine to know, when it takes a position, whether the episode was marked played then.
 - `EpisodeMergeEquivalenceTest` "thousands of items sharing one title are matched quickly" failed once locally on its
   time limit, during a full `check` on a busy machine, and passed on the rerun (2026-12-21).
 - Home triage (M2-S4): dismissals stay on this phone (gpodder has no such action; M2-S10 could add one); no way yet

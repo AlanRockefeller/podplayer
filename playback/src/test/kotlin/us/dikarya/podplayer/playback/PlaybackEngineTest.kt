@@ -866,14 +866,100 @@ class PlaybackEngineTest {
 
     @Test
     fun aPlayedEpisodeStartsAgainFromTheBeginning() {
-        val store = FakePlaybackStore().apply { add(1); positions[1] = 500_000; played += 1L }
+        // Played to its end, 600 s: a position before 98% would be a replay's place (below).
+        val store = FakePlaybackStore().apply { add(1); positions[1] = 595_000; played += 1L }
         val h = harness(store).start()
         h.engine.playEpisode(1)
         idle()
         // It is already playing, and idling lets the auto-advancing fake clock run on for a varying stretch (a 5 s
-        // bound flaked on CI), so the check is only that the saved 500 s were not used.
+        // bound flaked on CI), so the check is only that the saved 595 s were not used.
         assertTrue("at ${h.player.currentPosition}", h.player.currentPosition < 400_000)
         assertFalse(h.store.positionLog.any { it.cause == PositionCause.Restore })
+    }
+
+    /**
+     * PLAY-3, the owner's phone, 2026-12-24: a played episode played again and paused at 27:16 was back at 0:00 after
+     * the app restarted, and starting another episode saved the 0.
+     */
+    @Test
+    fun anEpisodePlayedAgainKeepsItsPlaceWhenTheAppRestarts() {
+        val store = FakePlaybackStore().apply { add(1); add(2); played += 1L; queue.value = listOf(1) }
+        val first = harness(store).start()
+        first.engine.playEpisode(1)
+        idle()
+        first.engine.sessionPlayer.pause()
+        first.engine.sessionPlayer.seekTo(300_000)
+        idle()
+        first.release()
+        val h = harness(store).start()
+        assertEquals(300_000L, h.player.currentPosition)
+        h.engine.playEpisode(2)
+        idle()
+        assertEquals("another episode started", 300_000L, runBlocking { store.startPosition(1) })
+        assertTrue(1L in store.played)
+    }
+
+    /** The end of an episode is no place to go on from, even where the feed says the episode is twice as long. */
+    @Test
+    fun anEpisodeThatEndedStartsOverWhateverLengthTheFeedGives() {
+        val h = harness().apply { store.add(1, durationMs = 40_000); store.queue.value = listOf(1); sources.playerDurations[1] = 20_000 }.start()
+        h.engine.playEpisode(1)
+        run(h.player).untilPlayWhenReadyIs(false)
+        idle()
+        assertEquals(Player.STATE_ENDED, h.player.playbackState)
+        assertTrue(1L in h.store.played)
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
+        h.release()
+        assertEquals("after the service ended", 0L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** Marked played on its page while it sits paused in the player: leaving it doesn't put its old position back. */
+    @Test
+    fun anEpisodeMarkedPlayedWhilePausedInThePlayerStartsOver() {
+        val h = harness().apply { store.add(1); store.add(2); store.positions[1] = 300_000; store.queue.value = listOf(1) }.start()
+        assertEquals(300_000L, h.player.currentPosition)
+        runBlocking { h.store.markPlayed(1) }
+        h.engine.playEpisode(2)
+        idle()
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** The same when a controller moves to the next episode. */
+    @Test
+    fun anEpisodeMarkedPlayedWhilePausedStartsOverWhenAControllerMovesOn() {
+        val h = harness().apply { store.add(1); store.add(2); store.positions[1] = 300_000; store.queue.value = listOf(1, 2) }.start()
+        runBlocking { h.store.markPlayed(1) }
+        h.engine.sessionPlayer.seekToNextMediaItem()
+        idle()
+        assertEquals(2L, h.store.current)
+        assertEquals(0L, runBlocking { h.store.startPosition(1) })
+    }
+
+    /** Codex review, PR #46: a controller's own position in the next episode is a place too, 0:00 as well. */
+    @Test
+    fun aControllersPositionInAPlayedEpisodeIsKept() {
+        for (to in listOf(300_000L, 0L)) {
+            val store = FakePlaybackStore().apply { add(1); add(2); played += 2L; positions[2] = 100_000; queue.value = listOf(1, 2) }
+            val h = harness(store).start()
+            h.engine.sessionPlayer.seekTo(1, to)
+            idle()
+            assertEquals(2L, store.current)
+            h.release()
+            assertEquals("put at $to", to, runBlocking { store.startPosition(2) })
+        }
+    }
+
+    /** Marked by mistake and unmarked while it sits paused in the player: its position is saved again when it is left. */
+    @Test
+    fun aPlayedMarkTakenBackWhilePausedKeepsThePosition() {
+        val h = harness().apply { store.add(1); store.add(2); store.positions[1] = 300_000; store.queue.value = listOf(1) }.start()
+        runBlocking {
+            h.store.markPlayed(1)
+            h.store.markUnplayed(1)
+        }
+        h.engine.playEpisode(2)
+        idle()
+        assertEquals(300_000L, runBlocking { h.store.startPosition(1) })
     }
 
     // --- Starting at a spot (M1-S8: timestamps in show notes seek within their episode, SPEC §5) ---
